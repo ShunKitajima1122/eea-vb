@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * v9 adapted pilot. Original patched/main.c remains a separate benchmark.
+ * Calibration/acquisition/settings diagnostics reuse the v8 companion core.
+ */
+#define FTALAT_COMPANION_NO_MAIN
+#define FTALAT_COMPANION_CAPACITY 768U
+#define FTALAT_COMPANION_TAG "# version=9; supporting diagnostics for adapted latency; not the author runTest"
+#include "settling_probe.c"
+
+#define PILOT_N 100U
+#define RETURN_US 100000U
+#define STREAK_N 3U
+struct trial {
+    unsigned reason,target_retries,return_retries,checks,streak,ci_failed,mean_failed,wait_us;
+    unsigned long long long_ticks,short_ticks,stamp;
+    unsigned long target_first,return_first;
+    uint64_t return_ns,post_detection_ns;
+    struct row *baseline,*target,*returned;
+    struct row guards[STREAK_N];
+};
+static struct trial trials[PILOT_N];
+static unsigned attempted;
+static FILE *raw_output,*trace_output;
+static int pilot_output_done;
+static const char *strategy;
+static unsigned long rng_x=123456789,rng_y=362436069,rng_z=521288629;
+
+static unsigned random_wait(void) {
+    unsigned long t;
+    rng_x^=rng_x<<16;rng_x^=rng_x>>5;rng_x^=rng_x<<1;
+    t=rng_x;rng_x=rng_y;rng_y=rng_z;rng_z=t^rng_x^rng_y;
+    return (unsigned)(rng_z%10000U);
+}
+/* Return-only clock checks. Target timed detection retains loop-only probing. */
+static unsigned long detect_return(unsigned long low,unsigned long high,
+                                   uint64_t deadline,unsigned *retries) {
+    for(unsigned n=0;n<LIMIT;n++) {
+        unsigned long t=loop();
+        if(!(n%256U) && now_ns(CLOCK_MONOTONIC_RAW)>=deadline){*retries=n;return 0;}
+        if(t>=low && t<=high){*retries=n;return t;}
+    }
+    *retries=LIMIT;return 0;
+}
+static void pilot_output(void) {
+    if(pilot_output_done)return;
+    pilot_output_done=1;
+    if(!raw_output || !trace_output)return;
+    fprintf(raw_output,"# method=adapted_v9 strategy=%s paper_equivalent=0\n",strategy);
+    fprintf(raw_output,"# completed_trials=%u planned_trials=%u\n",attempted,PILOT_N);
+    fputs("time-long\tabs. time\ttime-short\n",raw_output);
+    fputs("trial,accepted,reason_mask,long_ticks,short_ticks,timestamp_ticks,target_first_ticks,return_first_ticks,target_retries,return_retries,guard_checks,guard_streak,guard_ci_failed,guard_mean_failed,return_elapsed_ns,post_detection_ns,random_wait_us,baseline_mean,baseline_sd,baseline_low,baseline_high,target_mean,target_sd,target_low,target_high,return_mean,return_sd,return_low,return_high,guard1_mean,guard1_sd,guard1_low,guard1_high,guard2_mean,guard2_sd,guard2_low,guard2_high,guard3_mean,guard3_sd,guard3_low,guard3_high\n",trace_output);
+    unsigned accepted=0;
+    unsigned long long stamp0=attempted?trials[0].stamp:0,last_stamp=stamp0;
+    struct row empty={0};
+    for(unsigned i=0;i<attempted;i++) {
+        const struct trial *t=&trials[i];
+        int valid=!t->reason;
+        if(valid){accepted++;last_stamp=t->stamp;}
+        fprintf(raw_output,"%llu\t%llu\t%llu\n",valid?t->long_ticks:0,last_stamp-stamp0,valid?t->short_ticks:0);
+        const struct row *b=t->baseline?t->baseline:&empty,*v=t->target?t->target:&empty,*r=t->returned?t->returned:&empty;
+        fprintf(trace_output,"%u,%d,%u,%llu,%llu,%llu,%lu,%lu,%u,%u,%u,%u,%u,%u,%llu,%llu,%u,%.6f,%.6f,%lu,%lu,%.6f,%.6f,%lu,%lu,%.6f,%.6f,%lu,%lu",
+            i,valid,t->reason,t->long_ticks,t->short_ticks,t->stamp,t->target_first,t->return_first,t->target_retries,t->return_retries,
+            t->checks,t->streak,t->ci_failed,t->mean_failed,(unsigned long long)t->return_ns,(unsigned long long)t->post_detection_ns,t->wait_us,
+            b->mean,b->sd,b->low,b->high,v->mean,v->sd,v->low,v->high,r->mean,r->sd,r->low,r->high);
+        for(unsigned j=0;j<STREAK_N;j++)fprintf(trace_output,",%.6f,%.6f,%lu,%lu",t->guards[j].mean,t->guards[j].sd,t->guards[j].low,t->guards[j].high);
+        fputc('\n',trace_output);
+    }
+    int bad=ferror(raw_output)||ferror(trace_output);
+    if(fclose(raw_output))bad=1;
+    if(fclose(trace_output))bad=1;
+    raw_output=trace_output=NULL;
+    if(bad)ftalat_abort("adapted raw/trace output failed");
+    fprintf(stderr,"ADAPTED_SUMMARY attempted=%u accepted=%u strategy=%s paper_equivalent=0\n",attempted,accepted,strategy);
+}
+static void run_pilot(void) {
+    const struct reference *start=&refs[0],*target=&refs[1];
+    request_frequency(start->khz);waitCurFreq(cpu,start->khz);active_us(20000);
+    for(unsigned i=0;i<PILOT_N;i++) {
+        struct trial *t=&trials[i];attempted=i+1;
+        /* Observational baseline only; not an extra acceptance filter. */
+        t->baseline=block("baseline",(int)i,start,-1,0,0,-1,0,0);
+        unsigned long long before,after_write,after_detect;
+        requested=target->khz;
+        sync_rdtsc1(before);
+        setFreq(cpu,target->khz);
+        sync_rdtsc1(after_write);
+        int target_tries;
+        unsigned long first=detect(target->q1,target->q3,&target_tries);
+        sync_rdtsc2(after_detect);
+        t->long_ticks=after_detect-before;t->short_ticks=after_detect-after_write;t->stamp=after_detect;
+        t->target_retries=(unsigned)target_tries;
+        t->target_first=first;
+        if(!first){t->reason|=1;ftalat_abort("adapted target detection limit");}
+        t->target=block("target-validation",(int)i,target,-1,0,0,target_tries,1,first);
+        if(!t->target->overlap)t->reason|=2;
+
+        uint64_t return_start=request_frequency(start->khz),deadline=return_start+(uint64_t)RETURN_US*1000;
+        unsigned long low=start->q1,high=start->q3;
+        if(!strcmp(strategy,"wait-5ms")){
+            low=(unsigned long)ceil(start->low*.95);high=(unsigned long)floor(start->high*1.05);
+        }
+        first=detect_return(low,high,deadline,&t->return_retries);
+        t->return_first=first;
+        uint64_t arrival=now_ns(CLOCK_MONOTONIC_RAW);
+        if(!first){t->reason|=8;t->return_ns=arrival-return_start;ftalat_abort("adapted return detection limit");}
+        if(!strcmp(strategy,"wait-5ms")) {
+            active_until(arrival+5000000ULL);
+        } else {
+            while(t->streak<STREAK_N && now_ns(CLOCK_MONOTONIC_RAW)<deadline) {
+                struct row check={0};
+                collect_samples(&check,BLOCK_N,0,0);summarize(&check,start,BLOCK_N);t->checks++;
+                int mean_ok=check.mean>=start->q1 && check.mean<=start->q3;
+                if(!check.overlap)t->ci_failed++;
+                if(!mean_ok)t->mean_failed++;
+                if(check.overlap && mean_ok) {
+                    t->guards[t->streak++]=check;
+                } else {t->streak=0;memset(t->guards,0,sizeof(t->guards));}
+                if(t->streak<STREAK_N)active_us(100);
+            }
+            if(t->streak<STREAK_N){t->reason|=8;t->return_ns=now_ns(CLOCK_MONOTONIC_RAW)-return_start;ftalat_abort("adapted sustained-return timeout");}
+        }
+        t->returned=block("return-validation",(int)i,start,-1,return_start,arrival,-1,0,0);
+        t->return_ns=now_ns(CLOCK_MONOTONIC_RAW)-return_start;
+        t->post_detection_ns=t->returned->start_ns-arrival;
+        if(t->return_ns>(uint64_t)RETURN_US*1000){t->reason|=8;ftalat_abort("adapted return deadline exceeded");}
+        if(!t->returned->overlap)t->reason|=4;
+        verify_environment();
+        t->wait_us=random_wait();active_us(t->wait_us);
+    }
+}
+int main(int argc,char **argv) {
+    if(argc!=7 || (strcmp(argv[1],"iqr-stable") && strcmp(argv[1],"wait-5ms")) ||
+       !((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
+         (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
+        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV\n",stderr);return 2;
+    }
+    strategy=argv[1];cpu=2;requested=1500000;
+    unsigned start=(unsigned)strtoul(argv[2],NULL,10),target=(unsigned)strtoul(argv[3],NULL,10);
+    ftalat_port_init(cpu);pinCPU((int)cpu);
+    if(atexit(output) || atexit(pilot_output) || openFreqSetterFiles())ftalat_abort("adapted initialization failed");
+    calibration_output=fopen(argv[4],"wx");raw_output=fopen(argv[5],"wx");trace_output=fopen(argv[6],"wx");
+    if(!calibration_output || !raw_output || !trace_output)ftalat_abort("cannot create new adapted output files");
+    fprintf(stderr,"ADAPTED_MODE version=9 strategy=%s start_khz=%u target_khz=%u trials=%u paper_equivalent=0\n",strategy,start,target,PILOT_N);
+    verify_environment();
+    unsigned sb=start==2800000?0:1,tb=1-sb;
+    calibrate(&startup_refs[1],target,tb);calibrate(&startup_refs[0],start,sb);
+    calibrate_matched(&refs[1],target,tb+2);calibrate_matched(&refs[0],start,sb+2);
+    if(!ftalat_calibration_separated(refs[0].low,refs[0].high,refs[1].low,refs[1].high))ftalat_abort("adapted calibration invalid/overlapping");
+    control();
+    for(unsigned i=0;i<used;i++)if(!strcmp(rows[i].kind,"control-frequency")) {
+        const struct row *r=&rows[i];
+        uint64_t wall=r->end_ns-r->start_ns;
+        double fraction=wall?(double)r->cpu_ns/wall:0;
+        double khz=r->cpu_ns?(double)r->cycles*1000000.0/r->cpu_ns:0;
+        if(!r->cycles || wall<5000000ULL || fraction<.90 || fraction>1.05 || khz<r->khz*.95 || khz>r->khz*1.05)
+            ftalat_abort("adapted control cycles/CPU-time/frequency gate failed");
+    }
+    run_pilot();
+    closeFreqSetterFiles();pilot_output();output();
+    fprintf(stderr,"ADAPTED_COMPLETE trials=%u strategy=%s paper_equivalent=0 probe_rows=%u\n",attempted,strategy,used);
+    return 0;
+}

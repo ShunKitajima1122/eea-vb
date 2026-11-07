@@ -1,0 +1,854 @@
+--- a/ConfInterval.c
++++ b/ConfInterval.c
+@@ -1,3 +1,4 @@
++/* Modified 2026-10-18: full-width sample comparison and safe nonnegative CI bounds. */
+ /*
+  * ftalat - Frequency Transition Latency Estimator
+  * Copyright (C) 2013 Universite de Versailles
+@@ -20,6 +21,7 @@
+ #include <stdlib.h>
+ #include <math.h>
+ #include <assert.h>
++#include <limits.h>
+ 
+ /* Compute the average sample execution time */
+ double average(unsigned int n, unsigned long *times)
+@@ -85,14 +87,17 @@
+ 
+    //printf("stderr = %f\n", standardError);
+ 	
+-	*lowBoundTime  = (unsigned long int) floor(average - standardError);
+-	*highBoundTime = (unsigned long int) ceil(average + standardError);
++   double lower = floor(average - standardError);
++   double upper = ceil(average + standardError);
++   /* Elapsed ticks are nonnegative. Never convert a negative/out-of-range double to unsigned. */
++   *lowBoundTime = lower <= 0.0 ? 0UL : lower >= (double)ULONG_MAX ? ULONG_MAX : (unsigned long)lower;
++   *highBoundTime = upper <= 0.0 ? 0UL : upper >= (double)ULONG_MAX ? ULONG_MAX : (unsigned long)upper;
+ }
+ 
+ int comparer(const void* a, const void* b)
+ {
+-   unsigned int uiA = *((unsigned int*)a);
+-   unsigned int uiB = *((unsigned int*)b);
++   unsigned long uiA = *((const unsigned long*)a);
++   unsigned long uiB = *((const unsigned long*)b);
+    
+    if ( uiA < uiB )
+    {
+--- a/FreqGetter.c
++++ b/FreqGetter.c
+@@ -1,3 +1,4 @@
++/* Modified 2026-10-17: delegated cycles FD, selected CPU only, sparse CPU IDs, bounded calibration. */
+ /*
+  * ftalat - Frequency Transition Latency Estimator
+  * Copyright (C) 2013 Universite de Versailles
+@@ -28,9 +29,11 @@
+ #include <sys/time.h>   
+ #include <sys/syscall.h>
+ #include <string.h>
++#include <errno.h>
+ 
+ 
+ #include "utils.h"
++#include "portability.h"
+ 
+ /**
+  * \struct FreqsList
+@@ -51,7 +54,8 @@
+    if ( nbCore == 0 )
+    {
+       // Ask the system for numbers of cores
+-      nbCore = sysconf(_SC_NPROCESSORS_ONLN);
++      nbCore = (unsigned int)sysconf(_SC_NPROCESSORS_CONF);
++       if (nbCore <= ftalat_core_id) nbCore = ftalat_core_id + 1;
+       if ( nbCore < 1 )
+       {
+          fprintf(stderr,"Fail to get the number of CPU\n");
+@@ -75,7 +79,7 @@
+    }
+    
+    // Get all the frequencies available for all cores
+-   for ( i = 0 ; i < nbCore ; i++ )
++   for ( i = ftalat_core_id ; i == ftalat_core_id && i < nbCore ; i++ )
+    {
+       FILE* pFreqsFile = openCPUFreqFile(i,"scaling_available_frequencies","r");
+       if ( pFreqsFile != NULL )
+@@ -118,6 +122,8 @@
+       }
+       else
+       {
++         /* Continuous-range drivers need not export a discrete frequency table. */
++         if (errno != ENOENT) ftalat_abort("cannot read frequency table");
+          pAvailableFreqsTable[i].nbFreqs = 0;
+          pAvailableFreqsTable[i].pFreqs = NULL;
+       }
+@@ -147,7 +153,7 @@
+    FILE* pFreqFile = openCPUFreqFile(coreID,"cpuinfo_cur_freq","r");
+    if ( pFreqFile != NULL )
+    {
+-      fscanf(pFreqFile,"%u",&freq);
++      if(fscanf(pFreqFile,"%u",&freq)!=1)freq=0;
+       
+       fclose(pFreqFile);
+    }
+@@ -159,36 +165,33 @@
+   unsigned long long result;
+   size_t res=read(fd, &result, sizeof(unsigned long long));
+   if (res!=sizeof(unsigned long long))
+-    return !(0ULL);
++    ftalat_abort("cannot read inherited hardware cycles counter");
+   return result;
+ 
+ }
+ unsigned long long getusec(){
+-  struct timeval tv;
+-  gettimeofday(&tv,NULL);
+-  return (unsigned long long)tv.tv_usec+ (unsigned long long)tv.tv_sec*1000000;
++  /* Only the waiting clock changes; the TSC measurement macros stay unchanged. */
++  return ftalat_monotonic_us();
+ }
+ 
+ void waitCurFreq(unsigned int coreID, unsigned int targetFreq)
+ {
+    assert(coreID < getCoreNumber());
+-   
+-   struct perf_event_attr attr;
+    int nr = 0;
+-   static int fd=0;
++   const int fd=4;
+    unsigned long long before_cycles,after_cycles,before_time,after_time;
+-   unsigned int measuredFreq;
++   double measuredFreq;
+ 
+ 
+       // set up performance counter
+-   if (fd==0){
+-      memset(&attr,0,sizeof(struct perf_event_attr));
+-      attr.type=PERF_TYPE_HARDWARE;
+-      attr.config = PERF_COUNT_HW_CPU_CYCLES;
+-      fd=syscall(__NR_perf_event_open, &attr, 0, -1, -1, 0);
+-   }
++   unsigned long long deadline = ftalat_monotonic_us() + 5000000ULL;
+    // until target frequency is set
+    while (1){
++      if (ftalat_monotonic_us() > deadline) {
++         fprintf(stderr,"CALIBRATION_TIMEOUT cpu=%u target_khz=%u\n",coreID,targetFreq);
++         ftalat_failure_snapshot("frequency-calibration-timeout",coreID);
++         ftalat_abort("frequency calibration timed out");
++      }
+      before_time=getusec();
+      before_cycles=get_cycles(fd);
+      // measure 50 us
+@@ -198,7 +201,8 @@
+        
+      after_cycles=get_cycles(fd);
+ 
+-     measuredFreq =(after_cycles-before_cycles)*20 ;
++     /* A descheduled 50-us window can be longer than 50 us. cycles/us * 1000 = kHz. */
++     measuredFreq = ftalat_cycles_khz(after_cycles-before_cycles, after_time-before_time);
+ 
+ 
+      // allow 5 % difference  
+@@ -208,8 +212,8 @@
+          )
+        break;
+      else
+-       if ( ( nr % 1000 ) == 900 )
+-          printf("Target: %lu, measured: %lu\n" , targetFreq , measuredFreq );
++       if ( ( ++nr % 1000 ) == 900 )
++          fprintf(stderr,"Target: %u, measured: %.0f kHz\n" , targetFreq , measuredFreq );
+ 
+    }
+ }
+@@ -243,6 +247,18 @@
+    assert(coreID < getCoreNumber());
+    
+    unsigned int i = 0;
++   if (!pAvailableFreqsTable) return 0;
++   if (pAvailableFreqsTable[coreID].nbFreqs == 0)
++   {
++      unsigned int minimum = 0, maximum = 0;
++      FILE *lo = openCPUFreqFile(coreID,"scaling_min_freq","r");
++      FILE *hi = openCPUFreqFile(coreID,"scaling_max_freq","r");
++      int valid = lo && hi && fscanf(lo,"%u",&minimum)==1 && fscanf(hi,"%u",&maximum)==1;
++      if (lo) fclose(lo);
++      if (hi) fclose(hi);
++      /* An admissible request still needs observed-frequency calibration. */
++      return valid && minimum > 0 && minimum <= maximum && freq >= minimum && freq <= maximum;
++   }
+    if ( pAvailableFreqsTable[coreID].pFreqs )
+    {
+       for ( i = 0 ; i < pAvailableFreqsTable[coreID].nbFreqs ; i++ )
+--- a/FreqSetter.c
++++ b/FreqSetter.c
+@@ -1,3 +1,4 @@
++/* Modified 2026-10-17: retain stream request semantics; delegate FD and governor management. */
+ /*
+  * ftalat - Frequency Transition Latency Estimator
+  * Copyright (C) 2013 Universite de Versailles
+@@ -16,115 +17,27 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#define _GNU_SOURCE
+ #include "FreqSetter.h"
+-
++#include "portability.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
+ #include <stdlib.h>
+-#include <stdio.h>
+-#include <assert.h>
+-
+ #include <unistd.h>
+-
+-#include "rdtsc.h"
+-
+-#include "FreqGetter.h"
+-
+-#include "utils.h"
+-
+-FILE** pSetFiles = NULL;
+-
+-char openFreqSetterFiles()
+-{
+-   unsigned int nbCore = getCoreNumber();
+-      
+-   pSetFiles = malloc(sizeof(FILE*) * nbCore);
+-   
+-   if (pSetFiles == NULL)
+-   {
+-      fprintf(stdout,"Fail to allocate memory for files\n");
+-      return -1;
+-   }
+-   
+-   unsigned int i = 0;
+-   for ( i = 0 ; i < nbCore ; i++ )
+-   {
+-      pSetFiles[i] = openCPUFreqFile(i,"scaling_setspeed","w");
+-      if ( pSetFiles[i] == NULL )
+-      {
+-         return -1;
+-      }
+-   }
+-   
+-   return 0;
++static FILE *control;
++char openFreqSetterFiles(void) {
++    int flags=fcntl(3,F_GETFL);
++    if(flags<0 || (flags&O_ACCMODE)!=O_WRONLY)return -1;
++    control=fdopen(3,"w");
++    return control?0:-1;
+ }
+-
+-void setFreq(unsigned int coreID, unsigned int targetFreq)
+-{
+-   assert(coreID < getCoreNumber());
+-   
+-   fprintf(pSetFiles[coreID],"%d",targetFreq);
+-   fflush(pSetFiles[coreID]);
++void setFreq(unsigned int coreID,unsigned int frequency) {
++    if(coreID!=ftalat_core_id || !control)ftalat_abort("invalid target CPU/control stream");
++    /* Preserve upstream fprintf+fflush in the measured request path. */
++    if(fprintf(control,"%u",frequency)<0 || fflush(control))ftalat_abort("frequency request failed");
+ }
+-
+-void setAllFreq(unsigned int targetFreq)
+-{
+-   int nbCore = getCoreNumber();
+-   int i;
+-   
+-   for (i = 0; i < nbCore ; i++ )
+-   {
+-      fprintf(pSetFiles[i],"%d",targetFreq);
+-      fflush(pSetFiles[i]);
+-   }
+-}
+-
+-void setMinFreqForAll()
+-{
+-   setAllFreq(getMinAvailableFreq(0));
+-   waitCurFreq(0,getMinAvailableFreq(0));
+-}
+-
+-
+-void closeFreqSetterFiles(void) 
+-{
+-   int nbCore = getCoreNumber();
+-   int i = 0;
+-   
+-   if ( pSetFiles )
+-   {
+-      for ( i = 0 ; i < nbCore ; i++ )
+-      {
+-         if ( pSetFiles[i] )
+-         {
+-            fclose(pSetFiles[i]);
+-         }
+-      }
+-      
+-      free(pSetFiles);
+-   }
+-}
+-
+-char setCPUGovernor(const char* newPolicy)
+-{
+-   int nbCore = getCoreNumber();
+-   int i = 0;
+-   
+-   assert(newPolicy);
+-   
+-   for ( i = 0 ; i < nbCore ; i++ )
+-   {
+-      FILE* pGovernorFile = openCPUFreqFile(i,"scaling_governor","w");
+-      if ( pGovernorFile != NULL )
+-      {
+-         fprintf(pGovernorFile,"%s",newPolicy);
+-      
+-         fclose(pGovernorFile);
+-      }
+-      else
+-      {
+-         return -1;
+-      }
+-   }
+-   
+-   return 0;
+-}
+-
++void closeFreqSetterFiles(void) {if(control){fclose(control);control=NULL;}}
++char setCPUGovernor(const char *policy) {(void)policy;errno=EPERM;return -1;}
++void setAllFreq(unsigned int frequency) {(void)frequency;ftalat_abort("all-CPU writes belong to the privileged guardian");}
++void setMinFreqForAll(void) {ftalat_abort("minimum setup belongs to the privileged guardian");}
+--- a/main.c
++++ b/main.c
+@@ -1,3 +1,4 @@
++/* Modified 2026-10-24: optional buffered trial diagnostics; acceptance predicates unchanged. */
+ /*
+  * ftalat - Frequency Transition Latency Estimator
+  * Copyright (C) 2013 Universite de Versailles
+@@ -27,6 +28,7 @@
+ #include <unistd.h>
+ #include <sched.h>
+ 
++#include "portability.h"
+ #include "CoreRelation.h"
+ #include "FreqGetter.h"
+ #include "FreqSetter.h"
+@@ -55,6 +57,52 @@
+ unsigned long measurements_late[NB_REPORT_TIMES];
+ unsigned long long measurements_timestamps[NB_REPORT_TIMES];
+ 
++#ifndef FTALAT_TRIAL_DIAGNOSTICS
++#define FTALAT_TRIAL_DIAGNOSTICS 0
++#endif
++#if FTALAT_TRIAL_DIAGNOSTICS
++/* Diagnostic build only. No per-trial I/O; retain a bounded prefix in memory.
++   Decision predicates, frequency requests and detection loops are unchanged. */
++#define TRACE_CAP ((NB_REPORT_TIMES)<256?(NB_REPORT_TIMES):256)
++enum { REJECT_TARGET_LIMIT=1, REJECT_TARGET_CI=2, REJECT_START_CI=4, REJECT_RETURN_LIMIT=8 };
++struct trial_trace {
++   unsigned reason, target_retries, return_retries, target_checked, start_checked;
++   unsigned long target_first, start_first, target_low, target_high, start_low, start_high;
++   unsigned long long_ticks, short_ticks;
++   double target_mean, target_sd, start_mean, start_sd;
++};
++static struct trial_trace trial_traces[TRACE_CAP];
++static unsigned trace_attempted, trace_accepted, trace_reasons[4];
++static unsigned long trace_start_low,trace_start_high,trace_target_low,trace_target_high;
++static void record_trial(unsigned trial,unsigned reason) {
++   trace_attempted++;
++   if(!reason)trace_accepted++;
++   for(unsigned i=0;i<4;i++)if(reason&(1U<<i))trace_reasons[i]++;
++   if(trial<TRACE_CAP)trial_traces[trial].reason=reason;
++}
++static void report_trial_diagnostics(void) {
++   fputs("TRIAL_DIAGNOSTICS,trial,accepted,reason_mask,target_retries,target_first_ticks,target_checked,target_mean_ticks,target_sd_ticks,target_ci_low,target_ci_high,return_retries,start_first_ticks,start_checked,start_mean_ticks,start_sd_ticks,start_ci_low,start_ci_high,long_ticks,short_ticks,cal_target_low,cal_target_high,cal_start_low,cal_start_high\n",stderr);
++   for(unsigned i=0;i<trace_attempted && i<TRACE_CAP;i++) {
++      const struct trial_trace *t=&trial_traces[i];
++      fprintf(stderr,"TRIAL_DIAGNOSTIC,%u,%u,%u,%u,%lu,%u,%.6f,%.6f,%lu,%lu,%u,%lu,%u,%.6f,%.6f,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu\n",
++              i,(unsigned)!t->reason,t->reason,t->target_retries,t->target_first,t->target_checked,t->target_mean,t->target_sd,
++              t->target_low,t->target_high,t->return_retries,t->start_first,t->start_checked,t->start_mean,t->start_sd,
++              t->start_low,t->start_high,t->long_ticks,t->short_ticks,trace_target_low,trace_target_high,trace_start_low,trace_start_high);
++   }
++   fprintf(stderr,"TRIAL_SUMMARY attempted=%u accepted=%u target_limit=%u target_ci=%u start_ci=%u return_limit=%u trace_rows=%u\n",
++           trace_attempted,trace_accepted,trace_reasons[0],trace_reasons[1],trace_reasons[2],trace_reasons[3],
++           trace_attempted<TRACE_CAP?trace_attempted:(unsigned)TRACE_CAP);
++}
++#endif
++
++
++static void report_measurements(unsigned int count)
++{
++   fprintf(stdout,"time-long\tabs. time\ttime-short\n");
++   for (unsigned int i=0;i<count;i++)
++      fprintf(stdout,"%lu\t%llu\t%lu\n",measurements[i],measurements_timestamps[i]-measurements_timestamps[0],measurements_late[i]);
++   fflush(stdout);
++}
+ 
+ void usage()
+ {
+@@ -81,7 +129,7 @@
+ 
+ inline void wait(unsigned long time_in_us){
+ #ifdef NB_WAIT_RANDOM
+-  time_in_us=xorshf96()%time_in_us;
++  time_in_us=NB_WAIT_MIN_US + xorshf96()%(time_in_us-NB_WAIT_MIN_US);
+ #endif
+   unsigned long long before_time, after_time;
+   before_time=getusec();
+@@ -114,6 +162,11 @@
+ 
+ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreID)
+ {
++#if FTALAT_TRIAL_DIAGNOSTICS
++   memset(trial_traces,0,sizeof(trial_traces));
++   memset(trace_reasons,0,sizeof(trace_reasons));
++   trace_attempted=trace_accepted=0;
++#endif
+    double startBenchTime=0;
+    double targetBenchTime=0;
+    unsigned long lowBoundTime=0;
+@@ -167,23 +220,18 @@
+    fprintf(stdout,"# startLowbound : %lu ; startHighbound : %lu\n",
+ 			startLowBoundTime,startHighBoundTime);
+ 
+-   // Check if the confidence intervals overlap
+-   if ( startLowBoundTime >= targetHighBoundTime || targetLowBoundTime >= startHighBoundTime )
+-   {
+-   		fprintf(stdout,"# Confidence intervals do not overlap, alternatives are statistically different with selected confidence level\n");
+-   }
+-   else if( startLowBoundTime < targetHighBoundTime || targetLowBoundTime > startHighBoundTime )
+-   {
+-		if( ( startBenchTime >= targetLowBoundTime && startBenchTime <= targetHighBoundTime ) ||
+-		    ( targetBenchTime >= startLowBoundTime && targetBenchTime <= startHighBoundTime ) )
+-		{
+-   			fprintf(stdout,"# Warning: confidence intervals overlap considerably, alternatives are equal with selected confidence level\n");
+-			return;
+-		}else
+-		{
+-   			fprintf(stdout,"# Warning: confidence intervals overlap, we can not state any thing, need to do the t-test\n");
+-		}
+-   }
++   /* Do not enter the transition loop with invalid or statistically inseparable calibration. */
++   fprintf(stderr,"CALIBRATION start_khz=%u target_khz=%u start_mean_ticks=%.2f start_sd_ticks=%.2f target_mean_ticks=%.2f target_sd_ticks=%.2f\n",
++           startFreq,targetFreq,startBenchTime,startBenchSD,targetBenchTime,targetBenchSD);
++   if (!ftalat_calibration_separated(startLowBoundTime,startHighBoundTime,targetLowBoundTime,targetHighBoundTime)) {
++      ftalat_failure_snapshot("invalid-calibration",coreID);
++      ftalat_abort("calibration is too noisy or intervals overlap; no transition samples accepted");
++   }
++   fprintf(stdout,"# Calibration intervals are positive, ordered and disjoint\n");
++#if FTALAT_TRIAL_DIAGNOSTICS
++   trace_start_low=startLowBoundTime;trace_start_high=startHighBoundTime;
++   trace_target_low=targetLowBoundTime;trace_target_high=targetHighBoundTime;
++#endif
+ 
+    //lowBoundTime  = targetLowBoundTime ;
+    //highBoundTime = targetHighBoundTime;
+@@ -199,6 +247,7 @@
+    {
+       unsigned int i = 0;
+       unsigned int j = 0;
++      (void)j; /* Only printed by the upstream single-trial build. */
+       unsigned int it = 0;
+       unsigned int niters = 0;
+       char validated = 0;
+@@ -208,6 +257,10 @@
+       unsigned long validateHighBoundTime=0;
+ 
+       for (it=0;it<NB_REPORT_TIMES;it++){
++#if FTALAT_TRIAL_DIAGNOSTICS
++         struct trial_trace *trace=it<TRACE_CAP?&trial_traces[it]:NULL;
++         unsigned reject_reasons=0;
++#endif
+ //      do
+ //      {
+          startLoopTime = 0;
+@@ -233,11 +286,19 @@
+          sync_rdtsc2(endLoopTime);
+ 
+          // Validation
+-         validated = 1;
++         /* Never accept a trial that exhausted the target-detection limit. */
++         validated = niters < NB_TRY_REPET_LOOP;
+          times[0] = time;
+          measurements[it]= endLoopTime - startLoopTime;
+          measurements_late[it]= endLoopTime - lateStartLoopTime;
+          measurements_timestamps[it]= endLoopTime ;
++#if FTALAT_TRIAL_DIAGNOSTICS
++         if(!validated)reject_reasons|=REJECT_TARGET_LIMIT;
++         if(trace) {
++            trace->target_retries=niters;trace->target_first=time;
++            trace->long_ticks=measurements[it];trace->short_ticks=measurements_late[it];
++         }
++#endif
+ 
+          for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
+          {
+@@ -251,16 +312,49 @@
+          validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
+          confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
+                             &validateLowBoundTime, &validateHighBoundTime);
++#if FTALAT_TRIAL_DIAGNOSTICS
++         if(trace) {
++            trace->target_checked=1;trace->target_mean=validateBenchTime;trace->target_sd=validateBenchSD;
++            trace->target_low=validateLowBoundTime;trace->target_high=validateHighBoundTime;
++         }
++#endif
+ 
+          if ( validateHighBoundTime < targetLowBoundTime  || validateLowBoundTime > targetHighBoundTime )
+          {
+             validated = 0;
+-         }
++#if FTALAT_TRIAL_DIAGNOSTICS
++            reject_reasons|=REJECT_TARGET_CI;
++#endif
++         }
++         unsigned long long return_started_us = ftalat_monotonic_us();
+          setFreq(coreID,startFreq);
++         unsigned int return_tries = 0;
+          do
+          {
+             time = loop();
+-         } while ( ( time < (startLowBoundTime*.95) || time > (startHighBoundTime*1.05) ) );
++         } while ( ( time < (startLowBoundTime*.95) || time > (startHighBoundTime*1.05) ) && ++return_tries < NB_TRY_REPET_LOOP );
++#if FTALAT_TRIAL_DIAGNOSTICS
++         if(trace){trace->return_retries=return_tries;trace->start_first=time;}
++#endif
++         if(return_tries >= NB_TRY_REPET_LOOP) {
++#if FTALAT_TRIAL_DIAGNOSTICS
++            record_trial(it,reject_reasons|REJECT_RETURN_LIMIT);
++#endif
++            fprintf(stderr,"RETURN_FAILED trial=%u start_khz=%u last_loop_ticks=%lu expected_ticks=[%.2f,%.2f] return_iterations=%u return_elapsed_us=%llu\n",
++                    it,startFreq,time,startLowBoundTime*.95,startHighBoundTime*1.05,return_tries,ftalat_monotonic_us()-return_started_us);
++            /* Preserve completed attempts, but the failed return invalidates this trial. */
++            measurements[it]=0;measurements_late[it]=0;
++            if(it>0)measurements_timestamps[it]=measurements_timestamps[it-1];
++            fprintf(stdout,"# INCOMPLETE return_failed_trial=%u attempted_rows=%u planned_rows=%u\n",it,it+1,(unsigned int)NB_REPORT_TIMES);
++            report_measurements(it+1);
++#if FTALAT_TRIAL_DIAGNOSTICS
++            report_trial_diagnostics();
++#endif
++            ftalat_failure_snapshot("return-failed",coreID);
++            ftalat_abort("initial frequency did not settle");
++         }
++         /* Initial-frequency validation must not retain a target-frequency sample. */
++         times[0] = time;
+ //         waitCurFreq(coreID,startFreq);
+ 
+          for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
+@@ -276,9 +370,19 @@
+          confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
+                             &validateLowBoundTime, &validateHighBoundTime);
+ 
++#if FTALAT_TRIAL_DIAGNOSTICS
++         if(trace) {
++            trace->start_checked=1;trace->start_mean=validateBenchTime;trace->start_sd=validateBenchSD;
++            trace->start_low=validateLowBoundTime;trace->start_high=validateHighBoundTime;
++         }
++#endif
++
+          if ( validateHighBoundTime < startLowBoundTime  || validateLowBoundTime > startHighBoundTime )
+          {
+             validated = 0;
++#if FTALAT_TRIAL_DIAGNOSTICS
++            reject_reasons|=REJECT_START_CI;
++#endif
+          }
+ 
+ 
+@@ -293,6 +397,9 @@
+ 	if (it>0)
+ 	         measurements_timestamps[it]=measurements_timestamps[it-1];
+       }
++#if FTALAT_TRIAL_DIAGNOSTICS
++      record_trial(it,reject_reasons);
++#endif
+ //fprintf(stderr,".");
+ #if NB_REPORT_TIMES == 1
+       fprintf(stdout,"Number of iterations to solution : %d ;  Number of attempts : %d\n", niters, j+1);
+@@ -309,11 +416,10 @@
+    fprintf(stdout,"Change time : %lu\n" ,endLoopTime-lateStartLoopTime);
+    fprintf(stdout,"Write cost : : %lu\n" ,lateStartLoopTime-startLoopTime);
+ #else
+-   int i=0; 
+-   fprintf(stdout,"time-long\tabs. time\ttime-short\n");
+-   for (i=0;i<NB_REPORT_TIMES;i++){
+-     fprintf(stdout,"%lu\t%llu\t%lu\n",measurements[i],measurements_timestamps[i]-measurements_timestamps[0],measurements_late[i]);
+-   }
++   report_measurements(NB_REPORT_TIMES);
++#endif
++#if FTALAT_TRIAL_DIAGNOSTICS
++   report_trial_diagnostics();
+ #endif
+ }
+ 
+@@ -343,11 +449,11 @@
+ void cleanup()
+ {
+    // Put back a "green" governor
+-   setCPUGovernor("powersave");
++   /* The privileged guardian restores the original settings. */
+    
+    closeFreqSetterFiles();
+    
+-   freeCoreRelations();
++   /* No process-wide CoreRelations allocation in the FD adapter. */
+    freeFreqInfo();
+    
+ #ifdef _DUMP
+@@ -358,8 +464,8 @@
+ 
+ int main(int argc, char** argv)
+ {
+-   struct sched_param sp;
+    pthread_t bgth;
++   int background_started = 0;
+ 
+    if ( argc != 3 && argc != 5 )
+    {
+@@ -403,6 +509,7 @@
+       return -4;
+    }
+    
++   ftalat_port_init(coreID);
+    // Additional checks
+    if ( coreID >= getCoreNumber() )
+    {
+@@ -429,7 +536,7 @@
+       return -7;
+    }
+    
+-   initCoreRelations();
++   /* Target policy/SMT relations are validated by the guardian. */
+    
+    
+ #ifdef _DUMP
+@@ -439,24 +546,16 @@
+    // stay on cpu 2
+    pinCPU(coreID);
+ 
+-   // create a background task to keep CPU awaken
+-   pthread_create(&bgth, NULL, thfn, NULL);
++   /* The upstream BATCH helper is safe from CPU contention only while the worker is FIFO.
++      With SCHED_OTHER both threads time-share this CPU and contaminate calibration. */
++   if (sched_getscheduler(0) == SCHED_FIFO) {
++      int error = pthread_create(&bgth, NULL, thfn, NULL);
++      if (error) {fprintf(stderr,"pthread_create: %s\n",strerror(error));cleanup();return EXIT_FAILURE;}
++      background_started = 1;
++   }
++   fprintf(stderr,"BACKGROUND_KEEP_AWAKE enabled=%d scheduler=%d\n",background_started,sched_getscheduler(0));
+       
+-   // go realtime, max prio
+-   sched_getparam(0, &sp);
+-   sp.sched_priority = sched_get_priority_max(SCHED_FIFO);
+-   if (sched_setscheduler(0, SCHED_FIFO, &sp))
+-   {
+-      perror("setscheduler background");
+-   }
+-
+-   if ( setCPUGovernor("userspace") != 0 )
+-   {
+-      fprintf(stderr,"We are unable to set \"userspace\" governor. Do you have cpufreq and permissions ?\n");
+-      cleanup();
+-      return -5;
+-   }
+-
++   /* Scheduling and governor setup are handled by the guardian. */
+    // Set the minimal frequency
+    if ( openFreqSetterFiles() != 0 )
+    {
+@@ -464,11 +563,13 @@
+       return -3;
+    }
+ 
+-   setFreqForAllRelatedCore(coreID,getMinAvailableFreq(coreID));
++   /* The guardian has already set the selected policies to their minimum. */
+    runTest(startFreq, targetFreq, coreID);
+ 
+-   // kill bg thread
+-   pthread_cancel(bgth);
++   if (background_started) {
++      pthread_cancel(bgth);
++      pthread_join(bgth,NULL);
++   }
+ 
+    cleanup();
+    return 0;
+--- /dev/null
++++ b/portability.c
+@@ -0,0 +1,92 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later; package adapter, 2026-10-17. */
++#define _GNU_SOURCE
++#include "portability.h"
++#include <fcntl.h>
++#include <errno.h>
++#include <string.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/prctl.h>
++#include <sched.h>
++#include <time.h>
++#include <unistd.h>
++unsigned int ftalat_core_id;
++void ftalat_abort(const char *message) {fprintf(stderr,"FTALAT ERROR: %s\n",message);exit(EXIT_FAILURE);}
++static void stop(int signal) {
++    const char message[]="FTALAT interrupted; guardian will restore CPU settings.\n";
++    ssize_t written=write(2,message,sizeof(message)-1);
++    (void)written;
++    _exit(signal==SIGALRM?124:128+signal);
++}
++unsigned long long ftalat_monotonic_us(void) {
++    struct timespec t;
++    if(clock_gettime(CLOCK_MONOTONIC_RAW,&t))ftalat_abort("monotonic clock failed");
++    return (unsigned long long)t.tv_sec*1000000ULL+(unsigned long long)t.tv_nsec/1000;
++}
++void ftalat_port_init(unsigned int cpu) {
++    if(!getuid() || !geteuid())ftalat_abort("measurement must not run as root");
++    if(fcntl(3,F_GETFL)<0 || fcntl(4,F_GETFL)<0 || prctl(PR_GET_NO_NEW_PRIVS,0L,0L,0L,0L)!=1)
++        ftalat_abort("use the privilege-separated guardian (FD 3/4 and no_new_privs required)");
++    ftalat_core_id=cpu;
++    struct sigaction action={0};action.sa_handler=stop;sigemptyset(&action.sa_mask);
++    sigaction(SIGTERM,&action,NULL);sigaction(SIGINT,&action,NULL);sigaction(SIGHUP,&action,NULL);sigaction(SIGALRM,&action,NULL);
++    alarm(FTALAT_WALL_SECONDS);
++    struct sched_param p;
++    if(sched_getparam(0,&p))ftalat_abort("cannot read scheduling parameters");
++    fprintf(stderr,"MEASUREMENT uid=%lu euid=%lu cpu=%u scheduler=%d priority=%d fd_frequency=3 fd_cycles=4\n",
++        (unsigned long)getuid(),(unsigned long)geteuid(),cpu,sched_getscheduler(0),p.sched_priority);
++}
++
++/* Read-only, outside the timed transition path, only after a controlled failure. */
++static void diagnostic_attribute(const char *label,const char *path) {
++    char value[256];
++    int fd=open(path,O_RDONLY|O_CLOEXEC);
++    if(fd<0){fprintf(stderr,"DIAGNOSTIC %s unavailable_errno=%d\n",label,errno);return;}
++    ssize_t n=read(fd,value,sizeof(value)-1);int error=errno;close(fd);
++    if(n<0){fprintf(stderr,"DIAGNOSTIC %s read_errno=%d\n",label,error);return;}
++    value[n]=0;
++    while(n>0 && (value[n-1]=='\n' || value[n-1]=='\r'))value[--n]=0;
++    fprintf(stderr,"DIAGNOSTIC %s=%s\n",label,value);
++}
++static unsigned long long diagnostic_ns(clockid_t id) {
++    struct timespec t;
++    if(clock_gettime(id,&t))return 0;
++    return (unsigned long long)t.tv_sec*1000000000ULL+(unsigned long long)t.tv_nsec;
++}
++void ftalat_failure_snapshot(const char *phase,unsigned int cpu) {
++    fprintf(stderr,"DIAGNOSTIC_BEGIN phase=%s cpu=%u observed_cpu=%d (no frequency requests)\n",phase,cpu,sched_getcpu());
++    for(unsigned fd=3;fd<=4;fd++) {
++        char link[64],target[512];snprintf(link,sizeof(link),"/proc/self/fd/%u",fd);
++        ssize_t n=readlink(link,target,sizeof(target)-1);
++        if(n>=0){target[n]=0;fprintf(stderr,"DIAGNOSTIC fd%u_target=%s\n",fd,target);}
++        else fprintf(stderr,"DIAGNOSTIC fd%u_target unavailable_errno=%d\n",fd,errno);
++    }
++    const char *names[]={"scaling_driver","scaling_governor","scaling_setspeed","scaling_min_freq",
++                         "scaling_max_freq","scaling_cur_freq","cpuinfo_cur_freq","related_cpus","affected_cpus",
++                         "freqdomain_cpus","cpuinfo_transition_latency","boost","cpb"};
++    for(size_t i=0;i<sizeof(names)/sizeof(names[0]);i++) {
++        char path[256];snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%u/cpufreq/%s",cpu,names[i]);
++        diagnostic_attribute(names[i],path);
++    }
++    diagnostic_attribute("global_boost","/sys/devices/system/cpu/cpufreq/boost");
++    diagnostic_attribute("amd_pstate_status","/sys/devices/system/cpu/amd_pstate/status");
++    unsigned long long c0,c1;
++    unsigned long long wall0=diagnostic_ns(CLOCK_MONOTONIC_RAW),cpu0=diagnostic_ns(CLOCK_THREAD_CPUTIME_ID);
++    if(wall0 && cpu0 && read(4,&c0,sizeof(c0))==(ssize_t)sizeof(c0)) {
++        unsigned long long wall1;
++        do {wall1=diagnostic_ns(CLOCK_MONOTONIC_RAW);}while(wall1 && wall1-wall0<5000000ULL);
++        ssize_t count=read(4,&c1,sizeof(c1));
++        unsigned long long cpu1=diagnostic_ns(CLOCK_THREAD_CPUTIME_ID);
++        wall1=diagnostic_ns(CLOCK_MONOTONIC_RAW);
++        if(count==(ssize_t)sizeof(c1) && c1>=c0 && cpu1>cpu0 && wall1>wall0) {
++            fprintf(stderr,"DIAGNOSTIC_CYCLES window_wall_us=%.3f thread_cpu_us=%.3f thread_cpu_fraction=%.6f cycles=%llu wall_khz=%.0f thread_cpu_khz=%.0f unscaled_counter=1\n",
++                    (wall1-wall0)/1000.0,(cpu1-cpu0)/1000.0,(double)(cpu1-cpu0)/(wall1-wall0),c1-c0,
++                    (double)(c1-c0)*1000000.0/(wall1-wall0),(double)(c1-c0)*1000000.0/(cpu1-cpu0));
++        } else fprintf(stderr,"DIAGNOSTIC_CYCLES unavailable\n");
++    } else fprintf(stderr,"DIAGNOSTIC_CYCLES unavailable\n");
++    char governor_path[256];
++    snprintf(governor_path,sizeof(governor_path),"/sys/devices/system/cpu/cpu%u/cpufreq/scaling_governor",cpu);
++    diagnostic_attribute("governor_after_probe",governor_path);
++    fprintf(stderr,"DIAGNOSTIC_END phase=%s\n",phase);
++}
+--- /dev/null
++++ b/portability.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later; package adapter, 2026-10-17. */
++#ifndef FTALAT_PORTABILITY_H
++#define FTALAT_PORTABILITY_H
++#ifndef NB_WAIT_MIN_US
++#define NB_WAIT_MIN_US 0
++#endif
++#ifndef FTALAT_WALL_SECONDS
++#define FTALAT_WALL_SECONDS 3600
++#endif
++static inline double ftalat_cycles_khz(unsigned long long cycles, unsigned long long elapsed_us) {
++    return elapsed_us ? (double)cycles * 1000.0 / (double)elapsed_us : 0.0;
++}
++/* A zero lower bound means the noisy calibration cannot define a relative return window. */
++static inline int ftalat_calibration_separated(unsigned long lo1, unsigned long hi1,
++                                              unsigned long lo2, unsigned long hi2) {
++    return lo1 > 0 && lo2 > 0 && lo1 <= hi1 && lo2 <= hi2 && (hi1 < lo2 || hi2 < lo1);
++}
++extern unsigned int ftalat_core_id;
++void ftalat_port_init(unsigned int cpu);
++void ftalat_failure_snapshot(const char *phase, unsigned int cpu);
++void ftalat_abort(const char *message) __attribute__((noreturn));
++unsigned long long ftalat_monotonic_us(void);
++#endif
+--- a/utils.c
++++ b/utils.c
+@@ -1,3 +1,4 @@
++/* Modified 2026-10-17: read-only sysfs access and dynamic CPU affinity masks. */
+ /*
+  * ftalat - Frequency Transition Latency Estimator
+  * Copyright (C) 2013 Universite de Versailles
+@@ -26,16 +27,22 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ #include <sched.h>
++#include <string.h>
++#include <errno.h>
+ 
+ FILE* openCPUFreqFile(unsigned int coreID, const char* fileName, const char* mode)
+ {
+    char filePathBuffer[BUFFER_PATH_SIZE]= {'\0'};
+    snprintf(filePathBuffer,BUFFER_PATH_SIZE,CPU_PATH_FORMAT,coreID,fileName);
+    
++   if (strcmp(mode,"r")) { errno=EACCES; return NULL; }
+    FILE* pFile = fopen(filePathBuffer,mode);
+    if ( pFile == NULL )
+    {
+-      fprintf(stderr,"Fail to open %s\n",filePathBuffer);
++      int saved_errno = errno;
++      if (!(saved_errno == ENOENT && !strcmp(fileName,"scaling_available_frequencies")))
++         fprintf(stderr,"Fail to open %s\n",filePathBuffer);
++      errno = saved_errno;
+    }
+    
+    return pFile;
+@@ -43,16 +50,11 @@
+ 
+ void pinCPU(int cpu)
+ {
+-   cpu_set_t cpuset;
+-   pid_t myself = getpid();
+- 
+-   CPU_ZERO(&cpuset);
+-   CPU_SET(cpu,&cpuset);
+- 
+-   int ret = sched_setaffinity(myself, sizeof(cpu_set_t), &cpuset);
+-   if(ret != 0)
+-   {
+-      perror("sched_setaffinity");
+-      exit(0);
+-   }
++   size_t size=CPU_ALLOC_SIZE((size_t)cpu+1);
++   cpu_set_t *cpuset=CPU_ALLOC((size_t)cpu+1);
++   if(!cpuset){perror("CPU_ALLOC");exit(EXIT_FAILURE);}
++   CPU_ZERO_S(size,cpuset);
++   CPU_SET_S(cpu,size,cpuset);
++   if(sched_setaffinity(0,size,cpuset)){perror("sched_setaffinity");CPU_FREE(cpuset);exit(EXIT_FAILURE);}
++   CPU_FREE(cpuset);
+ }

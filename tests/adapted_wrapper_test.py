@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Wrapper integration driven by actual fake-C output from adapted_test.py."""
+import hashlib
+import os
+import subprocess
+from pathlib import Path
+
+
+def check(root, fixtures, base):
+    base.mkdir();sysroot=base/'sys';policy=sysroot/'cpufreq/policy2';policy.mkdir(parents=True)
+    (sysroot/'cpu2/topology').mkdir(parents=True);(sysroot/'cpu2/cpufreq').symlink_to(policy)
+    for name in ('related_cpus','affected_cpus','freqdomain_cpus'):(policy/name).write_text('2\n')
+    (sysroot/'cpu2/topology/thread_siblings_list').write_text('2\n')
+    (base/'cpuinfo').write_text('model name : AMD EPYC 9175F 16-Core Processor\n')
+    (base/'boot_id').write_text('fake-boot\n');(base/'build').mkdir();(base/'bin').mkdir()
+    def executable(path,text):path.write_text(text);path.chmod(0o755)
+    helper=base/'helper'
+    executable(helper,'''#!/usr/bin/env bash
+[[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
+[[ " $* " == *' --scope all '* && " $* " == *' --background-khz 1500000 '* && " $* " == *' --boost-off-all '* ]] || exit 91
+echo called >> "$TEST_BASE/called"
+while [[ $1 != -- ]];do shift;done
+shift
+"$@";rc=$?
+echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2
+echo "HELPER_RESTORATION errors=0 child_status=$rc" >&2
+exit "$rc"
+''')
+    (base/'build/ftalat_cpufreq_helper').write_bytes(helper.read_bytes())
+    executable(base/'bin/sudo','''#!/usr/bin/env bash
+[[ $1 == -v ]] && exit 0
+[[ $1 == -n ]] && shift
+[[ $1 == -- ]] && shift
+exec "$@"
+''')
+    executable(base/'bin/stat','#!/usr/bin/env bash\n[[ $2 == %u ]] && { echo 0;exit; }\necho "${TEST_PERMISSIONS:-755}"\n')
+    executable(base/'bin/objdump','#!/usr/bin/env bash\necho fake-disassembly\n')
+    (base/'run_ftalat.sh').write_text('[[ $1 == --build-only ]]\n')
+    (base/'build_adapted_ftalat.sh').write_text('exit 0\n')
+    (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir "$2";break;fi;shift;done\n')
+    executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=4000 >&2\n')
+    executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
+[[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
+direction=forward;[[ $2 != 1500000 ]] || direction=reverse
+source_dir="$TEST_FIXTURES/$1-$direction"
+if [[ ${TEST_NO_SAMPLES:-0} == 1 && $1 == iqr-stable && $direction == forward ]];then source_dir="$TEST_FIXTURES/no-samples";fi
+cat "$source_dir/probe.csv"
+cp "$source_dir/calibration-samples.csv" "$4"
+cp "$source_dir/raw.txt" "$5"
+cp "$source_dir/trials.csv" "$6"
+[[ ${TEST_CORRUPT:-0} == 0 ]] || printf 'broken\n' > "$6"
+echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
+echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
+''')
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py'):
+        (base/name).write_bytes((root/name).read_bytes())
+    (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
+    text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
+    text=text.replace('/proc/sys/kernel/random/boot_id',str(base/'boot_id')).replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
+    text=text.replace('for directory in / /usr /usr/local /usr/local/libexec;do','for directory in "$ROOT";do')
+    wrapper=base/'experiment_adapted.sh';wrapper.write_text(text)
+    checkdir=base/'check';checkdir.mkdir()
+    identity=subprocess.check_output(['uname','-r'],text=True)+'fake-boot\n'
+    identity+=subprocess.check_output(['sha256sum',str(helper),str(base/'SHA256SUMS')],text=True)
+    (checkdir/'identity.txt').write_text(identity)
+    (checkdir/'conditions.txt').write_text('protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=1500000\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n')
+    (checkdir/'exit-status.txt').write_text('0\n')
+    (checkdir/'helper.log').write_text('STATIC_CHECK pass=1; test\nBOOST_RESTORATION errors=0\nHELPER_RESTORATION errors=0 child_status=0\n')
+    (checkdir/'msr-check.txt').write_text('MSR_STATIC_CHECK pass=1 reference_khz=4200000\n')
+    env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_BASE=str(base),TEST_FIXTURES=str(fixtures))
+    def run(name,mode='--compare',**extra):
+        return subprocess.run(['bash',str(wrapper),mode,str(checkdir),str(base/name)],env=dict(env,**extra),capture_output=True,text=True,timeout=30)
+    p=run('complete');assert p.returncode==0,p.stderr
+    assert len((base/'complete/comparison.csv').read_text().splitlines())==5
+    assert 'state=complete' in (base/'complete/comparison-status.txt').read_text()
+    p=run('no-samples',TEST_NO_SAMPLES='1');assert p.returncode==2,(p.stdout,p.stderr)
+    assert len((base/'no-samples/comparison.csv').read_text().splitlines())==5
+    assert 'state=no_samples' in (base/'no-samples/comparison-status.txt').read_text()
+    for name,extra in (('restore-failed',{'TEST_RESTORE_FAIL':'1'}),('child-failed',{'TEST_CHILD_FAIL':'1'}),('corrupt',{'TEST_CORRUPT':'1'})):
+        calls=(base/'called').read_text().count('called')
+        p=run(name,**extra);assert p.returncode!=0
+        assert 'state=failed' in (base/name/'comparison-status.txt').read_text()
+        assert (base/'called').read_text().count('called')==calls+1
+    called=(base/'called').read_text()
+    (checkdir/'identity.txt').write_text('stale\n')
+    assert run('stale').returncode!=0 and (base/'called').read_text()==called
+    (checkdir/'identity.txt').write_text(identity)
+    assert run('unsafe',TEST_PERMISSIONS='777').returncode!=0 and (base/'called').read_text()==called
+    print('PASS: v9 wrapper four-condition comparison, continues only complete/no-sample restored runs, rejects stale/unsafe/corrupt/child/restoration failures')

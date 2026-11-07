@@ -1,0 +1,57 @@
+Validation: v9 adapted recovery comparison and retained v8 diagnostics, 2026-10-25, WSL Ubuntu x86-64.
+No real CPUFreq, Boost or MSR settings were written locally.
+
+v9 checks:
+PASS: real adapted binary builds with GCC -O3 -march=native -Wall -Wextra -Werror (unused shared diagnostic functions excluded from that warning).
+PASS: actual C phase logic for both strategies and both directions yields 100 trial rows, 566 supporting rows and 40000 raw calibration samples.
+PASS: all-valid simulation yields raw=100, author-filter=99, paper-filter=100; target/return CI failures remain rejected and all-invalid analysis exits 2.
+PASS: mixed target rejections yield raw/author/paper counts 67/33/34; existing raw output is not overwritten.
+PASS: delayed return, three consecutive blocks, mean-in-IQR rejection despite a wide overlapping CI, return deadline and target detection limit.
+PASS: 5ms recovery is outside target TSC timing; frozen counters stop before latency trials.
+PASS: file-size-limit output failure prevents ADAPTED_COMPLETE; altered acceptance/detection/guard evidence is rejected by analysis.
+PASS: actual wrapper executes four conditions; complete/recovered no-sample runs remain failures but allow remaining comparisons.
+PASS: stale identity, unsafe helper, corrupted output, child failure and restoration failure stop comparison.
+
+Retained v8 checks:
+PASS: real companion builds with gcc -O3 -march=native -Wall -Wextra -Werror.
+PASS: generated binary contains a single collect_samples function; simulated calibration warmup >=200ms and inter-block gaps >=1ms.
+PASS: actual companion phase logic runs with fake clocks, requests and cycles: all/control/settling produce 356/266/294 rows and 36/6/34 requests.
+PASS: shared calibration acquisition preserves all 40000 startup/matched samples and records 200 calibration blocks.
+PASS: fake delayed recovery, correctable startup-reference shift and persistent fixed-frequency drift are distinguished without changing normal ftalat acceptance.
+PASS: a v7-style shifted reference still reports 0/10 reference matches but 10/10 late baseline matches; the recovery is not hidden.
+PASS: noisy raw samples are retained; recorded aggregate and block means/SD/CIs are independently reconstructed.
+PASS: actual target/return detection limits stop with partial diagnostic rows; checkpoints never precede their requested offset.
+PASS: report rejects empty/incomplete/duplicate rows, premature checkpoints, frozen cycles, missing/duplicate raw samples, wrong block indices and changed raw values.
+PASS: real file-size-limit write failure prevents PROBE_COMPLETE; existing raw output files are not overwritten.
+PASS: actual wrapper with fake sudo/sysfs rejects stale/failed check identities, unsafe helper paths/permissions, child/restoration failure and missing raw calibration output.
+PASS: diagnostic completion always records diagnostic_only=1 and latency_validated=0; no latency histogram or automatic V-B launch.
+PASS: regular-user full self-test includes existing regressions plus both new companion/wrapper tests.
+
+The following are v6.1 regression checks retained in the self-test, or prior root-helper integration evidence (root helper unchanged):
+
+PASS: gcc builds measurement, helper v3 and TSC calibrator; helper -Wall -Wextra -Werror.
+PASS: regular-user run_ftalat.sh --self-test, including unchanged author-workload/statistics regressions.
+PASS: actual runTest with diagnostics off/on has identical simulated raw output and acceptance for success, target CI, start CI, both, target limit and fatal return limit.
+PASS: normal preprocessed main.c (diagnostics disabled) is identical to the distributed v6 normal source.
+PASS: diagnostic CSV has validation statistics and calibration references; aggregate includes all attempts and detailed rows are bounded to 256.
+PASS: normal wrapper runs two uninstrumented directions; diagnose wrapper runs only instrumented forward and keeps the same prerequisite check.
+PASS: all-zero child-success output remains an analysis failure; rejection CSV and after-analysis-failure snapshot are saved.
+PASS: actual static probe requests 2800/1500/2800; captures workload timestamps; checks other-policy request/governor/Boost.
+PASS: frozen cycles counter and changed background configuration stop the probe.
+PASS: independent MSR gate matches the recorded workload windows; ignores same-label restored idle samples.
+PASS: wrong frequency, wrong P-state, missing counters/stages and duplicate timestamps fail the MSR gate.
+PASS: actual wrapper with fake sudo/sysfs/counters forwards scope all + explicit background + global Boost off.
+PASS: wrapper requires matching successful boot/source/protocol and runs both directed 100-trial pilots.
+PASS: PID-bound fake FD matches the directly executed workload; old external timeout reproduces the wrong PID.
+PASS: fake root integration under /tmp/vb-privsep-test.* verifies UID/GID/caps/no_new_privs/FD boundaries.
+PASS: explicit background request reaches every non-target policy; table/bounds errors stop before writes.
+PASS: normal exit, worker failure/SIGKILL, guardian TERM, caller death and guardian-SIGKILL recovery restore settings.
+PASS: mixed local Boost values restored; initially global-off is preserved without a transient enable.
+PASS: initially all-userspace requests and global-off state restored together, including manual recovery after guardian SIGKILL.
+PASS: VBSTATE1 recovery remains supported.
+
+Distribution validation records source/ZIP checksums, Markdown links, Bash syntax, unchanged upstream/patched and unchanged helper/normal runner relative to the distributed v8 ZIP. The default v8 companion is preprocessed and compared against v8 to verify the conditional reuse interface does not change its default code.
+User's v6.1 real EPYC log records attempted=100 accepted=0 target_ci=23 start_ci=100 target_limit=0 return_limit=0 and restoration errors=0.
+User's v7 real EPYC CSV records 154 rows; recovery matches each trial's baseline at 5/10ms despite continued reference mismatch. See CHANGELOG-ja.md.
+User's v8 real EPYC data records control CI matches 30/30 at 2800MHz, and return CI matches 10/10 at 5/10ms; target validation still fails 3/10. See CHANGELOG-ja.md.
+v9 has NOT been executed on the real EPYC server. Adapted acceptance rates/latency distributions, the physical cause and cross-run recovery comparisons remain UNVERIFIED. See CHANGELOG-ja.md.

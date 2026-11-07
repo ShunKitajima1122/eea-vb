@@ -2,6 +2,38 @@
 
 このリポジトリは最新版v9のftalat_privsep一式を管理する。著者原本はupstream/、移植差分はCHANGES.patch、出典・ライセンスはUPSTREAM.txtとLICENSE。測定コード・判定はGit移行に伴って変更していない。旧ZIP、論文PDF、過去の測定結果、旧vb_privsepは初回コミットに含めない。
 
+## GitHubからの取得（通常はこちらを使用）
+
+リポジトリ：https://github.com/ShunKitajima1122/eea-vb （非公開）。研究室サーバーの一般ユーザーで実行する。GitHubへの読取り認証が必要で、以下は読取り権限を持つSSH鍵を設定済みの場合。鍵はそのサーバーで生成したものを使い、秘密鍵をGitへ登録しない。
+
+```bash
+ssh -T git@github.com
+mkdir -p ~/eea/v-b
+git clone git@github.com:ShunKitajima1122/eea-vb.git ~/eea/v-b/eea-vb
+cd ~/eea/v-b/eea-vb
+git log -1 --oneline
+sha256sum -c SHA256SUMS
+bash run_ftalat.sh --self-test
+```
+
+初回SSH接続のホスト鍵はGitHubの公式情報と照合する。ssh -Tは認証成功メッセージでも終了コード1となるため、cloneとは別に実行する。SSH鍵未設定なら、GitHubで本リポジトリへの読取り権限を設定する。HTTPS認証を使用する場合は次のURLでcloneし、パスワードではなく適切なトークン・資格情報管理を使用する。
+
+```bash
+git clone https://github.com/ShunKitajima1122/eea-vb.git ~/eea/v-b/eea-vb
+```
+
+更新は、実験を停止し、git status --shortで変更がないことを確認してから行う。
+
+```bash
+cd ~/eea/v-b/eea-vb
+git status --short
+git pull --ff-only
+sha256sum -c SHA256SUMS
+bash run_ftalat.sh --self-test
+```
+
+以下の節でftalat-gitと記した作業先は、GitHubからcloneした場合はeea-vbへ読み替える。ヘルパー更新が必要な場合は手順2に従い、更新後は新しい結果先で定常確認を取り直す。研究室サーバーでソースを編集しなければ、以後のソース取得はgit pull --ff-onlyで行える。Codex側では修正・テスト・commit・GitHubへのpushを完了してからサーバーを更新する。
+
 ## 1. 公開先未定の場合：Git bundleで移す
 
 同梱のftalat-experiment.bundleはGit履歴を含むファイルで、GitサーバーやGitHubアカウントなしでcloneできる。バイナリは含めず、実行先でビルドする。
@@ -91,14 +123,14 @@ bash run_ftalat.sh --self-test
 公開先が決まったら、履歴・README・ライセンスを自動生成しない空のリポジトリを作る。公開範囲を決め、接続情報を確認した上で開発側から登録する。以下のURLは実際のURLへ置き換える。
 
 ```bash
-git remote add origin <REPOSITORY_URL>
+git remote add origin https://github.com/ShunKitajima1122/eea-vb.git
 git push -u origin main
 ```
 
 bundleからcloneしたサーバーには既にoriginがあるため、追加ではなく変更する。
 
 ```bash
-git remote set-url origin <REPOSITORY_URL>
+git remote set-url origin https://github.com/ShunKitajima1122/eea-vb.git
 git fetch origin
 git branch --set-upstream-to=origin/main main
 git pull --ff-only

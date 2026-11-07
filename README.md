@@ -10,7 +10,7 @@ v8の実機では新校正と2.8GHz固定対照が30/30、復帰5ms/10ms後が10
 
 ## 読む順番
 
-Gitでの取得・更新、研究室サーバーへの転送は[GIT-SERVER-ja.md](GIT-SERVER-ja.md)を参照する。公開先未定でもGit bundleからcloneできる。
+GitHubリポジトリは[ShunKitajima1122/eea-vb](https://github.com/ShunKitajima1122/eea-vb)（非公開）。研究室サーバーでのclone・pull、認証、更新後の確認は[GIT-SERVER-ja.md](GIT-SERVER-ja.md)を参照する。Git bundleによる転送も使用できる。
 
 | 文書 | 内容の管理先 |
 |---|---|

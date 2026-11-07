@@ -1,3 +1,6 @@
+この文書はローカル検証の証跡。実機観測はCHANGELOG-ja.md、現行操作はOPERATIONS-ja.mdを参照。
+GitHubからのclone・全チェックサムの確認、WSLでのself-test・v9ビルドをGit移行時に確認した。実機のCPUFreq/Boost操作の検証とは区別する。
+
 Validation: v9 adapted recovery comparison and retained v8 diagnostics, 2026-10-25, WSL Ubuntu x86-64.
 No real CPUFreq, Boost or MSR settings were written locally.
 

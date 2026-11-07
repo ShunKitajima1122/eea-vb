@@ -8,14 +8,14 @@
 
 カーネルとUEFIの設定は現在のまま比較する。初期global Boostは0でも1でもよい。global=0なのにactive policyのboostに1が混在する状態は、変更前に拒否する。既存のMSRデバイスが必要で、モジュールは自動ロードしない。
 
-## 2. 新パッケージの準備（設定変更なし）
+## 2. ソースの準備（設定変更なし）
 
-別ディレクトリに新ZIPを展開し、その中の`ftalat_privsep`へ移動する。旧版の結果は上書きしない。以下は実験ユーザーとして実行する。
+[GIT-SERVER-ja.md](GIT-SERVER-ja.md)に従って取得・更新し、`~/eea/v-b/eea-vb`へ移動する。git、gcc、make、bash、python3、sha256sum、sudoが必要。不足するパッケージは管理者と調整して導入する。以下は実験ユーザーとして実行する。
 
 ```bash
 sha256sum -c SHA256SUMS
 bash run_ftalat.sh --self-test
-# 初回、またはv5以前のヘルパーから更新する場合だけ実行
+# 初回、または導入済みヘルパーが現在のビルドと異なる場合だけ実行
 bash run_ftalat.sh --install-helper
 /usr/local/libexec/ftalat-cpufreq-helper --version
 ```
@@ -24,10 +24,25 @@ bash run_ftalat.sh --install-helper
 
 `--self-test`は模擬データ・模擬APIのテストであり、CPUFreqやBoostを変更しない。開発用の`tests/privsep_root_test.sh`を共有サーバーで実行する必要はない。
 
-## 3. 定常周波数の確認（全policyを変更）
+## 3. 実行単位の保存先と定常確認
+
+測定結果はソースの外へ保存する。以下はbashで実行し、このシェルのRESULTを後続のv9測定で使う。git statusに変更がある場合は内容を確認してから進む。
 
 ```bash
-bash experiment_background_low.sh --check pilot-background-low-check
+cd ~/eea/v-b/eea-vb
+git diff --exit-code HEAD --
+git status --short
+RUN=$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)
+RESULT="$HOME/eea/v-b/results/$RUN"
+mkdir -p "$RESULT"
+git rev-parse HEAD > "$RESULT/git-commit.txt"
+git status --porcelain=v1 > "$RESULT/git-status.txt"
+```
+
+定常確認は全policyを変更する。
+
+```bash
+bash experiment_background_low.sh --check "$RESULT/check"
 ```
 
 結果ディレクトリは未作成の名前を使う。プログラムは全policyの設定を保存し、他policyへの要求を1500000kHzに揃え、CPU2だけを2800000→1500000→2800000kHzへ切り替える。負荷はCPU2だけに掛ける。他コアの実周波数を連続測定する処理はなく、「1.5GHzに保つ」は要求値を保つ意味である。
@@ -37,9 +52,9 @@ bash experiment_background_low.sh --check pilot-background-low-check
 完了後、次を確認する。
 
 ```bash
-cat pilot-background-low-check/helper.log
-cat pilot-background-low-check/msr-check.txt
-cat pilot-background-low-check/exit-status.txt
+cat "$RESULT/check/helper.log"
+cat "$RESULT/check/msr-check.txt"
+cat "$RESULT/check/exit-status.txt"
 ```
 
 以下がすべて必要。
@@ -53,15 +68,12 @@ HELPER_RESTORATION errors=0 child_status=0
 
 さらに`exit-status.txt`が0であることを確認する。失敗ならV-Bへ進まない。判定窓を緩めて成功扱いにしない。`before/cpufreq.txt`と`after/cpufreq.txt`は実験全体の前後の状態。スナップショットの「No CPU settings ...」という表示は読み取り処理の説明で、後続の負荷や設定変更を否定するものではない。
 
-## v9：復帰方式を比較する100試行パイロット
+## 4. v9：復帰方式を比較する100試行パイロット
 
-これは新しい校正と復帰処理を導入した適応版測定で、既存の著者版とは別に保存する。全体Boost禁止、他policyの1.5GHz要求、CPU2・RT0はこれまでと同じ。全サーバーの実験時間を確保し、他のCPUFreq操作・外部MSRモニターを止めておく。新ZIPを別ディレクトリに展開し、手順2のchecksum/self-testを通した後に実行する。v8以前の確認結果はsource identityが異なるため使えない。
+これは新しい校正と復帰処理を導入した適応版測定で、既存の著者版とは別に保存する。全体Boost禁止、他policyの1.5GHz要求、CPU2・RT0はこれまでと同じ。全サーバーの実験時間を確保し、他のCPUFreq操作・外部MSRモニターを止めておく。手順2の準備と手順3の定常確認を成功させた後に実行する。旧ソースの確認結果は使えない。
 
 ```bash
-bash experiment_background_low.sh --check pilot-background-low-check-v9
-# 上が成功した場合だけ実行
-bash experiment_adapted.sh --compare \
-  pilot-background-low-check-v9 pilot-adapted-v9
+bash experiment_adapted.sh --compare "$RESULT/check" "$RESULT/comparison"
 ```
 
 既定はiqr-stable、wait-5msの順で、それぞれforward（2.8→1.5GHz）、reverse（1.5→2.8GHz）を100試行ずつ、計400試行する。1方式だけなら`--compare`を`--iqr-stable`または`--wait-5ms`へ置き換え、新しい出力先を使う。各条件の測定子上限は120秒で、ビルドや全条件の合計時間の上限ではない。各条件で設定を作り直し、終了時に復元する。
@@ -71,11 +83,11 @@ bash experiment_adapted.sh --compare \
 確認するファイル：
 
 ```bash
-cat pilot-adapted-v9/comparison-status.txt
-cat pilot-adapted-v9/comparison.csv
-cat pilot-adapted-v9/iqr-stable/forward/analysis.txt
-cat pilot-adapted-v9/iqr-stable/forward/summary.csv
-grep -E 'ADAPTED_|RESTORATION|ERROR' pilot-adapted-v9/iqr-stable/forward/helper.log
+cat "$RESULT/comparison/comparison-status.txt"
+cat "$RESULT/comparison/comparison.csv"
+cat "$RESULT/comparison/iqr-stable/forward/analysis.txt"
+cat "$RESULT/comparison/iqr-stable/forward/summary.csv"
+grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/helper.log"
 ```
 
 各`STRATEGY/DIRECTION/`に`raw.txt`、`trials.csv`、`probe.csv`、`calibration-samples.csv`、`summary.csv`、`converted.csv`、2解釈の25µsヒストグラム、`analysis-status.txt`、`measurement-status.txt`、`helper.log`、終了後スナップショットを保存する。TSC校正・バイナリ・ソース・compiler・条件・実験全体前後のスナップショットはトップ階層にある。
@@ -84,7 +96,11 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' pilot-adapted-v9/iqr-stable/forward/helper.
 
 共有する最小セットはトップ階層の`comparison-status.txt`、`comparison.csv`、`tsc.txt`、各条件の`analysis.txt`、`summary.csv`、`trials.csv`と復元ログ。異常があれば該当条件の`probe.csv`、`calibration-samples.csv`も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
 
-## 同梱するv8の校正・復帰性能診断
+## 5. 別の目的で使う測定・診断
+
+以下はv9とは別の結果先で実行する。例のpilot-*は各コマンド用の未作成の名前に読み替え、可能なら手順3のRESULT配下へ保存する。各目的のcheckが失敗したら後段を実行しない。
+
+### v8：校正・復帰性能診断
 
 現在の全試行棄却を調べる場合、通常V-Bを繰り返す前に次を実行する。旧版の確認結果はソース整合性が異なるので使用できない。新しい未作成の結果名を使う。全サーバーの実験時間を確保し、外部のMSRモニターは終了しておく。
 
@@ -115,11 +131,11 @@ grep -E 'PROBE_|RESTORATION|ERROR' pilot-settling-v8/helper.log
 
 保存済みデータの再解析は設定を変更しない。v8では`python3 -I -B summarize_settling.py RESULTS/probe.csv RESULTS/calibration-samples.csv`、v7では`python3 -I -B summarize_settling.py RESULTS/probe.csv`を使う。`RESULTS`は実際の結果ディレクトリへ読み替える。
 
-## 4. V-Bのパイロット（成功した確認結果が必要）
+### 著者版移植のV-Bパイロット（成功した確認結果が必要）
 
 ```bash
 bash experiment_background_low.sh --measure \
-  pilot-background-low-check pilot-background-low-vb
+  "$RESULT/check" "$RESULT/author-vb"
 ```
 
 同じboot ID、カーネル、ヘルパー、ソース一式、実験条件で成功した確認だけを受け付ける。旧v5のCPU2だけを設定した確認や、手動で全コア2.8GHzにしたCSVは、この前提を満たさない。コード更新・再起動後は手順3からやり直す。
@@ -128,11 +144,11 @@ forwardで2.8→1.5GHz、reverseで1.5→2.8GHzを各100試行する。RT優先�
 
 結果は`forward/2800000-to-1500000/`と`reverse/1500000-to-2800000/`。各`log.txt`で両復元成功、`measurement-status.txt`で`state=complete`、`summary.csv`で採用数を確認する。100は試行数で、有効な100サンプルを保証しない。
 
-## 全試行が無効になる場合の診断
+### 著者版移植の試行別診断
 
 raw.txtの全行が0でも、校正の失敗とは限らない。著者ループ内で無効判定された行も0になる。通常版は試行ごとの理由を残さないため、v6.1の診断モードを使う。
 
-ソース一式が変わるので、新しいZIPのディレクトリでself-test後、新しい名前で確認を取り直す。旧v6の成功した確認はsource identityが異なるため使わない。
+手順2の準備を済ませ、現在のソースで新しい名前の確認を取り直す。旧ソースの確認結果は使わない。
 
 ```bash
 bash experiment_background_low.sh --check pilot-background-low-check-v61
@@ -144,7 +160,7 @@ bash experiment_background_low.sh --diagnose \
 
 データはメモリーに保存し、全試行後（または復帰不能で停止するとき）にまとめて出力する。検出・検証の条件、待機時間、スケジューリングは変えない。通常の`--measure`ではこの記録処理をビルド時に無効化する。診断ビルドによる命令配置・後続試行への微小な影響までゼロとは保証できないため、診断値と通常測定の値は混ぜない。
 
-## 5. 復元・中止・障害
+## 6. 復元・中止・障害
 
 一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。元の周波数上下限は変更しない。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。
 
@@ -160,7 +176,7 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 
 同じヘルパーの実験は排他ロックで競合を防ぐが、管理者による直接のsysfs/cpupower操作は防げない。復元エラーがあれば次の実験や通常利用へ進まず、保存状態と現在値を比較する。
 
-## 6. 保存・共有するログ
+## 7. 保存・共有するログ
 
 | 確認実験 | 内容 |
 |---|---|
@@ -172,8 +188,8 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 
 V-Bでは各方向の`raw.txt`、`log.txt`、`measurement-status.txt`、`summary.csv`も保存する。診断時は`trial-diagnostics.csv`も含める。出力列の定義はMETHODS、エラー時の読み方はTROUBLESHOOTINGに記載する。
 
-## 今回の条件を一般ランナーで表す場合
+## 補足：一般ランナーの指定
 
 通常は上記ラッパーを使う。一般ランナーの`--scope all --background-khz 1500000 --boost-off-all`が、他policyの1.5GHz要求と全体Boost禁止を表す。`--background-khz`はscope allでのみ利用可能で、すべての非対象policyの既存上下限・周波数表で設定できなければ、変更前に停止する。
 
-実機で通過した後に試行数やFIFO優先度を増やす場合は、別の実験条件として記録する。今回のRT0・100試行と論文のリアルタイム・100000試行を混ぜない。
+実機で通過した後に試行数やFIFO優先度を増やす場合は、別の実験条件として記録する。今回のRT0・100試行と著者コードのFIFO設定や論文の100000試行を混ぜない。

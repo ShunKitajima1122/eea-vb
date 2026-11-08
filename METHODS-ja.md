@@ -147,3 +147,13 @@ experiment_background_low.shとexperiment_adapted.shの先頭に任意の`--back
 同じバイナリを両背景で使い、校正・対照は条件ごとに取り直す。追加した背景確認は既存verify_environmentの位置で行い、計時ループ内へ処理を追加しない。バイナリの機械語配置が旧配布v9と完全一致するとは主張しない。過去の約13msとの比較に加え、必ず今回の1.5GHz対照と2.8GHzを比較する。
 
 各比較前後に一般ユーザーで温度・CPU累積活動カウンターを読む。計測中の追加監視、追加負荷、C-state操作、全コア同時変更、温度フィードバック制御は行わない。これは背景要求条件への依存性を調べる第一段階で、Zen 5内部の制御アルゴリズムや物理的整定を直接証明するものではない。paper_equivalent=0を維持する。
+
+## オンライン/オフライン対照（offline_contrast_v1）
+
+offline_probe.cはadapted_ftalat.cを取り込み、同じrun_pilotをオンライン・オフライン・固定・遷移の4条件で使う。fixed-pathでは目標/復帰の周波数書込みだけを抑止し、開始/目標の参照を2.8GHzへ揃える。校正と対照は両周波数で先に取得する。固定対照は遷移遅延の測定ではない。transitionは上昇方向の適応版測定。採取・TSCマクロ・IQR/CI・復帰・ランダム待機は維持するが、同じELF内の条件分岐を追加するため旧バイナリと同一機械語配置とは主張しない。既存v9/v8ではフックが元の処理へ展開される。
+
+専用ftalat_hotplug_helper.cは既存ヘルパーを条件付きで拡張する。hotplug_support.hは専用ビルドだけに含め、通常ビルドはCPU onlineへの操作やVBSTATE3復旧を受け付けない。--offline-backgroundはCPU2、scope all、RT0、background 1500000、全体Boost禁止、初期0-15・単独policy/SMT無効に限定する。設定保存後にCPU0/2を残し、子が停止してからCPU構成・policy・Boostを復元する。root復旧状態はVBSTATE3。通常のVBSTATE1/2も読める。
+
+同じ基準の校正生データ40,000個、補助566行、100試行の完全性を解析する。固定対照だけは開始/目標がともに2.8GHzであることを許可し、校正参照は従来どおり1.5/2.8GHzの両方を検証する。固定対照のanalysis-statusはfixed_path_v1、rawはoffline_probe_v1として区別する。採用0件を0遅延としない。paper_equivalent=0。
+
+境界で温度とCPU累積活動を観測し、元のCPU0/2のL3共有関係も記録する。C-state滞在率、測定中の温度一定、IRQ排除や完全な物理的単一コア動作を保証しない。まず固定対照のtarget_first/target_mean/CIと対照値を比較し、遷移の有効サンプル分布とは分けて評価する。

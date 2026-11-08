@@ -1,4 +1,16 @@
-Background dependency extension / 2026-11-08, WSL Ubuntu x86-64:
+Offline contrast extension / 2026-11-08, WSL Ubuntu x86-64:
+PASS: production offline probe and dedicated hotplug helper compile with strict warnings.
+PASS: full run_ftalat.sh --self-test, including fixed/transition C execution and actual contrast orchestrator with fake child processes.
+PASS: both strategies and both topologies use the shared run_pilot; fixed trials make zero frequency writes (setup/calibration still changes requests).
+PASS: complete/no-sample continuation, reverse topology order, child/restoration failure stop and calibration corruption rejection.
+PASS: dedicated root-helper integration uses only fake sysfs under /tmp/vb-privsep-test.*: normal/initially-off Boost, partial offline failure, child failure, TERM, caller loss, SIGKILL recovery, re-online failure retention and retry.
+PASS: shared-policy preflight rejection and malformed VBSTATE3 recovery rejection before CPU online changes.
+PASS: fake CPU re-online resets governor and limits; saved values are restored before Boost restoration.
+PASS: existing normal root-helper integration, including legacy recovery and mixed/global-off Boost restoration.
+PASS: default v8/v9 preprocessed C is unchanged from HEAD 093d974 after whitespace normalization; top-level Bash syntax checks pass.
+No real CPUFreq, CPU online, Boost or MSR settings were written locally. EPYC 9175F hotplug behavior and timing remain unverified on hardware.
+
+Historical Background dependency extension / 2026-11-08, WSL Ubuntu x86-64:
 PASS: full run_ftalat.sh --self-test including existing regressions and new background dependency tests.
 PASS: production adapted binary builds with -O3 -march=native and existing strict warnings.
 PASS: selected 1500000/2800000 background reaches actual wrapper/helper arguments, static-probe checks and C argument/environment selection; mismatched gates rejected.

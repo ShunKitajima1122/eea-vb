@@ -16,14 +16,16 @@ def read_csv(path):
         return list(csv.DictReader(line for line in f if not line.startswith('#')))
 
 
-def analyze(directory, ticks, strategy, start, target):
+def analyze(directory, ticks, strategy, start, target, *, fixed_path=False):
+    method="fixed_path_v1" if fixed_path else "adapted_v9"
+    calibration_frequencies=("1500000","2800000") if fixed_path else (start,target)
     out=Path(directory)
     # A failed re-analysis must not leave a previous "complete" status current.
-    (out/'analysis-status.txt').write_text('state=failed\nmethod=adapted_v9\npaper_equivalent=0\n',encoding='utf-8')
+    (out/'analysis-status.txt').write_text(f'state=failed\nmethod={method}\npaper_equivalent=0\n',encoding='utf-8')
     ticks=float(ticks)
     if not math.isfinite(ticks) or ticks<=0 or strategy not in ('iqr-stable','wait-5ms'):
         raise ValueError('invalid conversion/strategy')
-    if {start,target}!={'1500000','2800000'}:raise ValueError('invalid directed pair')
+    if (not fixed_path and {start,target}!={'1500000','2800000'}) or (fixed_path and (start,target)!=('2800000','2800000')):raise ValueError('invalid directed pair')
     support=runpy.run_path(str(Path(__file__).with_name('summarize_settling.py')))
     overlap=support['overlap']
     probe=read_csv(out/'probe.csv');trials=read_csv(out/'trials.csv')
@@ -40,12 +42,12 @@ def analyze(directory, ticks, strategy, start, target):
         if int(r['sample_count'])>0 and (float(r['sd_ticks'])<0 or not 0<=int(r['ci_low'])<=float(r['mean_ticks'])<=int(r['ci_high'])):
             raise ValueError('invalid sample statistics')
     refs={r['requested_khz']:r for r in probe if r['kind']=='reference'}
-    if set(refs)!={start,target}:raise ValueError('missing/duplicate references')
+    if set(refs)!={'1500000','2800000'}:raise ValueError('missing/duplicate references')
     if any(int(r['ci_low'])<=0 or int(r['ci_low'])>int(r['ci_high']) or int(r['sample_count'])!=10000 for r in refs.values()):
         raise ValueError('invalid calibration')
-    if overlap(refs[start],refs[target]):raise ValueError('inseparable reference CIs')
+    if overlap(refs["1500000"],refs["2800000"]):raise ValueError('inseparable reference CIs')
     for kind,n in (('startup-reference',1),('calibration-block',100),('control',30)):
-        for khz in (start,target):
+        for khz in calibration_frequencies:
             g=[r for r in probe if r['kind']==kind and r['requested_khz']==khz]
             if len(g)!=n:raise ValueError('missing calibration/control phase')
             if n>1 and {int(r['trial']) for r in g}!=set(range(n)):raise ValueError('duplicate calibration/control index')
@@ -60,7 +62,7 @@ def analyze(directory, ticks, strategy, start, target):
     for r in (x for x in probe if x['kind']=='control-frequency'):
         if r['cycles_valid']!='1' or int(r['cycles'])<=0 or int(r['wall_ns'])<5000000 or not .9<=float(r['thread_cpu_fraction'])<=1.05:
             raise ValueError('invalid 5-ms control frequency probe')
-    if Counter(r['requested_khz'] for r in probe if r['kind']=='control-frequency')!={start:1,target:1}:
+    if Counter(r['requested_khz'] for r in probe if r['kind']=='control-frequency')!={'1500000':1,'2800000':1}:
         raise ValueError('missing control frequency')
     raw_stats=support['validate_calibration'](probe,out/'calibration-samples.csv')
     q1,q3=raw_stats[('reference',int(start))][1:3]
@@ -132,11 +134,12 @@ def analyze(directory, ticks, strategy, start, target):
             w.writerows((b,b+25,n) for b,n in sorted(bins.items()))
     accepted=sum(r[4] for r in records);author=sum(r[5] for r in records)
     state='complete' if author else 'no_samples'
-    (out/'analysis-status.txt').write_text(f'state={state}\nmethod=adapted_v9\nstrategy={strategy}\npaper_equivalent=0\ncompleted_trials=100\nraw_accepted={accepted}\nauthor_accepted={author}\n',encoding='utf-8')
+    (out/'analysis-status.txt').write_text(f'state={state}\nmethod={method}\nstrategy={strategy}\npaper_equivalent=0\ncompleted_trials=100\nraw_accepted={accepted}\nauthor_accepted={author}\n',encoding='utf-8')
     print(f'ADAPTED_RESULT strategy={strategy} start_khz={start} target_khz={target} completed=100 raw_accepted={accepted} author_accepted={author} target_ci_failed={target_failed} return_ci_failed={return_failed} paper_equivalent=0')
-    for khz in (start,target):
+    for khz in calibration_frequencies:
         g=[r for r in probe if r['kind']=='control' and r['requested_khz']==khz]
         print(f'CONTROL khz={khz} CI_matching={sum(int(r["ci_overlap"]) for r in g)}/30 mean_median={statistics.median(float(r["mean_ticks"]) for r in g):.6f}')
+    if fixed_path: print('FIXED_PATH diagnostic_only=1 latency_validated=0; candidate timing is NOT frequency-transition latency')
     print('Recovery timing and validation overhead are outside each target latency. This adapted method differs from author ftalat.')
     return 0 if author else 2
 

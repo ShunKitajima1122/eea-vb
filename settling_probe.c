@@ -129,11 +129,20 @@ static void verify_environment(void) {
     char value[128],path[512];glob_t g={0};
     if(read_word("/sys/devices/system/cpu/cpufreq/boost",value,sizeof(value)) || strcmp(value,"0"))
         ftalat_abort("diagnostic global Boost changed");
+#ifdef FTALAT_ONLINE_EXPECTED
+    if(read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,FTALAT_ONLINE_EXPECTED))
+        ftalat_abort("experimental online topology changed");
+#endif
     if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&g) || !g.gl_pathc)
         ftalat_abort("diagnostic policies unavailable");
     for(size_t i=0;i<g.gl_pathc;i++) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
+#ifdef FTALAT_ONLINE_EXPECTED
+        snprintf(path,sizeof(path),"%s/affected_cpus",g.gl_pathv[i]);
+        if(read_word(path,value,sizeof(value)))ftalat_abort("cannot read active policy");
+        if(!*value)continue;
+#endif
         const char *attrs[]={"scaling_governor","scaling_setspeed","boost"};
         char expected[32];snprintf(expected,sizeof(expected),"%u",id==cpu?requested:FTALAT_BACKGROUND_REQUEST);
         const char *wants[]={"userspace",expected,"0"};

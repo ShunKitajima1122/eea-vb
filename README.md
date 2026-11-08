@@ -21,6 +21,7 @@ CPU全体のBoostを無効にし、非対象policyへ1.5GHzを要求して、CPU
 
 | 入口 | 役割 | 論文との関係 |
 |---|---|---|
+| `experiment_offline_contrast.sh` | 固定2.8GHzの計測経路と1.5→2.8→1.5GHzを、全16 CPU／CPU0・CPU2だけで比較 | 専用ヘルパーが14 CPUをオフライン化して復元。固定対照は遷移遅延ではない |
 | `experiment_background_dependency.sh` | 非対象コア1.5／2.8GHz要求をABBA/BAAB順で比較。各ブロックで定常確認とv9比較 | 依存性の対照実験、`paper_equivalent=0` |
 | `experiment_adapted.sh` | v9：校正と復帰処理を変更した2方式×2方向の比較 | 適応版、`paper_equivalent=0` |
 | `experiment_settling.sh` | v8：固定周波数対照、校正比較、復帰後の性能推移 | 診断専用、`latency_validated=0` |
@@ -28,7 +29,7 @@ CPU全体のBoostを無効にし、非対象policyへ1.5GHzを要求して、CPU
 
 v9の降下方向では採用サンプルが得られたが、上昇方向は採用0件。数値と解釈の限界はCHANGELOG冒頭を参照する。診断の完了、設定の復元、遅延測定の成功は別々に確認する。
 
-今回の非対象コア依存性の調査はOPERATIONSの「非対象コア要求への依存性比較」を参照する。温度・CPU活動量は境界で観測するだけで、温度一定化・追加負荷・C-state変更・全コア同時遷移は行わない。
+今回のオフライン対照はOPERATIONSの「CPU0・CPU2だけを残す対照」を参照する。従来の非対象コア要求値の比較も別入口として残す。温度・CPU活動量は境界で観測し、温度一定化・追加負荷・全コア同時遷移は行わない。
 
 ## ソースと出典
 

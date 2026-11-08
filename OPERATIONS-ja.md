@@ -96,9 +96,67 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/help
 
 共有する最小セットはトップ階層の`comparison-status.txt`、`comparison.csv`、`tsc.txt`、各条件の`analysis.txt`、`summary.csv`、`trials.csv`と復元ログ。異常があれば該当条件の`probe.csv`、`calibration-samples.csv`も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
 
+## CPU0・CPU2だけを残す対照
+
+**14 CPUをOSからオフライン化する。サーバー全体を実験用に確保し、他のジョブを終了・退避した状態で実行する。** CPU2を測定用、CPU0をOS・監督用として残す。CPU0へのOS処理やCPU2への割込みの影響は完全には排除できない。全コア同時変更より先に、非対象コアの活動を減らす対照として行う。
+
+対象はSMT無効のEPYC 9175F、初期オンラインCPUが0-15、各CPUが独立したacpi-cpufreq policyを持つ構成。CPUを手動でオフライン化してから開始しない。CPU0/CPU2への実行許可も必要。ユーザー側と専用ヘルパーが事前条件を検証する。
+
+準備（一般ユーザー）：
+
+```bash
+cd ~/eea/v-b/eea-vb
+git pull --ff-only
+sha256sum -c SHA256SUMS
+bash run_ftalat.sh --self-test
+bash build_offline_probe.sh --install-helper
+/usr/local/libexec/ftalat-hotplug-helper --version
+```
+
+専用ヘルパーの先頭行はftalat-hotplug-1。新たに/usr/local/libexec/ftalat-hotplug-helperだけをroot所有で配置する。NFSホームは一般ユーザーが読み、パイプ経由で配置する。既存の通常ヘルパーとは別のバイナリ。通常入口のヘルパー一致検査が失敗する場合は従来どおりrun_ftalat.sh --install-helperで通常ヘルパーも更新する。
+
+実行順だけの表示はCPU設定を変更しない。
+
+```bash
+bash experiment_offline_contrast.sh --plan
+```
+
+実験の実行：
+
+```bash
+mkdir -p "$HOME/eea/v-b/results"
+OFFLINE_OUT="$HOME/eea/v-b/results/offline-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+bash experiment_offline_contrast.sh --run "$OFFLINE_OUT"
+```
+
+既定はwait-5msで、全オンライン固定対照→2 CPU固定対照→全オンライン遷移→2 CPU遷移の4条件を各100試行、計400試行。--offline-firstで各モード内のオンライン/オフライン順を逆転できる。iqr-stableを比較する場合は--strategy iqr-stableと新しい結果先を使う。測定子の上限は各条件120秒で、ビルド等を含む全体の時間上限ではない。
+
+各条件の準備・校正ではCPU2を1.5/2.8GHzへ変更し、固定周波数対照と5ms cycles/CPU時間の追従検査を行う。**fixed-pathの計測対象100試行では2.8GHzを維持し、目標要求と復帰要求の書込みを抑止する。** 検出・検証・待機はtransitionと同じrun_pilot関数を通る。fixed-pathの時刻差は検出経路の診断値であり、周波数遷移遅延として扱わない。transitionではCPU2だけ1.5→2.8→1.5GHzを往復させる。非対象policyへの要求は両構成で1.5GHz。
+
+オフライン条件では、元の全16 policy・Boostを保存し、Boost禁止と周波数要求を設定してからCPU1,3-15をオフラインにする。計測中は構成を変更せず、子の終了後に再オンライン→保存したpolicy設定→Boostの順で復元する。再オンラインで初期化された非対象policyの上下限も保存値へ戻す。測定目的で上下限を広げる処理はない。既存v9入口のmin/max操作は変えない。
+
+```bash
+cat "$OFFLINE_OUT/contrast-status.txt"
+cat "$OFFLINE_OUT/contrast-summary.csv"
+```
+
+各NN-MODE-TOPOLOGY/にhelper.log、analysis.txt、summary.csv、probe.csv、trials.csv、calibration-samples.csv、raw.txt、TSC校正、前後のcontext.jsonlを保存する。全体にコミットID・元のL3共有関係を含むtopology.json・ソース/バイナリのハッシュ・コンパイラーを保存する。summaryのmetricとdiagnostic_onlyで固定対照と遷移を区別する。個別の固定対照を読む際もmode/fixed_path_v1とanalysis.txtを確認する。
+
+採用0件でも100試行と復元が完了した条件は保存して後続へ進み、全体はno_samples・終了コード2。子の異常、校正・追従検査・解析の失敗、オンライン復元失敗では後続条件へ進まない。HOTPLUG_RESTORATION、BOOST_RESTORATION、HELPER_RESTORATIONのerrors=0と、/sys/devices/system/cpu/onlineが0-15へ戻ったことを確認する。
+
+Ctrl+C・TERM・呼出元消失では専用ヘルパーが子を停止して復元する。ヘルパー自身のSIGKILL等ではCPUがオフラインのまま残り得る。実験プロセスが停止したことを確認し、ログに記載された実際のPIDで専用ヘルパーを使って復旧する。
+
+```bash
+sudo /usr/local/libexec/ftalat-hotplug-helper --recover PID
+```
+
+VBSTATE3の復旧は専用ヘルパーで行う。通常v3ヘルパーへ渡さない。再オンライン等に失敗した場合は復旧ファイルを残し、成功扱いにしない。/runは再起動で消えるため、電源断・再起動後は実際のオンライン構成と設定を確認する。未完了の実験中に手動hotplugや別の周波数操作を重ねない。両ヘルパーは同じ排他ロックを使う。
+
+オフライン化は物理的な切離しではなく、残ったCPUへのタスク・割込み移動や温度変化も起こり得る。結果が改善しても、非対象コアの特定の内部制御アルゴリズムと断定しない。今回は温度一定化やIRQの自動再配置は行わない。実機のオフライン動作は未検証で、模擬テスト結果とは区別する。
+
 ## 非対象コア要求への依存性比較
 
-計測器を大きく変更する前の対照実験。手順1・2の実験時間確保、checksum/self-test、必要なヘルパー導入を済ませてから、一般ユーザーで実行する。既存ヘルパーv3は変更していない。全オンラインpolicyとBoostを操作する。
+計測器を大きく変更する前の対照実験。手順1・2の実験時間確保、checksum/self-test、必要なヘルパー導入を済ませてから、一般ユーザーで実行する。通常ヘルパーv3では従来のCPUFreq操作を維持する。全オンラインpolicyとBoostを操作する。
 
 ```bash
 cd ~/eea/v-b/eea-vb
@@ -206,7 +264,7 @@ bash experiment_background_low.sh --diagnose \
 
 ## 6. 復元・中止・障害
 
-一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。元の周波数上下限は変更しない。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。
+一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。通常ヘルパーは元の周波数上下限を変更しない。専用hotplugヘルパーは再オンラインで初期化された非対象policyの上下限も保存値に戻す。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。
 
 Ctrl+Cによる中止では、rootヘルパーが子を停止してから復元する。子の失敗・SIGKILL、呼び出し元の消失、ヘルパーへのINT/TERM/HUPでも同じ復元処理を行う。
 
@@ -216,7 +274,7 @@ Ctrl+Cによる中止では、rootヘルパーが子を停止してから復元�
 sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 ```
 
-復旧はv3ヘルパーで行う。旧VBSTATE1/2形式も読める。復旧PIDがまだ存在する、boot IDが異なる、保存値が不正な場合は拒否する。オンラインCPU構成が変わった場合はBoost自動復元を拒否し、状態ファイルを残す。`/run`は再起動で消えるため、再起動後は実際の設定を確認する。
+復旧は通常実験ではv3ヘルパーで行う。旧VBSTATE1/2形式も読める。オフライン対照のVBSTATE3は専用ftalat-hotplug-helperで復旧する。復旧PIDがまだ存在する、boot IDが異なる、保存値が不正な場合は拒否する。オンラインCPU構成が変わった場合はBoost自動復元を拒否し、状態ファイルを残す。`/run`は再起動で消えるため、再起動後は実際の設定を確認する。
 
 同じヘルパーの実験は排他ロックで競合を防ぐが、管理者による直接のsysfs/cpupower操作は防げない。復元エラーがあれば次の実験や通常利用へ進まず、保存状態と現在値を比較する。
 

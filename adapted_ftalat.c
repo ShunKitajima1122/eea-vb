@@ -9,6 +9,15 @@ static unsigned background_requested=1500000;
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
 
+#ifndef FTALAT_TARGET_REQUEST
+#define FTALAT_TARGET_REQUEST(cpu,khz) setFreq(cpu,khz)
+#endif
+#ifndef FTALAT_RETURN_REQUEST
+#define FTALAT_RETURN_REQUEST(khz) request_frequency(khz)
+#endif
+#ifndef FTALAT_RAW_HEADER
+#define FTALAT_RAW_HEADER "# method=adapted_v9 strategy=%s paper_equivalent=0\n"
+#endif
 #define PILOT_N 100U
 #define RETURN_US 100000U
 #define STREAK_N 3U
@@ -47,7 +56,7 @@ static void pilot_output(void) {
     if(pilot_output_done)return;
     pilot_output_done=1;
     if(!raw_output || !trace_output)return;
-    fprintf(raw_output,"# method=adapted_v9 strategy=%s paper_equivalent=0\n",strategy);
+    fprintf(raw_output,FTALAT_RAW_HEADER,strategy);
     fprintf(raw_output,"# completed_trials=%u planned_trials=%u\n",attempted,PILOT_N);
     fputs("time-long\tabs. time\ttime-short\n",raw_output);
     fputs("trial,accepted,reason_mask,long_ticks,short_ticks,timestamp_ticks,target_first_ticks,return_first_ticks,target_retries,return_retries,guard_checks,guard_streak,guard_ci_failed,guard_mean_failed,return_elapsed_ns,post_detection_ns,random_wait_us,baseline_mean,baseline_sd,baseline_low,baseline_high,target_mean,target_sd,target_low,target_high,return_mean,return_sd,return_low,return_high,guard1_mean,guard1_sd,guard1_low,guard1_high,guard2_mean,guard2_sd,guard2_low,guard2_high,guard3_mean,guard3_sd,guard3_low,guard3_high\n",trace_output);
@@ -84,7 +93,7 @@ static void run_pilot(void) {
         unsigned long long before,after_write,after_detect;
         requested=target->khz;
         sync_rdtsc1(before);
-        setFreq(cpu,target->khz);
+        FTALAT_TARGET_REQUEST(cpu,target->khz);
         sync_rdtsc1(after_write);
         int target_tries;
         unsigned long first=detect(target->q1,target->q3,&target_tries);
@@ -96,7 +105,7 @@ static void run_pilot(void) {
         t->target=block("target-validation",(int)i,target,-1,0,0,target_tries,1,first);
         if(!t->target->overlap)t->reason|=2;
 
-        uint64_t return_start=request_frequency(start->khz),deadline=return_start+(uint64_t)RETURN_US*1000;
+        uint64_t return_start=FTALAT_RETURN_REQUEST(start->khz),deadline=return_start+(uint64_t)RETURN_US*1000;
         unsigned long low=start->q1,high=start->q3;
         if(!strcmp(strategy,"wait-5ms")){
             low=(unsigned long)ceil(start->low*.95);high=(unsigned long)floor(start->high*1.05);

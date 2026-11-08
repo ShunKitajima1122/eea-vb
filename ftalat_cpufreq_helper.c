@@ -28,7 +28,11 @@
 #include <unistd.h>
 
 /* No shell, compiler, user-selected root paths, or user-selected root commands. */
+#ifdef FTALAT_HOTPLUG
+#define VERSION "ftalat-hotplug-1"
+#else
 #define VERSION "ftalat-privsep-3-background"
+#endif
 #define MAX_POLICIES 65536
 static const char *sys_root = "/sys/devices/system/cpu";
 static const char *state_root = "/run";
@@ -231,7 +235,11 @@ static int boost_restore(void) {
             fprintf(stderr,"BOOST_RESTORE ERROR policy=%u: %s\n",boost.policies[i].id,strerror(errno));errors++;
         } else fprintf(stderr,"BOOST_AFTER policy=%u value=%lu\n",boost.policies[i].id,boost.policies[i].value);
     }
+#ifdef FTALAT_HOTPLUG
+    errors+=boost_hwcr("after",!boost.original);
+#else
     errors+=boost_hwcr("after",false);
+#endif
     fprintf(stderr,"BOOST_AFTER global=%lu\nBOOST_RESTORATION errors=%d\n",value,errors);
     if(!errors)boost.touched=false;
     return errors;
@@ -287,6 +295,9 @@ static int snapshot(struct policy *p,unsigned id) {
     }
     return 0;
 }
+#ifdef FTALAT_HOTPLUG
+#include "hotplug_support.h"
+#endif
 static int restore(struct policy *p,size_t n) {
     int errors=0;
     for(size_t i=0;i<n;i++) {
@@ -294,6 +305,15 @@ static int restore(struct policy *p,size_t n) {
         char governor[32];unsigned long minimum,maximum;
         if(read_attr(p[i].id,"scaling_governor",governor,sizeof(governor)) ||
            read_number(p[i].id,"scaling_min_freq",&minimum) || read_number(p[i].id,"scaling_max_freq",&maximum))goto failed;
+#ifdef FTALAT_HOTPLUG
+        if(hotplug_enabled && p[i].id!=0 && p[i].id!=2 && hotplug_restore_limits(&p[i],minimum,maximum))goto failed;
+        if(hotplug_enabled && p[i].id!=0 && p[i].id!=2) { minimum=p[i].minimum;maximum=p[i].maximum; }
+        /* Re-online may reinitialize a governor; use the saved one below. */
+        if(hotplug_enabled && p[i].id!=0 && p[i].id!=2 && strcmp(governor,"userspace") && strcmp(governor,p[i].governor)) {
+            if(write_attr(p[i].id,"scaling_governor","userspace"))goto failed;
+            strcpy(governor,"userspace");
+        }
+#endif
         /* Do not overwrite settings changed concurrently by another administrator. */
         if(minimum!=p[i].minimum || maximum!=p[i].maximum ||
            (strcmp(governor,"userspace") && strcmp(governor,p[i].governor))) {errno=EBUSY;goto failed;}
@@ -326,10 +346,17 @@ static int save_state(const char *path,const struct policy *p,size_t n,uid_t uid
     int fd=open(path,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return -1;
     FILE *f=fdopen(fd,"w");if(!f){close(fd);return -1;}
     char boot[64];if(boot_id(boot,sizeof(boot))){fclose(f);return -1;}
+#ifdef FTALAT_HOTPLUG
+    fprintf(f,"%s %s %ld %lu %zu\n",hotplug_enabled?"VBSTATE3":"VBSTATE2",boot,(long)getpid(),(unsigned long)uid,n);
+#else
     fprintf(f,"VBSTATE2 %s %ld %lu %zu\n",boot,(long)getpid(),(unsigned long)uid,n);
+#endif
     for(size_t i=0;i<n;i++)fprintf(f,"%u %s %lu %lu %lu %lu\n",p[i].id,p[i].governor,p[i].minimum,p[i].maximum,p[i].request,p[i].baseline);
     fprintf(f,"BOOST %lu %zu %s\n",boost.original,boost.count,boost.enabled?boost.online:"-");
     for(size_t i=0;i<boost.count;i++)fprintf(f,"%u %lu\n",boost.policies[i].id,boost.policies[i].value);
+#ifdef FTALAT_HOTPLUG
+    if(hotplug_enabled)fprintf(f,"HOTPLUG 0-15\n");
+#endif
     bool bad=fflush(f)!=0;
     if(!bad && fsync(fd))bad=true;
     if(fclose(f))bad=true;
@@ -345,7 +372,11 @@ static int recover(unsigned long pid) {
     int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0 || secure_file(fd)){if(fd>=0)close(fd);perror("recovery state");return 1;}
     FILE *f=fdopen(fd,"r");if(!f){close(fd);return 1;}
     char magic[16],boot[64],current_boot[64];unsigned long recorded_pid,uid;size_t n;
-    if(fscanf(f,"%15s %63s %lu %lu %zu",magic,boot,&recorded_pid,&uid,&n)!=5 || (strcmp(magic,"VBSTATE1") && strcmp(magic,"VBSTATE2")) ||
+    if(fscanf(f,"%15s %63s %lu %lu %zu",magic,boot,&recorded_pid,&uid,&n)!=5 || (strcmp(magic,"VBSTATE1") && strcmp(magic,"VBSTATE2")
+#ifdef FTALAT_HOTPLUG
+        && strcmp(magic,"VBSTATE3")
+#endif
+        ) ||
        recorded_pid!=pid || !n || n>MAX_POLICIES || boot_id(current_boot,sizeof(current_boot)) || strcmp(boot,current_boot)) {
         fclose(f);fputs("Invalid/stale recovery state\n",stderr);return 1;
     }
@@ -358,7 +389,11 @@ static int recover(unsigned long pid) {
            (!strcmp(p->governor,"userspace") && (!p->request || p->request>1000000000))) {valid=false;break;}
         p->touched=true;
     }
-    if(valid && !strcmp(magic,"VBSTATE2")) {
+    if(valid && (!strcmp(magic,"VBSTATE2")
+#ifdef FTALAT_HOTPLUG
+        || !strcmp(magic,"VBSTATE3")
+#endif
+        )) {
         char tag[16];
         if(fscanf(f,"%15s %lu %zu %65535s",tag,&boost.original,&boost.count,boost.online)!=4 ||
            strcmp(tag,"BOOST") || boost.original>1 || boost.count>MAX_POLICIES)valid=false;
@@ -372,10 +407,33 @@ static int recover(unsigned long pid) {
             boost.enabled=boost.touched=true;
         }
     }
+#ifdef FTALAT_HOTPLUG
+    if(valid && !strcmp(magic,"VBSTATE3")) {
+        char tag[16],original[32];
+        valid=fscanf(f,"%15s %31s",tag,original)==2 && !strcmp(tag,"HOTPLUG") && !strcmp(original,"0-15") && n==16 && boost.count==16 && !strcmp(boost.online,"0-15");
+        bool seen[16]={0},seen_boost[16]={0};
+        for(size_t i=0;i<n && valid;i++) {
+            if(saved[i].id>=16 || seen[saved[i].id] || saved[i].maximum>1000000000UL ||
+               saved[i].baseline<saved[i].minimum || saved[i].baseline>saved[i].maximum)valid=false;
+            else seen[saved[i].id]=true;
+        }
+        for(size_t i=0;i<boost.count && valid;i++) {
+            unsigned id=boost.policies[i].id;
+            if(id>=16 || seen_boost[id])valid=false;
+            else seen_boost[id]=true;
+        }
+        hotplug_enabled=valid;
+    }
+#endif
     int ch;while((ch=fgetc(f))!=EOF)if(!isspace((unsigned char)ch))valid=false;
     fclose(f);
     if(!valid){free(saved);fputs("Malformed recovery entries\n",stderr);return 1;}
-    int errors=restore(saved,n);errors+=boost_restore();free(saved);free(boost.policies);
+    int errors=0;
+#ifdef FTALAT_HOTPLUG
+    errors=hotplug_restore();
+    if(errors){free(saved);free(boost.policies);fprintf(stderr,"RECOVERY restore_errors=%d\n",errors);return 1;}
+#endif
+    errors+=restore(saved,n);errors+=boost_restore();free(saved);free(boost.policies);
     if(!errors && unlink(path)){perror("unlink state");errors++;}
     fprintf(stderr,"RECOVERY restore_errors=%d\n",errors);return errors?1:0;
 }
@@ -431,7 +489,10 @@ static void usage(void) {
     puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope core|all [--background-khz N (requires scope all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
          "Recovery: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID\n"
          "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4.\n"
-         "No CPUFreq bounds are expanded. No shell commands are executed as root.");
+         "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
+#ifdef FTALAT_HOTPLUG
+    puts("--offline-background keeps CPUs 0 and 2 only. VBSTATE3 recovery requires this helper; re-online resets are restored to saved limits.");
+#endif
 }
 int main(int argc,char **argv) {
     if(argc==2 && (!strcmp(argv[1],"--version") || !strcmp(argv[1],"--help"))){usage();return 0;}
@@ -446,6 +507,9 @@ int main(int argc,char **argv) {
     unsigned cpu=UINT_MAX;unsigned long from=0,to=0,recovery=0,watch_pid=0;bool all=false;int cmd=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--")){cmd=i+1;break;}
+#ifdef FTALAT_HOTPLUG
+        if(!strcmp(argv[i],"--offline-background")){hotplug_enabled=true;continue;}
+#endif
         if(!strcmp(argv[i],"--boost-off-all")){boost.enabled=true;continue;}
         if(i+1>=argc){usage();return 1;}
         const char *key=argv[i],*value=argv[++i];
@@ -527,6 +591,11 @@ int main(int argc,char **argv) {
     globfree(&matches);
     if(!valid || !found || !count){free(saved);close(lock);return 1;}
     if(background_khz)fprintf(stderr,"BACKGROUND requested_khz=%lu policies=%zu\n",background_khz,count-1);
+#ifdef FTALAT_HOTPLUG
+    if(hotplug_enabled && (cpu!=2 || !all || !boost.enabled || background_khz!=1500000 || rt_priority || hotplug_preflight(saved,count))) {
+        fputs("Hotplug requires CPU2, scope all, background 1500000, Boost off, RT0, all 16 single-CPU policies online; no settings changed\n",stderr);free(saved);close(lock);return 1;
+    }
+#endif
     if(boost_snapshot()){perror("global Boost preflight (no settings changed)");free(saved);free(boost.policies);close(lock);return 1;}
     if(reserve_controller_cpu(siblings)){perror("need an allowed CPU outside the measured physical core for the guardian");free(saved);close(watch_fd);close(lock);return 1;}
     int probe=open_cycles();
@@ -547,6 +616,9 @@ int main(int argc,char **argv) {
             saved[i].id,saved[i].governor,saved[i].minimum,saved[i].maximum,saved[i].request,saved[i].baseline);
         if(write_attr(saved[i].id,"scaling_governor","userspace") || write_number(saved[i].id,"scaling_setspeed",saved[i].baseline)){perror("configure policy");valid=false;}
     }
+#ifdef FTALAT_HOTPLUG
+    if(valid && !stop_signal && hotplug_disable()){perror("offline background CPUs");valid=false;}
+#endif
     if(valid && !stop_signal) {
         pid_t parent=getpid(),child=fork();
         if(child==0)child_exec(control,parent,pw,&argv[cmd]);
@@ -581,7 +653,13 @@ int main(int argc,char **argv) {
     close(control);
     /* Once the child is gone, finish restoration even after repeated Ctrl+C. */
     signal(SIGINT,SIG_IGN);signal(SIGTERM,SIG_IGN);signal(SIGHUP,SIG_IGN);signal(SIGALRM,SIG_IGN);
-    int errors=restore(saved,count);errors+=boost_restore();
+    int errors=0;
+#ifdef FTALAT_HOTPLUG
+    errors=hotplug_restore();
+    if(!errors) { errors+=restore(saved,count);errors+=boost_restore(); }
+#else
+    errors=restore(saved,count);errors+=boost_restore();
+#endif
     if(!errors && unlink(state)){perror("remove recovery state");errors++;}
     fprintf(stderr,"HELPER_RESTORATION errors=%d child_status=%d\n",errors,rc);
     if(errors)fprintf(stderr,"Recovery needed: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover %ld\n",(long)getpid());

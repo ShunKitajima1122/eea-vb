@@ -51,7 +51,7 @@ void ftalat_failure_snapshot(const char *p,unsigned c){(void)p;(void)c;}
 void ftalat_abort(const char *p){fprintf(stderr,"TEST_ABORT=%s\n",p);exit(1);}
 ''' +core[b:]
 a=core.index('static int read_word(');b=core.index('static void finish_reference(',a)
-core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);}\n'+core[b:]
+core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
 adapted=(root/'adapted_ftalat.c').read_text().replace('#include "settling_probe.c"',core)
 # Fake loop needs strategy declared before the shared core (definition below
 # is a compatible tentative definition).
@@ -67,11 +67,11 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    def run(case,strategy='iqr-stable',reverse=False):
+    def run(case,strategy='iqr-stable',reverse=False,background='1500000'):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')
-        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv')],
-                         env=dict(os.environ,ADAPTED_TEST_CASE=str(case)),capture_output=True,text=True,timeout=20)
+        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv'), background],
+                         env=dict(os.environ,ADAPTED_TEST_CASE=str(case),TEST_BACKGROUND=background),capture_output=True,text=True,timeout=20)
         (directory/'probe.csv').write_text(p.stdout)
         p.directory=directory;p.start=start;p.target=target;p.strategy=strategy
         return p
@@ -128,6 +128,10 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
         with path.open('w',newline='') as f:
             w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(altered)
         assert analyze(p).returncode==1
+    high=run(0,background='2800000');assert high.returncode==0,high.stderr
+    assert analyze(high).returncode==0
+    assert 'ADAPTED_BACKGROUND khz=2800000' in high.stderr
+    invalid=run(0,background='4200000');assert invalid.returncode==2
     # Complete and no-sample cases remain available for wrapper integration.
     fixture_dir=base/'fixtures';fixture_dir.mkdir()
     import shutil

@@ -96,6 +96,50 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/help
 
 共有する最小セットはトップ階層の`comparison-status.txt`、`comparison.csv`、`tsc.txt`、各条件の`analysis.txt`、`summary.csv`、`trials.csv`と復元ログ。異常があれば該当条件の`probe.csv`、`calibration-samples.csv`も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
 
+## 非対象コア要求への依存性比較
+
+計測器を大きく変更する前の対照実験。手順1・2の実験時間確保、checksum/self-test、必要なヘルパー導入を済ませてから、一般ユーザーで実行する。既存ヘルパーv3は変更していない。全オンラインpolicyとBoostを操作する。
+
+```bash
+cd ~/eea/v-b/eea-vb
+mkdir -p "$HOME/eea/v-b/results"
+DEPENDENCY="$HOME/eea/v-b/results/dependency-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+bash experiment_background_dependency.sh --run "$DEPENDENCY"
+```
+
+非対象policyへの要求をA=1.5GHz、B=2.8GHzとして、既定はA→B→B→Aの4ブロック。逆順の独立実験は`--run NEW_DIRECTORY --order baab`を使う。各ブロックで専用の定常確認（CPU2の2.8→1.5→2.8GHz）と、v9の2方式×2方向×100試行を実行する。合計1600試行に加えて校正・固定対照・4回の定常確認がある。測定子の上限120秒は各条件についての値で、実験全体の上限ではない。
+
+周波数を往復させる対象はCPU2だけ。他policyは全てuserspace、指定周波数要求、Boost禁止に揃える。各条件終了時には既存ヘルパーが元の設定へ復元する。計時・検出・校正・採否・復帰方式はv9と同じ。境界の温度取得は測定子が終了した後または開始前に行い、継続MSRモニターや追加負荷を測定へ重ねない。
+
+```bash
+cat "$DEPENDENCY/dependency-status.txt"
+cat "$DEPENDENCY/dependency-summary.csv"
+```
+
+`block-NN-bg-KHZ/`ごとにcheck/とcomparison/を保存する。check条件と測定条件は背景要求値まで一致する必要があり、他背景のcheckは流用できない。ソース更新・再起動を含め、異なるソース/boot/helperのブロックは集計時に拒否する。
+
+`dependency-summary.csv`はブロック・背景要求・方式・方向・フィルター別の48行。採用数、最小/平均/最大us、目標/復帰CI不一致数を併記する。異なるブロックの校正や方式を混ぜて平均を取らず、まず同じ方式・方向・フィルターの行同士を比較する。
+
+採用0件でも100試行と全条件の復元が正常なら残りのブロックを実行し、全体はno_samples・終了コード2とする。定常確認失敗・測定子異常・復元失敗では後続ブロックへ進まずfailedとなる。定常確認に失敗した背景条件自体も調査結果として保存し、判定を緩めて遅延測定へ進まない。残る背景を単独で確認したい場合は、別の結果先で次を実行できる。
+
+```bash
+bash experiment_background_low.sh --background-khz 2800000 --check NEW_CHECK_DIRECTORY
+# 上が成功した場合だけ実行
+bash experiment_adapted.sh --background-khz 2800000 --compare NEW_CHECK_DIRECTORY NEW_COMPARISON_DIRECTORY
+```
+
+既定背景は1500000kHz。選択できる値は1500000と2800000だけで、ヘルパーは各policyの既存表・上下限も検証する。通常のv8診断入口は背景1.5GHzのままなので、高背景checkを流用しない。
+
+各ブロックのcontext.jsonlはcheck/比較の前後で得たhwmon温度・ラベル・chip名・/proc/stat・時刻を保存する。温度センサーが読めなければnull/空配列で記録する。全コアの実周波数、C-state滞在率、測定中の温度一定を保証するデータではない。追加の熱ウォームアップや活動度制御はなく、既存v9のウォームアップを維持する。温度差・背景活動量の違いが大きければ要求値単独の因果効果と断定しない。
+
+完了した結果の集計だけを作り直す場合（CPU設定変更なし）：
+
+```bash
+bash experiment_background_dependency.sh --report "$DEPENDENCY"
+```
+
+新しい生データが欠落・不整合ならreportは失敗する。途中終了の出力を完成した依存性比較として扱わない。summaryの原データに対する完全な検証は、各条件で既存analyze_adapted.pyが行う。
+
 ## 5. 別の目的で使う測定・診断
 
 以下はv9とは別の結果先で実行する。例のpilot-*は各コマンド用の未作成の名前に読み替え、可能なら手順3のRESULT配下へ保存する。各目的のcheckが失敗したら後段を実行しない。

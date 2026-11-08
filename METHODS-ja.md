@@ -137,3 +137,13 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 今回の入口とMSRモニターはEPYC 9175F・CPU2・SMT無効の既知構成に限定する。UEFIで無効なCPUを有効化しない。ソフトウェアの模擬テスト通過と実機の到達性・採用率を区別する。既存の実機結果と新条件の未検証部分はCHANGELOG、テスト証跡はVALIDATIONを参照。
 
 参考：[Linux CPUFreq](https://www.kernel.org/doc/html/v6.11/admin-guide/pm/cpufreq.html)、[acpi-cpufreq Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/acpi-cpufreq.c#L89-L134)、[global/per-policy Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/cpufreq.c#L566-L624)。独自カーネルの追加変更が同一であるとは仮定せず、実機の読み戻し・MSR・性能を確認する。
+
+## 非対象コア要求への依存性比較（background_request_dependency_v1）
+
+v9の計測経路を維持し、非対象policy要求値だけを1.5／2.8GHzへ切り替える対照。入口・保存先はOPERATIONSを参照。ABBA/BAABの4ブロックで実行順の影響を観察するが、温度・履歴・校正の影響が消えたと仮定しない。
+
+experiment_background_low.shとexperiment_adapted.shの先頭に任意の`--background-khz`を追加した。省略時は従来の1500000。条件識別へ背景値を記録し、定常確認のPython負荷とv9の環境読み戻しも選択値を検証する。適応版バイナリは末尾の任意引数BACKGROUND_KHZを受け付ける。ヘルパーのCLI・権限・設定保存/復元は変更しない。著者原本・patched/・短命令列・TSCマクロ・判定式は変更しない。通常v8は既定の1.5GHz条件を保持する。
+
+同じバイナリを両背景で使い、校正・対照は条件ごとに取り直す。追加した背景確認は既存verify_environmentの位置で行い、計時ループ内へ処理を追加しない。バイナリの機械語配置が旧配布v9と完全一致するとは主張しない。過去の約13msとの比較に加え、必ず今回の1.5GHz対照と2.8GHzを比較する。
+
+各比較前後に一般ユーザーで温度・CPU累積活動カウンターを読む。計測中の追加監視、追加負荷、C-state操作、全コア同時変更、温度フィードバック制御は行わない。これは背景要求条件への依存性を調べる第一段階で、Zen 5内部の制御アルゴリズムや物理的整定を直接証明するものではない。paper_equivalent=0を維持する。

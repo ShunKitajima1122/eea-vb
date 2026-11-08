@@ -4,6 +4,10 @@
 
 | 症状 | 確認と対応 |
 |---|---|
+| 依存性比較で高背景のcheckが失敗 | CPU2が非対象2.8GHz要求の下で1.5GHzへ追従しない可能性もある。該当blockのcheckログとMSRを保存し、定常不成立を無視して測定へ進まない |
+| Background identity mismatch / Matching successful checkで停止 | --background-khzが確認・測定で違う。各条件専用のcheckを同じソースとbootで取り直す |
+| dependency-statusがfailed / summary未作成 | 後続条件は停止。blockごとのcheck/comparison-console.logと復元ログを確認。未完了ブロックを補完して完成扱いにしない |
+| contextの温度がnull/空配列 | センサー未提供または読取り不可。温度一定の証拠にはならない。読取り権限・提供センサーを確認する |
 | ヘルパーの版・バイトが違う | 新パッケージでself-test後、v3をインストールする。旧ヘルパーで新条件を実行しない |
 | install cannot stat / Permission denied | NFS root_squash等でrootがホームを読めない場合がある。ランナーのパイプ経由インストールを使う。権限を777にしない |
 | background frequency exceeds current bounds/table | 非対象policyのどれかで1.5GHzを要求できない。変更前に停止するので、表・上下限・policyを確認する。上下限を勝手に広げない |

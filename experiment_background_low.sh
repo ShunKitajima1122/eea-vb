@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# EPYC 9175F / CPU2 pilot: all other policies request 1.5 GHz, global Boost off.
+# EPYC 9175F / CPU2 pilot: background 1.5 GHz by default; global Boost off.
 set -Eeuo pipefail
 export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
+# Optional leading selector; omitted means the original background-low protocol.
+BACKGROUND=1500000
+if [[ ${1:-} == --background-khz ]];then
+ [[ $# -ge 2 && ( $2 == 1500000 || $2 == 2800000 ) ]] || { echo 'ERROR: background must be 1500000 or 2800000 kHz' >&2;exit 2; }
+ BACKGROUND=$2;shift 2
+fi
 [[ ( $# == 2 && $1 == --check ) || ( $# == 3 && ( $1 == --measure || $1 == --diagnose ) ) ]] || {
- echo 'Usage: bash experiment_background_low.sh --check NEW_DIRECTORY' >&2
+ echo 'Usage: bash experiment_background_low.sh [--background-khz 1500000|2800000] --check NEW_DIRECTORY' >&2
  echo '       bash experiment_background_low.sh --measure|--diagnose PASSED_CHECK_DIRECTORY NEW_DIRECTORY' >&2;exit 2;
 }
 ((EUID!=0)) || die 'Run without sudo. This experiment changes ALL online policies.'
@@ -29,7 +35,7 @@ cmp -s "$ROOT/build/ftalat_cpufreq_helper" "$HELPER" || die 'Installed helper di
  cat /proc/sys/kernel/random/boot_id
  sha256sum "$HELPER" "$ROOT/SHA256SUMS"
 } > "$OUT/identity.txt"
-printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=1500000\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' > "$OUT/conditions.txt"
+printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/conditions.txt"
 if [[ $mode != --check ]];then
  [[ $(cat "$2/exit-status.txt") == 0 ]] && grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" && \
   grep -qx 'MSR_STATIC_CHECK pass=1 reference_khz=4200000' "$2/msr-check.txt" && \
@@ -41,7 +47,7 @@ sudo -v
 if [[ $mode == --diagnose ]];then
  # Same acceptance criteria and scheduling; keep recording outside the timed path.
  bash "$ROOT/run_ftalat.sh" --run --trial-diagnostics --boost-off-all --cpu 2 --from-khz 2800000 --to-khz 1500000 \
-  --samples 100 --scope all --background-khz 1500000 --rt-priority 0 --wall-seconds 120 --out "$OUT/forward"
+  --samples 100 --scope all --background-khz "$BACKGROUND" --rt-priority 0 --wall-seconds 120 --out "$OUT/forward"
  exit
 fi
 if [[ $mode == --measure ]];then
@@ -49,7 +55,7 @@ if [[ $mode == --measure ]];then
   start=2800000 target=1500000
   [[ $direction == forward ]] || { start=1500000;target=2800000; }
   bash "$ROOT/run_ftalat.sh" --run --boost-off-all --cpu 2 --from-khz "$start" --to-khz "$target" \
-   --samples 100 --scope all --background-khz 1500000 --rt-priority 0 --wall-seconds 120 --out "$OUT/$direction"
+   --samples 100 --scope all --background-khz "$BACKGROUND" --rt-priority 0 --wall-seconds 120 --out "$OUT/$direction"
  done
  echo 'Both directed 100-trial pilots completed. Review both restoration logs and accepted sample counts.'
  exit
@@ -71,9 +77,9 @@ if ((!ready));then
  die 'MSR monitor not ready. No Boost or CPUFreq settings were changed.'
 fi
 rc=0
-sudo -n -- "$HELPER" --cpu 2 --from-khz 2800000 --to-khz 1500000 --scope all --background-khz 1500000 \
+sudo -n -- "$HELPER" --cpu 2 --from-khz 2800000 --to-khz 1500000 --scope all --background-khz "$BACKGROUND" \
  --rt-priority 0 --boost-off-all --watch-pid "$$" -- /usr/bin/python3 -I -B \
- "$ROOT/global_boost_probe.py" --cpu 2 --background-khz 1500000 > "$OUT/static.csv" 2> "$OUT/helper.log" || rc=$?
+ "$ROOT/global_boost_probe.py" --cpu 2 --background-khz "$BACKGROUND" > "$OUT/static.csv" 2> "$OUT/helper.log" || rc=$?
 cat -- "$OUT/helper.log" >&2
 wait "$monitor_pid" || rc=1
 python3 -I -B "$ROOT/check_global_boost_msr.py" "$OUT/msr.csv" "$OUT/static.csv" > "$OUT/msr-check.txt" 2>&1 || rc=1

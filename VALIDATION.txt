@@ -1,3 +1,12 @@
+Background dependency extension / 2026-11-08, WSL Ubuntu x86-64:
+PASS: full run_ftalat.sh --self-test including existing regressions and new background dependency tests.
+PASS: production adapted binary builds with -O3 -march=native and existing strict warnings.
+PASS: selected 1500000/2800000 background reaches actual wrapper/helper arguments, static-probe checks and C argument/environment selection; mismatched gates rejected.
+PASS: ABBA/BAAB orchestrator, 48-row report, complete no-sample continuation, failed check/restoration stop, corrupt/missing output and existing-directory rejection (fake child processes).
+PASS: Linux parent-death signal stops an unprivileged sleeping child after orchestrator SIGKILL; no real CPU settings used by that test.
+PASS: default v8 preprocessed code is identical to the previous commit; v9 run_pilot source, upstream/, patched/ and root helper remain unchanged.
+No EPYC 9175F dependency experiment was executed locally. Temperature logging is boundary-only, not temperature stabilization.
+
 この文書はローカル検証の証跡。実機観測はCHANGELOG-ja.md、現行操作はOPERATIONS-ja.mdを参照。
 GitHubからのclone・全チェックサムの確認、WSLでのself-test・v9ビルドをGit移行時に確認した。実機のCPUFreq/Boost操作の検証とは区別する。
 

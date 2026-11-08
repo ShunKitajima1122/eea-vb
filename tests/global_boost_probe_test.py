@@ -10,7 +10,7 @@ from pathlib import Path
 source = Path(__file__).resolve().parents[1] / 'global_boost_probe.py'
 
 
-def exercise(wrong_frequency=False, cpu_fraction=1.0, boost='0', frozen_counter=False, background_changed=False):
+def exercise(wrong_frequency=False, cpu_fraction=1.0, boost='0', frozen_counter=False, background_changed=False, background=1500000):
     spec = importlib.util.spec_from_file_location('probe_test', source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -35,7 +35,7 @@ def exercise(wrong_frequency=False, cpu_fraction=1.0, boost='0', frozen_counter=
     def attribute(path):
         name = Path(path).name
         target = '/policy2/' in path
-        request = str(state['request']) if target else ('2800000' if background_changed and state['writes'] else '1500000')
+        request = str(state['request']) if target else (str(2800000 if background == 1500000 else 1500000) if background_changed and state['writes'] else str(background))
         return io.StringIO({'scaling_governor': 'userspace', 'scaling_setspeed': request,
                            'boost': boost if target else '0', 'affected_cpus': '2' if target else '0'}[name])
 
@@ -49,7 +49,7 @@ def exercise(wrong_frequency=False, cpu_fraction=1.0, boost='0', frozen_counter=
     module.time = types.SimpleNamespace(monotonic=monotonic, monotonic_ns=lambda: int(state['now'] * 1e9),
         thread_time_ns=lambda: int(state['now'] * cpu_fraction * 1e9))
     module.open = attribute
-    module.sys = types.SimpleNamespace(argv=['probe', '--cpu', '2', '--background-khz', '1500000'], stderr=io.StringIO())
+    module.sys = types.SimpleNamespace(argv=['probe', '--cpu', '2', '--background-khz', str(background)], stderr=io.StringIO())
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         try:
@@ -68,6 +68,8 @@ def exercise(wrong_frequency=False, cpu_fraction=1.0, boost='0', frozen_counter=
 
 
 exercise()
+exercise(background=2800000)
+exercise(background=2800000, background_changed=True)
 exercise(wrong_frequency=True)
 exercise(cpu_fraction=.5)
 exercise(boost='1')

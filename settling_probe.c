@@ -21,6 +21,9 @@
 #include "patched/ConfInterval.h"
 #include "patched/loop.h"
 
+#ifndef FTALAT_BACKGROUND_REQUEST
+#define FTALAT_BACKGROUND_REQUEST 1500000U
+#endif
 #define CAL_N 10000U
 #define BLOCK_N 100U
 #define CONTROL_BLOCKS 30U
@@ -132,7 +135,7 @@ static void verify_environment(void) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
         const char *attrs[]={"scaling_governor","scaling_setspeed","boost"};
-        char expected[32];snprintf(expected,sizeof(expected),"%u",id==cpu?requested:1500000U);
+        char expected[32];snprintf(expected,sizeof(expected),"%u",id==cpu?requested:FTALAT_BACKGROUND_REQUEST);
         const char *wants[]={"userspace",expected,"0"};
         for(unsigned a=0;a<3;a++) {
             snprintf(path,sizeof(path),"%s/%s",g.gl_pathv[i],attrs[a]);

@@ -5,8 +5,14 @@ export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
+# Optional leading selector; omitted means the original background-low protocol.
+BACKGROUND=1500000
+if [[ ${1:-} == --background-khz ]];then
+ [[ $# -ge 2 && ( $2 == 1500000 || $2 == 2800000 ) ]] || { echo 'ERROR: background must be 1500000 or 2800000 kHz' >&2;exit 2; }
+ BACKGROUND=$2;shift 2
+fi
 [[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms ) ]] || {
- echo 'Usage: bash experiment_adapted.sh --compare|--iqr-stable|--wait-5ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
+ echo 'Usage: bash experiment_adapted.sh [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
 }
 ((EUID!=0)) || die 'Run without sudo; only guardian is privileged.'
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
@@ -33,7 +39,7 @@ fi; }
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
 { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
-printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=1500000\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' > "$OUT/conditions.txt"
+printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/conditions.txt"
 [[ $(cat "$2/exit-status.txt") == 0 ]] && grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" && \
  grep -qx 'MSR_STATIC_CHECK pass=1 reference_khz=4200000' "$2/msr-check.txt" && \
  grep -qx 'BOOST_RESTORATION errors=0' "$2/helper.log" && grep -q 'HELPER_RESTORATION errors=0' "$2/helper.log" && \
@@ -45,6 +51,7 @@ bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
 "$OUT/tsc_calibrate" 2 > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
 ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks ]] || die 'TSC calibration failed'
 printf 'version=9\nmethod=adapted_v9\npaper_equivalent=0\ntrials_per_condition=100\nmethods=%s\n' "${methods[*]}" > "$OUT/settings.txt"
+printf 'background_khz=%s\n' "$BACKGROUND" >> "$OUT/settings.txt"
 printf 'calibration_warmup_us=200000\ncalibration_blocks=100\ncalibration_block_samples=100\nreturn_deadline_us=100000\nguard_consecutive_blocks=3\nguard_gap_us=100\nfixed_wait_us=5000\nrandom_wait_us=[0,10000)\nbaseline_is_observational=1\n' >> "$OUT/settings.txt"
 printf 'strategy,direction,state\n' > "$OUT/comparison.csv"
 sudo -v
@@ -57,8 +64,8 @@ for strategy in "${methods[@]}";do
   printf 'method=adapted_v9\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$strategy" "$start" "$target" > "$dir/settings.txt"
   rc=0
   sudo -n -- "$HELPER" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
-   --background-khz 1500000 --rt-priority 0 --boost-off-all --watch-pid "$$" -- \
-   "$OUT/adapted_ftalat" "$strategy" "$start" "$target" "$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
+   --background-khz "$BACKGROUND" --rt-priority 0 --boost-off-all --watch-pid "$$" -- \
+   "$OUT/adapted_ftalat" "$strategy" "$start" "$target" "$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'

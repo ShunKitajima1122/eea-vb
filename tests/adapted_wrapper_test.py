@@ -17,7 +17,7 @@ def check(root, fixtures, base):
     helper=base/'helper'
     executable(helper,'''#!/usr/bin/env bash
 [[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
-[[ " $* " == *' --scope all '* && " $* " == *' --background-khz 1500000 '* && " $* " == *' --boost-off-all '* ]] || exit 91
+[[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
 echo called >> "$TEST_BASE/called"
 while [[ $1 != -- ]];do shift;done
 shift
@@ -41,6 +41,7 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=4000 >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
+[[ $7 == ${TEST_BACKGROUND:-1500000} ]] || exit 93
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
 if [[ ${TEST_NO_SAMPLES:-0} == 1 && $1 == iqr-stable && $direction == forward ]];then source_dir="$TEST_FIXTURES/no-samples";fi
@@ -81,6 +82,15 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         p=run(name,**extra);assert p.returncode!=0
         assert 'state=failed' in (base/name/'comparison-status.txt').read_text()
         assert (base/'called').read_text().count('called')==calls+1
+    called=(base/'called').read_text()
+    (checkdir/'conditions.txt').write_text((checkdir/'conditions.txt').read_text().replace('background_khz=1500000','background_khz=2800000'))
+    high=base/'high-background'
+    p=subprocess.run(['bash',str(wrapper),'--background-khz','2800000','--compare',str(checkdir),str(high)],
+                     env=dict(env,TEST_BACKGROUND='2800000'),capture_output=True,text=True,timeout=30)
+    assert p.returncode==0,(p.stdout,p.stderr)
+    assert 'background_khz=2800000' in (high/'conditions.txt').read_text()
+    assert run('wrong-background').returncode!=0
+    (checkdir/'conditions.txt').write_text((checkdir/'conditions.txt').read_text().replace('background_khz=2800000','background_khz=1500000'))
     called=(base/'called').read_text()
     (checkdir/'identity.txt').write_text('stale\n')
     assert run('stale').returncode!=0 and (base/'called').read_text()==called

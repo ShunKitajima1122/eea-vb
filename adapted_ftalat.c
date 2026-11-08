@@ -5,6 +5,8 @@
 #define FTALAT_COMPANION_NO_MAIN
 #define FTALAT_COMPANION_CAPACITY 768U
 #define FTALAT_COMPANION_TAG "# version=9; supporting diagnostics for adapted latency; not the author runTest"
+static unsigned background_requested=1500000;
+#define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
 
 #define PILOT_N 100U
@@ -129,10 +131,16 @@ static void run_pilot(void) {
     }
 }
 int main(int argc,char **argv) {
-    if(argc!=7 || (strcmp(argv[1],"iqr-stable") && strcmp(argv[1],"wait-5ms")) ||
+    if((argc!=7 && argc!=8) || (strcmp(argv[1],"iqr-stable") && strcmp(argv[1],"wait-5ms")) ||
        !((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
          (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
-        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV\n",stderr);return 2;
+        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV [BACKGROUND_KHZ]\n",stderr);return 2;
+    }
+    if(argc==8) {
+        if(strcmp(argv[7],"1500000") && strcmp(argv[7],"2800000")) {
+            fputs("Invalid background frequency\n",stderr);return 2;
+        }
+        background_requested=(unsigned)strtoul(argv[7],NULL,10);
     }
     strategy=argv[1];cpu=2;requested=1500000;
     unsigned start=(unsigned)strtoul(argv[2],NULL,10),target=(unsigned)strtoul(argv[3],NULL,10);
@@ -141,6 +149,7 @@ int main(int argc,char **argv) {
     calibration_output=fopen(argv[4],"wx");raw_output=fopen(argv[5],"wx");trace_output=fopen(argv[6],"wx");
     if(!calibration_output || !raw_output || !trace_output)ftalat_abort("cannot create new adapted output files");
     fprintf(stderr,"ADAPTED_MODE version=9 strategy=%s start_khz=%u target_khz=%u trials=%u paper_equivalent=0\n",strategy,start,target,PILOT_N);
+    fprintf(stderr,"ADAPTED_BACKGROUND khz=%u\n",background_requested);
     verify_environment();
     unsigned sb=start==2800000?0:1,tb=1-sb;
     calibrate(&startup_refs[1],target,tb);calibrate(&startup_refs[0],start,sb);

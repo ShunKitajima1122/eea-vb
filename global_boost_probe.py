@@ -10,8 +10,10 @@ import time
 def main():
     if os.getuid() == 0 or os.geteuid() == 0:
         raise RuntimeError('The diagnostic workload must run without root privileges')
-    if sys.argv[1:] != ['--cpu', '2', '--background-khz', '1500000']:
+    if (len(sys.argv) != 5 or sys.argv[1:4] != ['--cpu', '2', '--background-khz']
+            or sys.argv[4] not in ('1500000', '2800000')):
         raise RuntimeError('This pilot is fixed to CPU2 / 1500 and 2800 MHz')
+    background = sys.argv[4]
     os.sched_setaffinity(0, {2})
     for fd, suffix in ((3, '/cpufreq/policy2/scaling_setspeed'), (4, 'anon_inode:[perf_event]')):
         if not os.readlink(f'/proc/self/fd/{fd}').endswith(suffix):
@@ -42,12 +44,12 @@ def main():
         if active != backgrounds:
             raise RuntimeError('Background policy topology changed')
         for name in backgrounds:
-            for attr, expected in (('scaling_governor', 'userspace'), ('scaling_setspeed', '1500000'), ('boost', '0')):
+            for attr, expected in (('scaling_governor', 'userspace'), ('scaling_setspeed', background), ('boost', '0')):
                 if attribute(base + name + '/' + attr) != expected:
                     raise RuntimeError(f'Background configuration changed: {name}/{attr}')
 
     background_check()
-    print(f'BACKGROUND_CHECK policies={len(backgrounds)} requested_khz=1500000', file=sys.stderr, flush=True)
+    print(f'BACKGROUND_CHECK policies={len(backgrounds)} requested_khz={background}', file=sys.stderr, flush=True)
 
     def cycles():
         data = os.read(4, 8)

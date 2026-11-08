@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='global-boost-wrapper-') as td:
     helper = base / 'helper'
     helper.write_text('''#!/usr/bin/env bash
 if [[ $1 == --version ]];then echo ftalat-privsep-3-background;exit;fi
-[[ " $* " == *' --boost-off-all '* && " $* " == *' --scope all '* && " $* " == *' --background-khz 1500000 '* ]] || exit 91
+[[ " $* " == *' --boost-off-all '* && " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* ]] || exit 91
 echo 'BOOST_RESTORATION errors=0' >&2
 echo 'HELPER_RESTORATION errors=0 child_status=0' >&2
 while [[ $1 != -- ]];do shift;done
@@ -48,12 +48,13 @@ exec "$@"
     (bindir / 'sudo').chmod(0o755)
     (base / 'run_ftalat.sh').write_text('''#!/usr/bin/env bash
 [[ $1 == --build-only ]] && exit 0
-[[ " $* " == *' --boost-off-all '* && " $* " == *' --scope all '* && " $* " == *' --background-khz 1500000 '* ]] || exit 92
+[[ " $* " == *' --boost-off-all '* && " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* ]] || exit 92
 printf '%s\n' "$*" >> "$TEST_BASE/measurement-command.txt"
 ''')
     (base / 'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir "$2";break;fi;shift;done\n')
     (base / 'global_boost_probe.py').write_text('''import os,sys
 from pathlib import Path
+assert sys.argv[-1] == os.environ.get('TEST_BACKGROUND', '1500000')
 owner=int(os.readlink('/proc/self/fd/4').split('/')[2])
 assert owner==os.getpid(), 'Delegated task counter belongs to a different process'
 print((Path(__file__).parent/'fixture-static.csv').read_text(),end='')
@@ -121,6 +122,17 @@ print('STATIC_CHECK pass=1; task-bound FD owner PID matches workload PID',file=s
     (checkdir / 'conditions.txt').write_text('protocol=old-core-only\n')
     assert run('--measure', checkdir, base / 'refused-old-protocol').returncode != 0
     assert not (base / 'measurement-command.txt').exists()
+    # Both check and measure must forward the selected background, and reject a mismatched gate.
+    env['TEST_BACKGROUND']='2800000'
+    highcheck=base/'high-check'
+    proc=run('--background-khz','2800000','--check',highcheck)
+    assert proc.returncode==0,(proc.stdout,proc.stderr)
+    assert 'background_khz=2800000' in (highcheck/'conditions.txt').read_text()
+    assert run('--measure',highcheck,base/'wrong-background').returncode!=0
+    proc=run('--background-khz','2800000','--measure',highcheck,base/'high-measure')
+    assert proc.returncode==0,(proc.stdout,proc.stderr)
+    assert all('--background-khz 2800000' in line for line in (base/'measurement-command.txt').read_text().splitlines())
+    env.pop('TEST_BACKGROUND')
     # Negative control: restore the v5 timeout wrapper and prove the PID check fails.
     direct = '-- /usr/bin/python3 -I -B \\\n'
     assert direct in source

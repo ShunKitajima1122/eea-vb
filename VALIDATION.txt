@@ -1,3 +1,12 @@
+Separate RDPRU frequency response experiment / 2026-11-09, WSL Ubuntu x86-64:
+PASS: complete run_ftalat.sh --self-test including all existing regressions and the three new response acquisition/wrapper/environment test files.
+PASS: production C acquisition binary and unchanged dedicated helper compile with -O2 -Wall -Wextra -Werror.
+PASS: actual acquisition phases with fake clocks/counters for both directions, both same-frequency controls, two window widths, delayed arrival, wrong initial state, frozen calibration, post-counter failure and observations censored at the recording window.
+PASS: real analyzer reconstructs windows, checks endpoint continuity/phase indices/requests, and rejects missing/duplicate rows; reset/zero counters, excessive read span and insufficient thread CPU time are excluded.
+PASS: actual environment validator rejects active policy/topology/Boost errors and skips unreadable inactive policies.
+PASS: actual orchestrator runs all four pairs and both topologies with fake children, PID-bound helper arguments and real C-fixture outputs; RDPRU/SIGILL and nominal failures stop before settings, child/restoration failures stop later conditions.
+No real RDPRU, CPUFreq, hotplug, Boost or MSR operations were executed as a local hardware experiment. Real EPYC 9175F counter availability, update granularity and response curves remain unverified.
+
 Offline environment validator fix / 2026-11-09, WSL Ubuntu x86-64:
 PASS: production build and full run_ftalat.sh --self-test; default v8/v9 preprocessing is unchanged from commit 93a30fd after whitespace normalization.
 PASS: actual C read_word/verify_environment functions against temporary files reproduce inactive affected_cpus EOF, read error, absent attributes and absent policy directories without reading inactive settings.

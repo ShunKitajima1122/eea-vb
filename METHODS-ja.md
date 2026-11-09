@@ -157,3 +157,21 @@ offline_probe.cはadapted_ftalat.cを取り込み、同じrun_pilotをオンラ�
 同じ基準の校正生データ40,000個、補助566行、100試行の完全性を解析する。固定対照だけは開始/目標がともに2.8GHzであることを許可し、校正参照は従来どおり1.5/2.8GHzの両方を検証する。固定対照のanalysis-statusはfixed_path_v1、rawはoffline_probe_v1として区別する。採用0件を0遅延としない。paper_equivalent=0。
 
 境界で温度とCPU累積活動を観測し、元のCPU0/2のL3共有関係も記録する。C-state滞在率、測定中の温度一定、IRQ排除や完全な物理的単一コア動作を保証しない。まず固定対照のtarget_first/target_mean/CIと対照値を比較し、遷移の有効サンプル分布とは分けて評価する。
+
+## 実効周波数応答（frequency_response_v1、別実験）
+
+frequency_response.cは著者のloop/IQR/CIを使用しない。CPU2へ固定した一般ユーザーの取得子が、RDPRUのECX=0でMPERF、ECX=1でAPERFを逐次読み取る。前後にLFENCEとコンパイラのmemory clobberを置き、CLOCK_MONOTONIC_RAWの読取り前後時刻を保存する。2カウンターは同時読取りではなく、短い窓の誤差・更新粒度をゼロとは仮定しない。仕様は[AMD APM Volume 3のRDPRU](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24594.pdf)を参照。CPUID Fn8000_0008 EBX[4]とRDPRUの最大選択番号を確認し、一般ユーザーで命令実行・カウンター進行を試してからrootヘルパーへ進む。
+
+制御は既存の専用ヘルパーから渡されたFD3のpolicy2/scaling_setspeedに、lseek(0)とwriteで周波数値を送る。V-Bのfprintf/fflush計時経路とは別。FD4のperfカウンターはヘルパーの共通インターフェースとして渡されるが、この取得子は読まない。rootコード・MSR・IRQ・C-state設定は変更しない。FD3の実体、UID、CPU2 affinityと、取得区間外でglobal/active policyのBoost・governor・要求値・affected_cpus・オンライン構成を検証する。非対象のオフラインpolicy属性は読まない。
+
+各条件の固定校正は1.5GHz、2.8GHzの順。各200ms能動ウォームアップ後に1ms窓を30個記録し、両周波数それぞれ27窓以上が要求±5%かつ品質条件内でなければ試行前に停止する。nominal基準はCPPC nominal_freq=4200MHzを事前確認した4200000kHz。窓の実効周波数は`4200000 * delta_APERF / delta_MPERF`。これは非停止期間の平均実効周波数であり、瞬間クロックではない。[AMD uProfの定義](https://docs.amd.com/r/en-US/57368-uProf-user-guide/4.6.3.-Performance-Metrics-for-AMD-EPYC-Zen-4-and-later-Core-Architecture-Processors)に基づく。固定校正の帯域内・品質合格窓の中央値を各周波数の参照値にする。不合格窓も生データから削除しない。
+
+各試行で開始要求→100ms能動ウォームアップ→5ms相当のbaseline窓→目標要求→post窓と進む。取得時の能動負荷はCLOCK_MONOTONIC_RAWをポーリングする同一のbusy loop。開始準備・校正・同一周波数対照でも同じ窓取得関数を使う。要求前後も同じclockで記録し、TSCのMHz換算は不要。要求終了後に改めて最初のカウンター対を取得するため、要求処理中の遷移は観測できない。その区間を到達遅延の下限と誤解しない。
+
+生CSVは各窓の両端について、APERF/MPERF累積値、読取り前後の実時刻、スレッドCPU時刻を保存する。差分と窓幅は解析で再計算する。読取り区間の中点同士を窓の開始/終了とし、実際の窓幅が予定の80～150%、スレッドCPU時間/実時間が90～105%、各読取り区間が窓幅の10%以下を品質条件とする。カウンター増分が0以下、または推定周波数がnominalの2倍を超える場合も不正窓として記録する。符号なしのリセットを桁あふれとして正の巨大増分へ補正しない。欠落/重複/順序違い・不連続な窓端点・不正時刻は解析エラー。品質不足は推定到達時間に混ぜない。
+
+試行のbaselineは90%以上が開始参照の帯域内で、最後の1ms相当の窓が全て品質・帯域内であることを求める。postは90%以上が品質合格でなければ、その試行を到達時間の集計から除外する。除外した試行の観測値もresponse-trials.csvとwaveform.csvに残す。baseline_unusableとpost_quality_unusableは重複し得る件数で、usable_trialsは両条件を満たす試行数。初回適合がない品質合格試行はnot_observed_in_windowで、遅延0や観測上限値に置き換えない。
+
+目標参照中央値±tolerance_pctに入る窓を適合とする。first_window_begin/end_usは最初の適合窓の開始/終了。連続した適合窓がhold_usを満たした最初の系列について、sustained_run_begin_usに系列開始、sustained_confirmation_usに確認完了時刻を残す。既定は±2%・1000µs。継続時間を到達開始時刻へ加算した値と、系列開始時刻は別物。確認後の再逸脱もあり得るためpost全体と最後5msの適合数を保存し、永続的整定とは呼ばない。帯域・保持時間は研究用の定義であり、統計的同等性や物理的PLL lockを保証しない。
+
+summaryの時刻は要求処理終了後基準の「適合窓の終了時刻」。初回の適合窓を観測した時間であって、周波数が切り替わった瞬間の厳密な上下限ではない。試行CSVには要求前基準の初回終了時刻と要求処理時間も併記する。窓幅が時間分解能を制限し、読取り順序・カウンター更新・負荷が影響する。25/50/100µs等の別実験で窓幅依存性とquality.jsonを確認してから解釈する。V-Bの単発命令列の性能到達時間、sysfs要求時間、物理的なPLL/電圧遷移と混同しない。

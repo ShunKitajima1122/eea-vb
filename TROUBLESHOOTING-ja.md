@@ -4,6 +4,10 @@
 
 | 症状 | 確認と対応 |
 |---|---|
+| frequency responseのRDPRU unavailable | 設定変更前の停止。CPUID未対応、命令実行制限、カウンター停止を確認。外部MSRへの自動切替はしない。--checkの出力を保存する |
+| RESPONSE_CALIBRATIONで停止 | 1.5/2.8GHzの固定窓がnominal基準・品質を満たさない。helper.logとwindows.csvを保存し、基準や判定を緩めて先へ進まない |
+| responseのobservedが0 | usable_trialsと品質除外件数を確認。品質合格で適合窓がなければ観測時間内に未観測。品質不足だけなら未到達とは結論しない。state=completeは取得完了の意味 |
+| responseの最初の適合が約1窓後 | 同一周波数再要求では既に帯域内でも最初の窓の終了は約1窓後。0時間の遷移と比較する際、窓平均の観測時刻と物理的切替時刻を混同しない |
 | offline contrastの事前条件で停止 | 初期オンライン0-15、CPU0/2の実行許可、SMT無効、専用ヘルパーの版/バイトを確認。手動でオフラインにしてから始めない |
 | オフライン直後にcannot read active policy、attempted=0 | 初版の環境検査が非対象のオフラインpolicy属性を読んで停止した不備。2026-11-09修正版へ更新し、復元成功を確認したうえで新しい結果先で実行する。計測子の修正なので専用ヘルパーの再インストールは不要 |
 | HOTPLUG_RESTORATIONが非0 | CPU構成復元が未完了。後続を実行せず、OPERATIONSに従い専用ftalat-hotplug-helper --recoverで復旧する。通常ヘルパーではVBSTATE3を復旧できない |

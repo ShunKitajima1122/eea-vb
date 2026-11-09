@@ -96,6 +96,57 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/help
 
 共有する最小セットはトップ階層の`comparison-status.txt`、`comparison.csv`、`tsc.txt`、各条件の`analysis.txt`、`summary.csv`、`trials.csv`と復元ログ。異常があれば該当条件の`probe.csv`、`calibration-samples.csv`も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
 
+## APERF/MPERFによる実効周波数応答（V-Bとは別実験）
+
+**全CPUのpolicyとBoostを操作するため、サーバー全体を実験用に確保する。** 測定対象はCPU2、背景要求は1.5GHz、全体Boost禁止、RT0。既定は全16 CPUオンライン。SMT無効のEPYC 9175F、初期オンライン0-15、CPPC nominal_freq=4200MHzを確認する。外部MSRモニターは重ねない。
+
+既存のftalat-hotplug-helperを使い、rootコード・復旧方式は変更しない。オフライン対照で導入済みなら再インストール不要。未導入なら、先に本書の専用ヘルパー導入手順を実行する。
+
+```bash
+cd ~/eea/v-b/eea-vb
+git pull --ff-only
+sha256sum -c SHA256SUMS
+bash run_ftalat.sh --self-test
+bash experiment_frequency_response.sh --check
+```
+
+--checkはビルドと一般ユーザーによるRDPRU読み取りだけで、sudo・周波数変更・オフライン化は行わない。CPUID未対応、CR4.TSD等による実行不可、カウンター停止では実験を開始しない。SIGILL時のcore dumpも抑止する。この版に外部MSR読み取りへの自動フォールバックはない。
+
+全オンラインでの実行：
+
+```bash
+mkdir -p "$HOME/eea/v-b/results"
+RESPONSE_OUT="$HOME/eea/v-b/results/frequency-response-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+bash experiment_frequency_response.sh --run "$RESPONSE_OUT"
+```
+
+固定順で1.5→1.5、2.8→2.8、2.8→1.5、1.5→2.8GHzを各20試行、計80試行する。最初の2条件でもsysfsへ同じ周波数を再要求する。V-Bの「書込みをしない固定対照」とは異なる。各条件で1.5/2.8GHzの固定周波数校正を行うため、以前のV-B用check結果は流用しない。
+
+各試行では開始周波数を要求して100ms能動ウォームアップし、5ms相当の開始状態を記録。その後、目標要求前後を時刻記録し、要求終了後に約100µsごとの窓平均を50ms相当まで取得する。試行中のCSV出力・sysfs読戻しは避け、記録はメモリーに保持して終了時に出力する。実際の窓幅・読取り時間・スレッドCPU時間も保存し、遅延窓を解析で除外する。実験全体ではなく、各測定子に120秒の上限を設ける。
+
+オフライン構成を比較する場合は新しい出力先と--topology bothを使う。全オンライン4条件の後にCPU0/CPU2だけの4条件、計160試行。--topology offlineなら後者だけを実行する。CPU1,3-15の停止・再オンライン化と復元の注意は次節と共通。
+
+```bash
+bash experiment_frequency_response.sh --plan --topology both
+# サーバー全体を確保した状態で、新しい結果先を指定
+bash experiment_frequency_response.sh --run NEW_RESPONSE_DIRECTORY --topology both
+```
+
+--window-usは25/50/100/250/500/1000（既定100）、--trialsは1～50（20）、--post-msは10～200（50）。総窓数は各条件100000以下に制限する。窓幅を変える比較は新しい結果先で行う。要求値と窓平均周波数の対応は固定校正で確認する。短い窓でゼロ増分や読取りコストの比率が増す場合、時間分解能が足りているとはみなさない。
+
+```bash
+cat "$RESPONSE_OUT/response-status.txt"
+cat "$RESPONSE_OUT/response-summary.csv"
+```
+
+state=completeは全条件の取得・復元・解析が完了した意味。適合窓0件でも、正しく取得できた観測結果ならcompleteとなる。summaryのusable_trials、observed、not_observed_in_window、baseline_unusable、post_quality_unusableを併読する。読取り品質不足は「遷移未到達」と区別する。V-Bの採用数・no_samplesとは別の状態定義。
+
+--tolerance-pct（既定2%）は各条件の固定校正中央値に対する帯域、--hold-us（既定1000µs）はその帯域内の窓が連続したと確認する期間。これらは工学的な判定条件で、論文のCIやハードウェア整定保証ではない。summaryのfirst_window_end_usは最初の適合窓の終了、sustained_confirmation_usは連続適合を確認できた終了時刻であり、継続適合開始時刻とは異なる。時刻の基準はsysfs要求処理から戻った時点。要求前基準と要求処理時間も試行CSVへ残す。
+
+共有するファイルは全体のresponse-status.txt・response-summary.csvと、各NN-TOPOLOGY-START-to-TARGET/のresponse-trials.csv・calibration.json・quality.json・helper.log。詳細が必要ならwaveform.csvと生のwindows.csvも添付する。全体に実行条件・boot/source/helper/binaryのハッシュ・コミット・コンパイラー・元のコア/L3構成を保存し、各条件前後に温度とCPU活動量を記録する。温度一定化や測定中の全コア周波数観測は行わない。
+
+実機のRDPRU利用可否・更新粒度・遷移波形は未検証。窓平均が帯域に入るまでの応答時間を測る別実験であり、PLL lockや瞬間クロック、電圧遷移を直接測らない。負荷・読取り命令・判定がV-Bと異なるため、両者の差をそのままハードウェア内部遅延と断定しない。子・校正・復元・解析の失敗では後続条件を停止し、ログを保存する。復旧は既存の専用ヘルパーの手順を使う。
+
 ## CPU0・CPU2だけを残す対照
 
 **14 CPUをOSからオフライン化する。サーバー全体を実験用に確保し、他のジョブを終了・退避した状態で実行する。** CPU2を測定用、CPU0をOS・監督用として残す。CPU0へのOS処理やCPU2への割込みの影響は完全には排除できない。全コア同時変更より先に、非対象コアの活動を減らす対照として行う。

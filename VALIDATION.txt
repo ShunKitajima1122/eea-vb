@@ -1,3 +1,9 @@
+Offline environment validator fix / 2026-11-09, WSL Ubuntu x86-64:
+PASS: production build and full run_ftalat.sh --self-test; default v8/v9 preprocessing is unchanged from commit 93a30fd after whitespace normalization.
+PASS: actual C read_word/verify_environment functions against temporary files reproduce inactive affected_cpus EOF, read error, absent attributes and absent policy directories without reading inactive settings.
+PASS: the same test rejects missing/empty/shared active policy membership, missing active governor, wrong background request, changed global Boost, changed online topology and missing required active policy.
+The real EPYC log confirms offline/online and Boost/policy restoration succeeded, but the old measurement child aborted before calibration. No successful offline latency result is established by this fix.
+
 Offline contrast extension / 2026-11-08, WSL Ubuntu x86-64:
 PASS: production offline probe and dedicated hotplug helper compile with strict warnings.
 PASS: full run_ftalat.sh --self-test, including fixed/transition C execution and actual contrast orchestrator with fake child processes.

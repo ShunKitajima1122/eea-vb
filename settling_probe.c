@@ -132,6 +132,10 @@ static void verify_environment(void) {
 #ifdef FTALAT_ONLINE_EXPECTED
     if(read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,FTALAT_ONLINE_EXPECTED))
         ftalat_abort("experimental online topology changed");
+    const int reduced=!strcmp(FTALAT_ONLINE_EXPECTED,"0,2");
+    if(!reduced && strcmp(FTALAT_ONLINE_EXPECTED,"0-15"))
+        ftalat_abort("unsupported experimental online topology");
+    unsigned seen=0;
 #endif
     if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&g) || !g.gl_pathc)
         ftalat_abort("diagnostic policies unavailable");
@@ -139,9 +143,16 @@ static void verify_environment(void) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
 #ifdef FTALAT_ONLINE_EXPECTED
+        if(id>=16 || (seen&(1U<<id)))ftalat_abort("unexpected experimental policy");
+        seen|=1U<<id;
+        /* Inactive policy attributes may return EOF or a kernel error. Decide
+           membership from the already verified online topology, not by reading
+           affected_cpus on an offline policy. Preflight requires one CPU/policy. */
+        if(reduced && id!=0 && id!=2)continue;
         snprintf(path,sizeof(path),"%s/affected_cpus",g.gl_pathv[i]);
-        if(read_word(path,value,sizeof(value)))ftalat_abort("cannot read active policy");
-        if(!*value)continue;
+        char active[32];snprintf(active,sizeof(active),"%u",id);
+        if(read_word(path,value,sizeof(value)) || strcmp(value,active))
+            ftalat_abort("active policy CPU membership changed");
 #endif
         const char *attrs[]={"scaling_governor","scaling_setspeed","boost"};
         char expected[32];snprintf(expected,sizeof(expected),"%u",id==cpu?requested:FTALAT_BACKGROUND_REQUEST);
@@ -153,6 +164,10 @@ static void verify_environment(void) {
         }
     }
     globfree(&g);
+#ifdef FTALAT_ONLINE_EXPECTED
+    if((seen&(reduced?5U:65535U))!=(reduced?5U:65535U))
+        ftalat_abort("active experimental policy missing");
+#endif
     if(sched_getcpu()!=(int)cpu)ftalat_abort("diagnostic CPU affinity changed");
 }
 static void finish_reference(struct row *r,struct reference *ref,unsigned khz) {

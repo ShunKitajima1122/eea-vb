@@ -5,6 +5,7 @@
 | 症状 | 確認と対応 |
 |---|---|
 | offline contrastの事前条件で停止 | 初期オンライン0-15、CPU0/2の実行許可、SMT無効、専用ヘルパーの版/バイトを確認。手動でオフラインにしてから始めない |
+| オフライン直後にcannot read active policy、attempted=0 | 初版の環境検査が非対象のオフラインpolicy属性を読んで停止した不備。2026-11-09修正版へ更新し、復元成功を確認したうえで新しい結果先で実行する。計測子の修正なので専用ヘルパーの再インストールは不要 |
 | HOTPLUG_RESTORATIONが非0 | CPU構成復元が未完了。後続を実行せず、OPERATIONSに従い専用ftalat-hotplug-helper --recoverで復旧する。通常ヘルパーではVBSTATE3を復旧できない |
 | fixed-pathが採用0件 | 固定2.8GHzでも検出/検証経路が校正と不一致という診断結果。target_first/target_mean/SD/CIを比較し、周波数遷移遅延の0件と混同しない |
 | 依存性比較で高背景のcheckが失敗 | CPU2が非対象2.8GHz要求の下で1.5GHzへ追従しない可能性もある。該当blockのcheckログとMSRを保存し、定常不成立を無視して測定へ進まない |

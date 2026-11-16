@@ -166,7 +166,9 @@ bash experiment_frequency_response.sh --run "$C2_OUT" --background-idle compare
 
 compareは浅い条件の4ケース、C2許可条件の4ケースを順に実行する。compare-reverseは逆順、c2またはshallowは指定条件だけ。既定の非対象周波数要求は1.5GHz。2.8GHzも調べるときは、新しい結果先で--background-khz 2800000を指定する。高背景でCPU2の固定校正が成立しない場合は、helper.logとwindows.csvを保存する。到達時間の比較には両条件の固定校正が必要。
 
-各条件のidle-deltas.csvには、測定子の開始前と終了後に得たCPUIdleの差分を保存する。idle-evidence.jsonとresponse-summary.csvにはC2の記録時間が増えたCPU数を保存する。OSの記録には校正と試行間の期間も含まれ、読み出し時点で終了していない滞在は反映されないことがある。C2許可条件で記録時間を確認できない場合、C2利用の効果を評価する根拠は不足している。
+測定子の開始前と終了後に、ヘルパーがCPU1・3〜15へ順に移動して各CPUを起床させ、そのCPU上でCPUIdle統計を読む。こうして切替前から続いていた滞在を開始時に精算し、末尾の滞在も終了時に記録する。idle-deltas.csvにはCPUごとの観測時間・差分・記録時間割合を保存する。観測区間には校正と試行間の期間も含む。
+
+idle-evidence.jsonとresponse-summary.csvのidle_evidence_okは、浅い条件で全CPUのC2増分がゼロ、またはC2許可条件で全14 CPUにC2記録時間の増分があり、C2記録時間が各CPUの観測時間を超えていない場合に1となる（時刻の丸めに1µsの余裕を設ける）。1でも連続滞在を示すものではないため、CPUごとの記録時間割合も確認する。0の条件は応答値を保存し、C2利用の比較には採用しない。
 
 ヘルパーは元のdisable値と周波数設定を保存し、測定終了・中断時に復元する。IDLE_RESTORATION、BOOST_RESTORATION、HELPER_RESTORATIONのerrors=0を確認する。ヘルパー自身が強制終了した場合は、実験プロセスが終了したことを確認してから、ログのPIDで `sudo /usr/local/libexec/ftalat-hotplug-helper --recover PID` を実行する。CPUIdleを含む復旧状態はVBSTATE4。
 

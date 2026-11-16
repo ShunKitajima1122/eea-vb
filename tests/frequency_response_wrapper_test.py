@@ -65,7 +65,8 @@ def check(root, fixtures, base):
             log += 'IDLE_RESTORATION errors=0\nIDLE_INTERVAL elapsed_us=10000\n'
             for cpu in set(range(1, 16)) - {2}:
                 disabled = int(idle == '--idle-shallow')
-                log += f'IDLE_DELTA cpu={cpu} state=2 name=C2 disable={disabled} usage=1 time_us={1000*(1-disabled)}\n'
+                log += f'IDLE_CPU_INTERVAL cpu={cpu} elapsed_us=10000\n'
+                log += f'IDLE_DELTA cpu={cpu} state=2 name=C2 disable={disabled} usage={1-disabled} time_us={1000*(1-disabled)}\n'
         rc = 0
         if control['failure'] == 'restore' and top == 'offline':
             log = log.replace('HOTPLUG_RESTORATION errors=0', 'HOTPLUG_RESTORATION errors=1');rc = 1
@@ -86,6 +87,14 @@ def check(root, fixtures, base):
     assert idle_settings['conditions'][0]['idle_mode'] == 'c2'
     evidence = (base/'idle/01-online-c2-1500000-to-1500000/idle-evidence.json').read_text()
     assert '"c2_cpus_with_time": 14' in evidence
+    assert '"idle_evidence_ok": 1' in evidence
+    shallow = base/'idle/05-online-shallow-1500000-to-1500000'
+    lines = (shallow/'helper.log').read_text().splitlines()
+    contaminated = [line.replace('cpu=1 state=2 name=C2 disable=1 usage=0 time_us=0',
+                                 'cpu=1 state=2 name=C2 disable=1 usage=1 time_us=20000') for line in lines]
+    result = m.idle_evidence(contaminated, 'shallow', shallow)
+    assert result['idle_evidence_ok'] == 0
+    assert result['shallow_cpus_with_c2_delta'] == result['c2_cpus_over_interval'] == 1
     for failure, number in (('child', 1), ('restore', 5), ('rdpru', 0)):
         calls.clear();control['failure'] = failure
         try:

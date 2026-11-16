@@ -59,6 +59,17 @@ def idle_evidence(lines, mode, folder):
         row = dict(field.split('=', 1) for field in line.split()[1:])
         rows.append({key: value if key == 'name' else int(value) for key, value in row.items()})
     expected = set(range(1, 16)) - {2}
+    cpu_intervals = {}
+    for line in lines:
+        if not line.startswith('IDLE_CPU_INTERVAL '):
+            continue
+        fields = dict(field.split('=', 1) for field in line.split()[1:])
+        cpu, elapsed = int(fields['cpu']), int(fields['elapsed_us'])
+        if cpu in cpu_intervals or elapsed <= 0:
+            raise ValueError('Duplicate/invalid per-CPU idle interval')
+        cpu_intervals[cpu] = elapsed
+    if set(cpu_intervals) != expected:
+        raise ValueError('Missing or unexpected per-CPU idle interval; check helper version')
     c2 = [row for row in rows if row['name'] == 'C2']
     if len(c2) != len(expected) or {row['cpu'] for row in c2} != expected:
         raise ValueError('Missing/duplicate CPUIdle C2 counters')
@@ -66,9 +77,17 @@ def idle_evidence(lines, mode, folder):
         enabled = mode == 'c2' and row['name'] == 'C2'
         if row['cpu'] not in expected or row['disable'] != int(not enabled):
             raise ValueError('Unexpected CPUIdle settings')
+        elapsed = cpu_intervals[row['cpu']]
+        row['cpu_observation_us'] = elapsed
+        row['recorded_idle_fraction'] = row['time_us'] / elapsed
     used = sum(row['time_us'] > 0 for row in c2)
+    excessive = sum(row['time_us'] > cpu_intervals[row['cpu']] + 1 for row in c2)
+    shallow_c2 = sum(row['usage'] > 0 or row['time_us'] > 0 for row in c2) if mode == 'shallow' else 0
+    c2_expected = 0 if mode == 'shallow' else len(expected)
     evidence = dict(idle_mode=mode, c2_cpus_with_time=used, background_cpus=len(expected),
-                    idle_observation_us=intervals[0], c2_time_us_total=sum(row['time_us'] for row in c2))
+                    idle_observation_us=intervals[0], c2_time_us_total=sum(row['time_us'] for row in c2),
+                    c2_cpus_over_interval=excessive, shallow_cpus_with_c2_delta=shallow_c2,
+                    idle_evidence_ok=int(not excessive and not shallow_c2 and used == c2_expected))
     with (folder/'idle-deltas.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -156,8 +175,8 @@ def run(out, settings):
             if Path('/sys/devices/system/cpu/online').read_text().strip() != '0-15':
                 raise ValueError('Original online topology not restored')
             evidence = idle_evidence(lines, idle, folder) if idle else {}
-            if idle == 'c2' and evidence['c2_cpus_with_time'] != evidence['background_cpus']:
-                print(f'CPUIdle C2 time only observed on {evidence["c2_cpus_with_time"]}/{evidence["background_cpus"]} CPUs: {folder}')
+            if idle and not evidence['idle_evidence_ok']:
+                print(f'CPUIdle evidence incomplete for {idle}: {folder}/idle-evidence.json', flush=True)
             rows = analyze(folder, start, target, settings['window_us'], settings['trials'], settings['post_ms'], settings['tolerance_pct'], settings['hold_us'])
             for row in rows:
                 summaries.append(dict(condition=index, topology=top, background_khz=background, start_khz=start, target_khz=target,

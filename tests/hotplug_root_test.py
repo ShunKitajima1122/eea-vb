@@ -134,6 +134,7 @@ sys.exit(3 if mode=='fail' else 0)
             proc=start(config=config);code,log=done(proc)
             assert code==0 and 'IDLE_RESTORATION errors=0' in log,log
             assert sum('name=C2' in line for line in log.splitlines() if line.startswith('IDLE_DELTA '))==14
+            assert sum(line.startswith('IDLE_CPU_INTERVAL ') for line in log.splitlines())==14
             restored()
         proc=start('hold','idle-c2');ready(proc)
         proc.terminate();code,log=done(proc)

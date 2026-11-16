@@ -10,10 +10,13 @@ static struct idle_setting {
     unsigned long original, wanted;
     char name[32];
     unsigned long usage, time;
+    unsigned long usage_delta, time_delta;
 } idle_settings[16 * IDLE_STATES_MAX];
 static size_t idle_count;
 static bool idle_changed;
 static struct timespec idle_sample_start;
+static struct timespec idle_cpu_start[16];
+static long long idle_cpu_elapsed_us[16];
 
 static bool idle_cpu(unsigned cpu) {
     return cpu < 16 && cpu != 0 && cpu != 2;
@@ -96,30 +99,81 @@ static int idle_apply(void) {
     return 0;
 }
 
-static int idle_sample(bool after) {
-    if(!idle_mode) return 0;
-    if(idle_driver_online()) return -1;
+static long long idle_elapsed_us(struct timespec start, struct timespec end) {
+    return ((long long)end.tv_sec - start.tv_sec) * 1000000
+           + (end.tv_nsec - start.tv_nsec) / 1000;
+}
+
+static int idle_sample_cpu(size_t first, size_t end, bool after) {
+    unsigned cpu = idle_settings[first].cpu;
+#ifndef VB_HELPER_TESTING
+    /* Execute on this CPU before reading its counters. This wakes it, so the
+       preceding idle interval is accounted before either boundary sample. */
+    cpu_set_t target;
+    CPU_ZERO(&target);
+    CPU_SET(cpu, &target);
+    if(sched_setaffinity(0, sizeof(target), &target) || sched_getcpu() != (int)cpu) return -1;
+#endif
     struct timespec now;
-    if(clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
-    if(after) {
-        long long elapsed = ((long long)now.tv_sec - idle_sample_start.tv_sec) * 1000000
-                           + (now.tv_nsec - idle_sample_start.tv_nsec) / 1000;
-        fprintf(stderr, "IDLE_INTERVAL elapsed_us=%lld\n", elapsed);
-    } else {
-        idle_sample_start = now;
-    }
-    for(size_t i = 0; i < idle_count; i++) {
+    for(size_t i = first; i < end; i++) {
         struct idle_setting *s = &idle_settings[i];
         unsigned long disable, usage, time;
         if(idle_number(s, "disable", &disable) || disable != s->wanted ||
            idle_number(s, "usage", &usage) || idle_number(s, "time", &time)) return -1;
+        /* C2 is the first tracked state for each CPU. Timestamp its time read. */
+        if(i == first && clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
         if(after) {
             if(usage < s->usage || time < s->time) return -1;
-            fprintf(stderr, "IDLE_DELTA cpu=%u state=%u name=%s disable=%lu usage=%lu time_us=%lu\n",
-                    s->cpu, s->state, s->name, disable, usage-s->usage, time-s->time);
+            s->usage_delta = usage - s->usage;
+            s->time_delta = time - s->time;
         } else {
             s->usage = usage;
             s->time = time;
+        }
+    }
+    if(after) {
+        idle_cpu_elapsed_us[cpu] = idle_elapsed_us(idle_cpu_start[cpu], now);
+        if(idle_cpu_elapsed_us[cpu] <= 0) return -1;
+    } else {
+        idle_cpu_start[cpu] = now;
+    }
+    return 0;
+}
+
+static int idle_sample(bool after) {
+    if(!idle_mode) return 0;
+    if(idle_driver_online()) return -1;
+    cpu_set_t original;
+    if(sched_getaffinity(0, sizeof(original), &original)) return -1;
+    struct timespec now;
+    if(clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+    if(!after) idle_sample_start = now;
+
+    int result = 0;
+    for(size_t first = 0; first < idle_count;) {
+        size_t end = first + 1;
+        while(end < idle_count && idle_settings[end].cpu == idle_settings[first].cpu) end++;
+        if(idle_sample_cpu(first, end, after)) {
+            fprintf(stderr, "CPUIdle %s boundary failed on CPU%u\n",
+                    after ? "end" : "start", idle_settings[first].cpu);
+            result = -1;
+            break;
+        }
+        first = end;
+    }
+    if(sched_setaffinity(0, sizeof(original), &original)) {
+        perror("restore CPUIdle snapshot affinity");
+        return -1;
+    }
+    if(result) return result;
+    if(after) {
+        fprintf(stderr, "IDLE_INTERVAL elapsed_us=%lld\n", idle_elapsed_us(idle_sample_start, now));
+        for(size_t i = 0; i < idle_count; i++) {
+            const struct idle_setting *s = &idle_settings[i];
+            if(!strcmp(s->name, "C2"))
+                fprintf(stderr, "IDLE_CPU_INTERVAL cpu=%u elapsed_us=%lld\n", s->cpu, idle_cpu_elapsed_us[s->cpu]);
+            fprintf(stderr, "IDLE_DELTA cpu=%u state=%u name=%s disable=%lu usage=%lu time_us=%lu\n",
+                    s->cpu, s->state, s->name, s->wanted, s->usage_delta, s->time_delta);
         }
     }
     return 0;

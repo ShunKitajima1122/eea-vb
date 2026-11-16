@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='response-environment-') as temporary:
     unit = '''#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static unsigned requested=2800000;
+static unsigned requested=2800000, background_khz=1500000;
 static const char *topology;
 static int sched_getcpu(void){return 2;}
 static void fail(const char *s){fprintf(stderr,"%s\\n",s);exit(2);}

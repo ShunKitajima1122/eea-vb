@@ -49,7 +49,7 @@ def check(root, fixtures, base):
         assert command[:3] == ['sudo', '-n', '--'] and command[3] == str(helper)
         assert command[command.index('--watch-pid')+1] == str(os.getpid())
         args = command[command.index('--', 4)+1:]
-        binary, a, b, window, count, post, top, marker = args
+        binary, a, b, window, count, post, top, marker, *background = args
         assert marker == 'frequency-response-v1' and (window, count, post) == ('100', '2', '50')
         assert ('--offline-background' in command) == (top == 'offline')
         calls.append((int(a), int(b), top))
@@ -58,6 +58,14 @@ def check(root, fixtures, base):
                f'FREQUENCY_RESPONSE_COMPLETE trials=2 rows=1160 topology={top} start_khz={a} target_khz={b}\n')
         if top == 'offline':
             log += 'HOTPLUG_DURING online=0,2\nHOTPLUG_RESTORATION errors=0\n'
+        idle = next((flag for flag in ('--idle-c2', '--idle-shallow') if flag in command), None)
+        if idle:
+            assert top == 'online' and background == ['2800000']
+            assert command[command.index('--background-khz')+1] == '2800000'
+            log += 'IDLE_RESTORATION errors=0\nIDLE_INTERVAL elapsed_us=10000\n'
+            for cpu in set(range(1, 16)) - {2}:
+                disabled = int(idle == '--idle-shallow')
+                log += f'IDLE_DELTA cpu={cpu} state=2 name=C2 disable={disabled} usage=1 time_us={1000*(1-disabled)}\n'
         rc = 0
         if control['failure'] == 'restore' and top == 'offline':
             log = log.replace('HOTPLUG_RESTORATION errors=0', 'HOTPLUG_RESTORATION errors=1');rc = 1
@@ -71,6 +79,13 @@ def check(root, fixtures, base):
     assert m.run(base/'complete', settings) == 0 and len(calls) == 8
     assert len((base/'complete/response-summary.csv').read_text().splitlines()) == 17
     assert 'acquisition_complete=1' in (base/'complete/response-status.txt').read_text()
+    idle_args = types.SimpleNamespace(**dict(vars(args), topology='online', background_idle='compare-reverse', background_khz=2800000))
+    idle_settings = m.plan(idle_args)
+    calls.clear()
+    assert m.run(base/'idle', idle_settings) == 0 and len(calls) == 8
+    assert idle_settings['conditions'][0]['idle_mode'] == 'c2'
+    evidence = (base/'idle/01-online-c2-1500000-to-1500000/idle-evidence.json').read_text()
+    assert '"c2_cpus_with_time": 14' in evidence
     for failure, number in (('child', 1), ('restore', 5), ('rdpru', 0)):
         calls.clear();control['failure'] = failure
         try:

@@ -22,6 +22,7 @@ CPU全体のBoostを無効にし、非対象policyへ1.5GHzを要求して、CPU
 | 入口 | 役割 | 論文との関係 |
 |---|---|---|
 | `experiment_frequency_response.sh` | RDPRUのAPERF/MPERFでCPU2の実効周波数を短時間窓で追跡。上昇・下降・同一周波数再要求の4条件 | V-B/v9とは別実験。窓平均の初回適合・継続適合を記録し、物理的PLL整定時間とは区別 |
+| `experiment_frequency_response.sh --background-idle compare` | 非対象CPUのC2許可と浅いアイドルを比較し、CPUごとのC2利用回数・時間を記録 | 実効周波数応答の対照。CPU2測定・CPU0制御 |
 | `experiment_offline_contrast.sh` | 固定2.8GHzの計測経路と1.5→2.8→1.5GHzを、全16 CPU／CPU0・CPU2だけで比較 | 専用ヘルパーが14 CPUをオフライン化して復元。固定対照は遷移遅延ではない |
 | `experiment_background_dependency.sh` | 非対象コア1.5／2.8GHz要求をABBA/BAAB順で比較。各ブロックで定常確認とv9比較 | 依存性の対照実験、`paper_equivalent=0` |
 | `experiment_adapted.sh` | v9：校正と復帰処理を変更した2方式×2方向の比較 | 適応版、`paper_equivalent=0` |

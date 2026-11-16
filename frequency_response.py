@@ -37,10 +37,44 @@ def check_rdpru(binary):
 
 def plan(args):
     topologies = ('online', 'offline') if args.topology == 'both' else (args.topology,)
-    return dict(method='frequency_response_v1', paper_equivalent=0, cpu=2, background_khz=1500000,
+    conditions = [dict(topology=t, start=a, target=b) for t in topologies for a, b in PAIRS]
+    idle = getattr(args, 'background_idle', None)
+    if idle:
+        modes = ('shallow', 'c2') if idle == 'compare' else ('c2', 'shallow') if idle == 'compare-reverse' else (idle,)
+        conditions = [dict(c, idle_mode=mode) for mode in modes for c in conditions]
+    return dict(method='frequency_response_v1', paper_equivalent=0, cpu=2, background_khz=getattr(args, 'background_khz', 1500000),
                 boost='off-all', nominal_khz=4200000, window_us=args.window_us, trials=args.trials,
                 post_ms=args.post_ms, tolerance_pct=args.tolerance_pct, hold_us=args.hold_us,
-                thermal_control=False, conditions=[dict(topology=t, start=a, target=b) for t in topologies for a, b in PAIRS])
+                thermal_control=False, conditions=conditions)
+
+
+def idle_evidence(lines, mode, folder):
+    rows = []
+    intervals = [int(line.split('=', 1)[1]) for line in lines if line.startswith('IDLE_INTERVAL elapsed_us=')]
+    if len(intervals) != 1 or intervals[0] <= 0:
+        raise ValueError('Missing/invalid CPUIdle observation duration')
+    for line in lines:
+        if not line.startswith('IDLE_DELTA '):
+            continue
+        row = dict(field.split('=', 1) for field in line.split()[1:])
+        rows.append({key: value if key == 'name' else int(value) for key, value in row.items()})
+    expected = set(range(1, 16)) - {2}
+    c2 = [row for row in rows if row['name'] == 'C2']
+    if len(c2) != len(expected) or {row['cpu'] for row in c2} != expected:
+        raise ValueError('Missing/duplicate CPUIdle C2 counters')
+    for row in rows:
+        enabled = mode == 'c2' and row['name'] == 'C2'
+        if row['cpu'] not in expected or row['disable'] != int(not enabled):
+            raise ValueError('Unexpected CPUIdle settings')
+    used = sum(row['time_us'] > 0 for row in c2)
+    evidence = dict(idle_mode=mode, c2_cpus_with_time=used, background_cpus=len(expected),
+                    idle_observation_us=intervals[0], c2_time_us_total=sum(row['time_us'] for row in c2))
+    with (folder/'idle-deltas.csv').open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    (folder/'idle-evidence.json').write_text(json.dumps(evidence, indent=2)+'\n')
+    return evidence
 
 
 def run(out, settings):
@@ -80,22 +114,29 @@ def run(out, settings):
         analyze = runpy.run_path(str(ROOT/'analyze_frequency_response.py'))['analyze']
         subprocess.run(['sudo', '-v'], check=True)
         summaries = []
+        background = settings['background_khz']
         for index, condition in enumerate(settings['conditions'], 1):
             support['initial_topology']()
             subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
             if identity != (Path('/proc/sys/kernel/random/boot_id').read_text(), digest(ROOT/'SHA256SUMS'), digest(helper)) or digest(binary) != binary_hash:
                 raise ValueError('Boot/source/helper/measurement binary changed between conditions')
             top, start, target = (condition[k] for k in ('topology', 'start', 'target'))
-            folder = out/f'{index:02d}-{top}-{start}-to-{target}'
+            idle = condition.get('idle_mode')
+            label = f'{top}-{idle}' if idle else top
+            folder = out/f'{index:02d}-{label}-{start}-to-{target}'
             folder.mkdir()
-            print(f'RESPONSE {index}/{len(settings["conditions"])} topology={top} {start}->{target} window_us={settings["window_us"]}', flush=True)
+            print(f'RESPONSE {index}/{len(settings["conditions"])} topology={label} {start}->{target} window_us={settings["window_us"]}', flush=True)
             context(folder, 'before')
             command = ['sudo', '-n', '--', str(helper), '--cpu', '2', '--from-khz', '1500000', '--to-khz', '2800000',
-                       '--scope', 'all', '--background-khz', '1500000', '--rt-priority', '0', '--boost-off-all', '--watch-pid', str(os.getpid())]
+                       '--scope', 'all', '--background-khz', str(background), '--rt-priority', '0', '--boost-off-all', '--watch-pid', str(os.getpid())]
             if top == 'offline':
                 command += ['--offline-background']
+            if idle:
+                command += [f'--idle-{idle}']
             command += ['--', str(binary), str(start), str(target), str(settings['window_us']),
                         str(settings['trials']), str(settings['post_ms']), top, 'frequency-response-v1']
+            if background != 1500000:
+                command.append(str(background))
             with (folder/'windows.csv').open('w') as raw, (folder/'helper.log').open('w') as log:
                 result = subprocess.run(command, stdout=raw, stderr=log)
             (folder/'child-exit-status.txt').write_text(str(result.returncode)+'\n')
@@ -108,14 +149,19 @@ def run(out, settings):
                         f'FREQUENCY_RESPONSE_COMPLETE trials={settings["trials"]} rows={rows} topology={top} start_khz={start} target_khz={target}']
             if top == 'offline':
                 required += ['HOTPLUG_DURING online=0,2', 'HOTPLUG_RESTORATION errors=0']
+            if idle:
+                required += ['IDLE_RESTORATION errors=0']
             if result.returncode or any(line not in lines for line in required):
                 raise ValueError(f'Child/restoration failed: {folder}/helper.log; stop and verify restoration')
             if Path('/sys/devices/system/cpu/online').read_text().strip() != '0-15':
                 raise ValueError('Original online topology not restored')
+            evidence = idle_evidence(lines, idle, folder) if idle else {}
+            if idle == 'c2' and evidence['c2_cpus_with_time'] != evidence['background_cpus']:
+                print(f'CPUIdle C2 time only observed on {evidence["c2_cpus_with_time"]}/{evidence["background_cpus"]} CPUs: {folder}')
             rows = analyze(folder, start, target, settings['window_us'], settings['trials'], settings['post_ms'], settings['tolerance_pct'], settings['hold_us'])
             for row in rows:
-                summaries.append(dict(condition=index, topology=top, start_khz=start, target_khz=target,
-                                      same_frequency_control=int(start == target), **row))
+                summaries.append(dict(condition=index, topology=top, background_khz=background, start_khz=start, target_khz=target,
+                                      same_frequency_control=int(start == target), **evidence, **row))
         with (out/'response-summary.csv').open('w', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=list(summaries[0]))
             writer.writeheader();writer.writerows(summaries)
@@ -134,12 +180,17 @@ def main():
     action.add_argument('--check', action='store_true', help='build and test RDPRU without sudo or frequency writes')
     action.add_argument('--plan', action='store_true')
     parser.add_argument('--topology', choices=('online', 'offline', 'both'), default='online')
+    parser.add_argument('--background-idle', choices=('shallow', 'c2', 'compare', 'compare-reverse'),
+                        help='compare ACPI shallow idle and C2 on CPUs 1 and 3–15')
+    parser.add_argument('--background-khz', type=int, choices=(1500000, 2800000), default=1500000)
     parser.add_argument('--window-us', type=int, choices=(25, 50, 100, 250, 500, 1000), default=100)
     parser.add_argument('--trials', type=int, default=20)
     parser.add_argument('--post-ms', type=int, default=50)
     parser.add_argument('--tolerance-pct', type=float, default=2)
     parser.add_argument('--hold-us', type=int, default=1000)
     args = parser.parse_args()
+    if args.topology != 'online' and (args.background_idle or args.background_khz != 1500000):
+        parser.error('CPUIdle/higher background requires --topology online')
     if not 1 <= args.trials <= 50 or not 10 <= args.post_ms <= 200 or not .5 <= args.tolerance_pct <= 5 or not 1000 <= args.hold_us <= 10000:
         parser.error('trials=1..50, post-ms=10..200, tolerance-pct=0.5..5, hold-us=1000..10000 required')
     if 60+args.trials*((5000+args.window_us-1)//args.window_us+(args.post_ms*1000+args.window_us-1)//args.window_us) > 100000:

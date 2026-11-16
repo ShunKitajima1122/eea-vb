@@ -100,7 +100,7 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/help
 
 **全CPUのpolicyとBoostを操作するため、サーバー全体を実験用に確保する。** 測定対象はCPU2、背景要求は1.5GHz、全体Boost禁止、RT0。既定は全16 CPUオンライン。SMT無効のEPYC 9175F、初期オンライン0-15、CPPC nominal_freq=4200MHzを確認する。外部MSRモニターは重ねない。
 
-既存のftalat-hotplug-helperを使い、rootコード・復旧方式は変更しない。オフライン対照で導入済みなら再インストール不要。未導入なら、先に本書の専用ヘルパー導入手順を実行する。
+専用のftalat-hotplug-helperを使う。未導入、または実行時にヘルパーのバイト不一致が報告された場合は、本書の専用ヘルパー導入手順を実行する。
 
 ```bash
 cd ~/eea/v-b/eea-vb
@@ -146,6 +146,29 @@ state=completeは全条件の取得・復元・解析が完了した意味。適
 共有するファイルは全体のresponse-status.txt・response-summary.csvと、各NN-TOPOLOGY-START-to-TARGET/のresponse-trials.csv・calibration.json・quality.json・helper.log。詳細が必要ならwaveform.csvと生のwindows.csvも添付する。全体に実行条件・boot/source/helper/binaryのハッシュ・コミット・コンパイラー・元のコア/L3構成を保存し、各条件前後に温度とCPU活動量を記録する。温度一定化や測定中の全コア周波数観測は行わない。
 
 実機のRDPRU利用可否・更新粒度・遷移波形は未検証。窓平均が帯域に入るまでの応答時間を測る別実験であり、PLL lockや瞬間クロック、電圧遷移を直接測らない。負荷・読取り命令・判定がV-Bと異なるため、両者の差をそのままハードウェア内部遅延と断定しない。子・校正・復元・解析の失敗では後続条件を停止し、ログを保存する。復旧は既存の専用ヘルパーの手順を使う。
+
+## 非対象CPUのC2利用による実効周波数応答の比較
+
+サーバー全体の実験時間を確保する。全16 CPUをオンラインに保ち、CPU2で測定し、CPU0を制御用として残す。CPU1・3〜15で、C2を許可する条件と禁止して浅いアイドルを使う条件を比較する。既存のACPI CPUIdle経路を使い、C2より後に列挙される深い状態は両条件で無効化する。割込みや実行可能なタスクがある間は各CPUが起床する。設定はハードウェアの連続C2滞在を強制するものではない。[Linux CPUIdle](https://docs.kernel.org/admin-guide/pm/cpuidle.html)
+
+更新後に専用ヘルパーを再インストールする。
+
+```bash
+cd ~/eea/v-b/eea-vb
+git pull --ff-only
+sha256sum -c SHA256SUMS
+bash build_offline_probe.sh --install-helper
+bash experiment_frequency_response.sh --check
+mkdir -p "$HOME/eea/v-b/results"
+C2_OUT="$HOME/eea/v-b/results/c2-1500-$(date +%Y%m%d-%H%M%S)"
+bash experiment_frequency_response.sh --run "$C2_OUT" --background-idle compare
+```
+
+compareは浅い条件の4ケース、C2許可条件の4ケースを順に実行する。compare-reverseは逆順、c2またはshallowは指定条件だけ。既定の非対象周波数要求は1.5GHz。2.8GHzも調べるときは、新しい結果先で--background-khz 2800000を指定する。高背景でCPU2の固定校正が成立しない場合は、helper.logとwindows.csvを保存する。到達時間の比較には両条件の固定校正が必要。
+
+各条件のidle-deltas.csvには、測定子の開始前と終了後に得たCPUIdleの差分を保存する。idle-evidence.jsonとresponse-summary.csvにはC2の記録時間が増えたCPU数を保存する。OSの記録には校正と試行間の期間も含まれ、読み出し時点で終了していない滞在は反映されないことがある。C2許可条件で記録時間を確認できない場合、C2利用の効果を評価する根拠は不足している。
+
+ヘルパーは元のdisable値と周波数設定を保存し、測定終了・中断時に復元する。IDLE_RESTORATION、BOOST_RESTORATION、HELPER_RESTORATIONのerrors=0を確認する。ヘルパー自身が強制終了した場合は、実験プロセスが終了したことを確認してから、ログのPIDで `sudo /usr/local/libexec/ftalat-hotplug-helper --recover PID` を実行する。CPUIdleを含む復旧状態はVBSTATE4。
 
 ## CPU0・CPU2だけを残す対照
 

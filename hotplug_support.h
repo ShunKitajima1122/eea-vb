@@ -71,7 +71,8 @@ static int hotplug_preflight(const struct policy *saved,size_t count) {
             struct stat st;int bad=fstat(fd,&st) || st.st_uid || (st.st_mode&0022) || !S_ISREG(st.st_mode);close(fd);if(bad)return -1;
         }
     }
-    fprintf(stderr,"HOTPLUG_PLAN original=0-15 keep=0,2 offline=1,3-15\n");return 0;
+    if(hotplug_enabled)fprintf(stderr,"HOTPLUG_PLAN original=0-15 keep=0,2 offline=1,3-15\n");
+    return 0;
 }
 static int hotplug_disable(void) {
     if(!hotplug_enabled)return 0;

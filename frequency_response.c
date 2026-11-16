@@ -21,6 +21,7 @@ struct record { const char *phase; int trial; unsigned khz,index; uint64_t reque
 static struct record *records;
 static size_t used,capacity;
 static unsigned requested;
+static unsigned background_khz = 1500000;
 static const char *topology;
 static int dumped;
 
@@ -69,7 +70,7 @@ static void environment(void) {
     for(unsigned cpu=0;cpu<16;cpu++) {
         if(!strcmp(topology,"0,2") && cpu!=0 && cpu!=2)continue;
         const char *attrs[]={"affected_cpus","scaling_governor","scaling_setspeed","boost"};
-        char id[24],khz[24];snprintf(id,sizeof(id),"%u",cpu);snprintf(khz,sizeof(khz),"%u",cpu==2?requested:1500000U);
+        char id[24],khz[24];snprintf(id,sizeof(id),"%u",cpu);snprintf(khz,sizeof(khz),"%u",cpu==2?requested:background_khz);
         const char *values[]={id,"userspace",khz,"0"};
         for(unsigned j=0;j<4;j++) {
             snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpufreq/policy%u/%s",cpu,attrs[j]);
@@ -131,12 +132,14 @@ static void capability(void) {
 }
 int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"--check")){capability();return 0;}
-    if(argc!=8 || strcmp(argv[7],"frequency-response-v1")) {
-        fputs("Usage: frequency_response START_KHZ TARGET_KHZ WINDOW_US TRIALS POST_MS online|offline frequency-response-v1\n",stderr);return 2;
+    if((argc!=8 && argc!=9) || strcmp(argv[7],"frequency-response-v1")) {
+        fputs("Usage: frequency_response START_KHZ TARGET_KHZ WINDOW_US TRIALS POST_MS online|offline frequency-response-v1 [BACKGROUND_KHZ]\n",stderr);return 2;
     }
     unsigned start=number(argv[1],1500000,2800000),target=number(argv[2],1500000,2800000);
     unsigned us=number(argv[3],25,1000),trials=number(argv[4],1,50),post_ms=number(argv[5],10,200);
+    if(argc==9)background_khz=number(argv[8],1500000,2800000);
     if((start!=1500000 && start!=2800000) || (target!=1500000 && target!=2800000) ||
+       (background_khz!=1500000 && background_khz!=2800000) ||
        (strcmp(argv[6],"online") && strcmp(argv[6],"offline")))fail("unsupported condition");
     topology=!strcmp(argv[6],"offline")?"0,2":"0-15";
     if(getuid()==0 || geteuid()==0)fail("run measurement without root");

@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix='vb-privsep-test.hotplug-') as td:
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
     write(sysroot/'online','0-15\n')
     write(sysroot/'cpufreq/boost','1\n')
+    write(sysroot/'cpuidle/current_driver','acpi_idle\n')
     for cpu in range(16):
         policy=sysroot/f'cpufreq/policy{cpu}'
         for key,value in {'related_cpus':str(cpu),'affected_cpus':str(cpu),'freqdomain_cpus':str(cpu),
@@ -28,22 +29,32 @@ with tempfile.TemporaryDirectory(prefix='vb-privsep-test.hotplug-') as td:
         write(sysroot/f'cpu{cpu}/online','1\n')
         write(sysroot/f'cpu{cpu}/topology/thread_siblings_list',str(cpu)+'\n')
         (sysroot/f'cpu{cpu}/cpufreq').symlink_to(policy)
+        for index, name in enumerate(('POLL','C1','C2','C3')):
+            idle=sysroot/f'cpu{cpu}/cpuidle/state{index}'
+            for attr,value in {'name':name,'disable':str(int(index==2)),'time':'0','usage':'0'}.items():
+                write(idle/attr,value+'\n')
     helper=base/'helper'
     subprocess.run(['gcc','-std=c11','-O2','-Wall','-Wextra','-Werror','-DVB_HELPER_TESTING',
                     str(root/'ftalat_hotplug_helper.c'),'-o',str(helper)],check=True)
     child=base/'child.py'
     child.write_text('''import os,sys,pathlib,time
-root=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2]);mode=sys.argv[3]
+root=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2]);mode=sys.argv[3];config=sys.argv[4]
 assert os.getuid()==65534 and os.geteuid()==65534
-assert (root/'online').read_text().strip()=='0,2'
+assert (root/'online').read_text().strip()==('0,2' if config=='offline-background' else '0-15')
 assert (root/'cpufreq/boost').read_text().strip()=='0'
-assert all((root/f'cpu{n}/online').read_text().strip()==('1' if n in (0,2) else '0') for n in range(16))
+for n in range(16):
+    assert (root/f'cpu{n}/online').read_text().strip()==('1' if config!='offline-background' or n in (0,2) else '0')
+    for index,original in ((1,0),(2,1),(3,0)):
+        expected=original
+        if config.startswith('idle-') and n not in (0,2) and index!=1:
+            expected=int(index==3 or config=='idle-shallow')
+        assert (root/f'cpu{n}/cpuidle/state{index}/disable').read_text().strip()==str(expected)
 os.write(3,b'1500000');out.write_text(str(os.getpid()))
 if mode=='hold':time.sleep(60)
 sys.exit(3 if mode=='fail' else 0)
 ''')
     watcher=None;guardian=None;boost_initial='1'
-    def start(mode='normal'):
+    def start(mode='normal', config='offline-background'):
         global watcher,guardian
         watcher=subprocess.Popen(['setpriv','--reuid','65534','--regid','65534','--clear-groups','sleep','60'])
         for _ in range(100):
@@ -51,8 +62,8 @@ sys.exit(3 if mode=='fail' else 0)
             time.sleep(.01)
         command=[str(helper),'--test-sysfs',str(sysroot),'--test-state',str(state),'--cpu','2',
                  '--from-khz','1500000','--to-khz','2800000','--scope','all','--background-khz','1500000',
-                 '--boost-off-all','--offline-background','--watch-pid',str(watcher.pid),'--',
-                 '/usr/bin/python3','-I',str(child),str(sysroot),str(results/'ready'),mode]
+                 '--boost-off-all',f'--{config}','--watch-pid',str(watcher.pid),'--',
+                 '/usr/bin/python3','-I',str(child),str(sysroot),str(results/'ready'),mode,config]
         guardian=subprocess.Popen(command,env=dict(os.environ,SUDO_UID='65534'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         return guardian
     def done(proc):
@@ -76,6 +87,8 @@ sys.exit(3 if mode=='fail' else 0)
             assert (policy/'scaling_max_freq').read_text().strip()=='3000000'
             assert (policy/'scaling_governor').read_text().strip()==('userspace' if cpu==2 else 'schedutil')
             if cpu==2:assert (policy/'scaling_setspeed').read_text().strip()=='2800000'
+            for index in range(4):
+                assert (sysroot/f'cpu{cpu}/cpuidle/state{index}/disable').read_text().strip()==str(int(index==2))
         assert not list(state.glob('*.state'))
         (results/'ready').unlink(missing_ok=True)
     try:
@@ -117,6 +130,21 @@ sys.exit(3 if mode=='fail' else 0)
         recover=subprocess.run([str(helper),'--test-sysfs',str(sysroot),'--test-state',str(state),'--recover',str(pid)],capture_output=True,text=True)
         assert recover.returncode==0,recover.stderr
         restored()
+        for config in ('idle-shallow','idle-c2'):
+            proc=start(config=config);code,log=done(proc)
+            assert code==0 and 'IDLE_RESTORATION errors=0' in log,log
+            assert sum('name=C2' in line for line in log.splitlines() if line.startswith('IDLE_DELTA '))==14
+            restored()
+        proc=start('hold','idle-c2');ready(proc)
+        proc.terminate();code,log=done(proc)
+        assert code!=0 and 'IDLE_RESTORATION errors=0' in log,log
+        restored()
+        proc=start('hold','idle-c2');ready(proc);pid=proc.pid
+        proc.kill();done(proc)
+        assert (state/f'vb-cpufreq-{pid}.state').read_text().startswith('VBSTATE4 ')
+        recover=subprocess.run([str(helper),'--test-sysfs',str(sysroot),'--test-state',str(state),'--recover',str(pid)],capture_output=True,text=True)
+        assert recover.returncode==0,recover.stderr
+        restored()
         boost_initial='0'
         write(sysroot/'cpufreq/boost','0\n')
         for cpu in range(16):write(sysroot/f'cpufreq/policy{cpu}/boost','0\n')
@@ -126,4 +154,4 @@ sys.exit(3 if mode=='fail' else 0)
     finally:
         if guardian and guardian.poll() is None:guardian.kill();guardian.wait()
         if watcher and watcher.poll() is None:watcher.terminate();watcher.wait()
-print('PASS: FAKE hotplug normal/child-failure/partial-offline/TERM/caller-loss/SIGKILL recovery and re-online failure retention')
+print('PASS: fake hotplug and CPUIdle apply/restore, TERM, SIGKILL recovery, and hotplug failure retention')

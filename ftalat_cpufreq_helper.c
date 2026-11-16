@@ -297,6 +297,7 @@ static int snapshot(struct policy *p,unsigned id) {
 }
 #ifdef FTALAT_HOTPLUG
 #include "hotplug_support.h"
+#include "idle_background.h"
 #endif
 static int restore(struct policy *p,size_t n) {
     int errors=0;
@@ -347,7 +348,7 @@ static int save_state(const char *path,const struct policy *p,size_t n,uid_t uid
     FILE *f=fdopen(fd,"w");if(!f){close(fd);return -1;}
     char boot[64];if(boot_id(boot,sizeof(boot))){fclose(f);return -1;}
 #ifdef FTALAT_HOTPLUG
-    fprintf(f,"%s %s %ld %lu %zu\n",hotplug_enabled?"VBSTATE3":"VBSTATE2",boot,(long)getpid(),(unsigned long)uid,n);
+    fprintf(f,"%s %s %ld %lu %zu\n",idle_mode?"VBSTATE4":hotplug_enabled?"VBSTATE3":"VBSTATE2",boot,(long)getpid(),(unsigned long)uid,n);
 #else
     fprintf(f,"VBSTATE2 %s %ld %lu %zu\n",boot,(long)getpid(),(unsigned long)uid,n);
 #endif
@@ -356,6 +357,7 @@ static int save_state(const char *path,const struct policy *p,size_t n,uid_t uid
     for(size_t i=0;i<boost.count;i++)fprintf(f,"%u %lu\n",boost.policies[i].id,boost.policies[i].value);
 #ifdef FTALAT_HOTPLUG
     if(hotplug_enabled)fprintf(f,"HOTPLUG 0-15\n");
+    if(idle_mode)idle_save(f);
 #endif
     bool bad=fflush(f)!=0;
     if(!bad && fsync(fd))bad=true;
@@ -374,7 +376,7 @@ static int recover(unsigned long pid) {
     char magic[16],boot[64],current_boot[64];unsigned long recorded_pid,uid;size_t n;
     if(fscanf(f,"%15s %63s %lu %lu %zu",magic,boot,&recorded_pid,&uid,&n)!=5 || (strcmp(magic,"VBSTATE1") && strcmp(magic,"VBSTATE2")
 #ifdef FTALAT_HOTPLUG
-        && strcmp(magic,"VBSTATE3")
+        && strcmp(magic,"VBSTATE3") && strcmp(magic,"VBSTATE4")
 #endif
         ) ||
        recorded_pid!=pid || !n || n>MAX_POLICIES || boot_id(current_boot,sizeof(current_boot)) || strcmp(boot,current_boot)) {
@@ -391,7 +393,7 @@ static int recover(unsigned long pid) {
     }
     if(valid && (!strcmp(magic,"VBSTATE2")
 #ifdef FTALAT_HOTPLUG
-        || !strcmp(magic,"VBSTATE3")
+        || !strcmp(magic,"VBSTATE3") || !strcmp(magic,"VBSTATE4")
 #endif
         )) {
         char tag[16];
@@ -424,6 +426,8 @@ static int recover(unsigned long pid) {
         }
         hotplug_enabled=valid;
     }
+    if(valid && !strcmp(magic,"VBSTATE4"))
+        valid=n==16 && boost.count==16 && !strcmp(boost.online,"0-15") && idle_load(f);
 #endif
     int ch;while((ch=fgetc(f))!=EOF)if(!isspace((unsigned char)ch))valid=false;
     fclose(f);
@@ -432,6 +436,7 @@ static int recover(unsigned long pid) {
 #ifdef FTALAT_HOTPLUG
     errors=hotplug_restore();
     if(errors){free(saved);free(boost.policies);fprintf(stderr,"RECOVERY restore_errors=%d\n",errors);return 1;}
+    errors+=idle_restore();
 #endif
     errors+=restore(saved,n);errors+=boost_restore();free(saved);free(boost.policies);
     if(!errors && unlink(path)){perror("unlink state");errors++;}
@@ -492,6 +497,7 @@ static void usage(void) {
          "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
 #ifdef FTALAT_HOTPLUG
     puts("--offline-background keeps CPUs 0 and 2 only. VBSTATE3 recovery requires this helper; re-online resets are restored to saved limits.");
+    puts("--idle-c2 / --idle-shallow restrict background CPUIdle states. VBSTATE4 recovery requires this helper.");
 #endif
 }
 int main(int argc,char **argv) {
@@ -509,6 +515,11 @@ int main(int argc,char **argv) {
         if(!strcmp(argv[i],"--")){cmd=i+1;break;}
 #ifdef FTALAT_HOTPLUG
         if(!strcmp(argv[i],"--offline-background")){hotplug_enabled=true;continue;}
+        if(!strcmp(argv[i],"--idle-c2") || !strcmp(argv[i],"--idle-shallow")){
+            if(idle_mode){usage();return 1;}
+            idle_mode=!strcmp(argv[i],"--idle-c2")?"c2":"shallow";
+            continue;
+        }
 #endif
         if(!strcmp(argv[i],"--boost-off-all")){boost.enabled=true;continue;}
         if(i+1>=argc){usage();return 1;}
@@ -592,6 +603,12 @@ int main(int argc,char **argv) {
     if(!valid || !found || !count){free(saved);close(lock);return 1;}
     if(background_khz)fprintf(stderr,"BACKGROUND requested_khz=%lu policies=%zu\n",background_khz,count-1);
 #ifdef FTALAT_HOTPLUG
+    if(idle_mode && (hotplug_enabled || cpu!=2 || !all || !boost.enabled ||
+       (background_khz!=1500000 && background_khz!=2800000) || rt_priority ||
+       hotplug_preflight(saved,count) || idle_discover())) {
+        fputs("CPUIdle preflight failed (no settings changed): requires supported EPYC topology and acpi_idle C1/C2\n",stderr);
+        free(saved);close(lock);return 1;
+    }
     if(hotplug_enabled && (cpu!=2 || !all || !boost.enabled || background_khz!=1500000 || rt_priority || hotplug_preflight(saved,count))) {
         fputs("Hotplug requires CPU2, scope all, background 1500000, Boost off, RT0, all 16 single-CPU policies online; no settings changed\n",stderr);free(saved);close(lock);return 1;
     }
@@ -618,6 +635,9 @@ int main(int argc,char **argv) {
     }
 #ifdef FTALAT_HOTPLUG
     if(valid && !stop_signal && hotplug_disable()){perror("offline background CPUs");valid=false;}
+    if(valid && !stop_signal && (idle_apply() || idle_sample(false))){
+        fputs("CPUIdle setup or initial snapshot failed\n",stderr);valid=false;
+    }
 #endif
     if(valid && !stop_signal) {
         pid_t parent=getpid(),child=fork();
@@ -656,13 +676,25 @@ int main(int argc,char **argv) {
     int errors=0;
 #ifdef FTALAT_HOTPLUG
     errors=hotplug_restore();
-    if(!errors) { errors+=restore(saved,count);errors+=boost_restore(); }
+    if(!errors) {
+        if(idle_mode && !rc && !stop_signal && idle_sample(true)){
+            fputs("CPUIdle final snapshot failed\n",stderr);rc=1;
+        }
+        errors+=idle_restore();
+        errors+=restore(saved,count);errors+=boost_restore();
+    }
 #else
     errors=restore(saved,count);errors+=boost_restore();
 #endif
     if(!errors && unlink(state)){perror("remove recovery state");errors++;}
     fprintf(stderr,"HELPER_RESTORATION errors=%d child_status=%d\n",errors,rc);
-    if(errors)fprintf(stderr,"Recovery needed: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover %ld\n",(long)getpid());
+    if(errors) {
+#ifdef FTALAT_HOTPLUG
+        fprintf(stderr,"Recovery needed: sudo /usr/local/libexec/ftalat-hotplug-helper --recover %ld\n",(long)getpid());
+#else
+        fprintf(stderr,"Recovery needed: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover %ld\n",(long)getpid());
+#endif
+    }
     free(saved);free(boost.policies);close(watch_fd);close(lock);
     return errors?1:stop_signal?128+stop_signal:rc;
 }

@@ -354,6 +354,42 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 
 同じヘルパーの実験は排他ロックで競合を防ぐが、管理者による直接のsysfs/cpupower操作は防げない。復元エラーがあれば次の実験や通常利用へ進まず、保存状態と現在値を比較する。
 
+## V-Bのヒストグラムを保存済み結果から作る
+
+`plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。描画用のPython環境にmatplotlibが必要。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
+
+```bash
+python3 -m venv "$HOME/eea/v-b/plot-venv"
+"$HOME/eea/v-b/plot-venv/bin/python" -m pip install matplotlib
+
+OUT=/home/user/eea/v-b/results/intel-ftalat-xeonhost.sOUzDD
+PLOT_PY="$HOME/eea/v-b/plot-venv/bin/python"
+for direction in down up; do
+  if [ "$direction" = down ]; then
+    pair=2800000-to-1500000
+  else
+    pair=1500000-to-2800000
+  fi
+  "$PLOT_PY" plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+    --out "$OUT/$direction/$pair/plot-paper-25us" --bin-us 25 \
+    --zoom-max-us 100 --title "xeonhost $pair kHz"
+  "$PLOT_PY" plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+    --out "$OUT/$direction/$pair/plot-detail-1us" --bin-us 1 \
+    --zoom-max-us 100 --title "xeonhost $pair kHz"
+done
+```
+
+新しい出力先を指定する。既存のディレクトリへの上書きは拒否する。スクリプトのあるソースディレクトリで実行し、結果のパスは実際の保存先へ読み替える。仮想環境の作成に失敗する場合は、利用するPythonのvenvサポートを確認する。
+
+- `histogram-full.png` / `.svg`には採用された全試行の範囲と最小・最大を表示する。
+- `histogram-zoom.png` / `.svg`は指定範囲を拡大し、範囲外の採用試行数を併記する。範囲は`0 <= latency < --zoom-max-us`。境界をまたぐbinは表示範囲で切れるため、拡大上限にはbin幅の整数倍を推奨する。
+- `histogram.csv`には全範囲の度数を保存する。binは0起点の左閉右開区間、度数0のbinは省略する。
+- `plot-summary.csv`には選択したフィルター・時間列・採用数・全範囲の最小/平均/最大・bin幅を保存する。
+
+既定は`--filter author_shift_minus_1 --metric short_us --bin-us 25`。`--filter paper_invalid_and_next`で論文本文式、`--filter raw_valid`で測定ループ内の有効試行を選べる。`--metric long_us`で周波数要求操作を含む時間を描く。図を比較するときは時間列、フィルター、bin幅を揃える。描画対象の選択はCSVの既存フラグに従う。
+
+論文Fig. 3の25µs binと、Intelの20〜30µs/約54µsの分布を見る1µs binを両方作る。長い試行も全範囲図と集計に残す。ランダム待機を入れた測定では遅延の下端・上端と分布形状を確認する。観測最大は採取試行数とOS等の影響を受けるため、内部更新周期の推定には長い試行の原因と、待機条件を変えた分布も検証する。
+
 ## 7. 保存・共有するログ
 
 | 確認実験 | 内容 |

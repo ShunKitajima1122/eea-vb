@@ -354,6 +354,27 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 
 同じヘルパーの実験は排他ロックで競合を防ぐが、管理者による直接のsysfs/cpupower操作は防げない。復元エラーがあれば次の実験や通常利用へ進まず、保存状態と現在値を比較する。
 
+## Intelの800 MHz要求を固定負荷で診断する
+
+`experiment_intel_static.py`はxeonhostのCPU2で、3300→800→1000→1200→1500→3300 MHzを各段階の固定要求として調べる。背景の全active policyは800 MHz要求、測定スレッドはFIFO99。SMT相方も背景policyに含む。各段階は既存の通常ヘルパーが設定を保存・復元する。全サーバーの実験時間を確保し、他の測定を終了してから実行する。Turbo/HWP/RT帯域制限は事前の値を使い、Boost用のAMD MSRにはアクセスしない。
+
+```bash
+bash run_ftalat.sh --install-helper
+python3 experiment_intel_static.py --check --turbostat /usr/sbin/turbostat
+STATIC_OUT="$HOME/eea/v-b/results/intel-static-$(date +%Y%m%d-%H%M%S)"
+python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/turbostat
+```
+
+`--turbostat`には実機の絶対パスを指定する。`command -v turbostat`や`/usr/lib/linux-tools/$(uname -r)/turbostat`を確認する。起動用ラッパーが警告を出す環境では対応する実体のパスを使う。`--check`は一般ユーザーでのビルド・設定と実行ファイルの存在確認。カウンターへの実アクセスは`--run`で確認する。turbostatのアクセスに失敗するとログを残して停止する。
+
+2秒間、著者と同じ`patched/loop.h`の命令列で能動ウォームアップし、その後500 ms窓を20個記録する。各窓の先頭1000回のΔTSCをすべて`tsc-samples.csv`に保存する。残りの時間も同じ命令列を実行し、窓全体のcycles、スレッドCPU時間、経過時間を測る。ファイル出力と分位数の計算は窓外で行う。各段階の上限は30秒。
+
+固定要求が始まりウォームアップが終わった後、別プロセスのturbostatをCPU0に置き、CPU2のBusy%、Bzy_MHz、Avg_MHzを1秒間隔で6回保存する。turbostatはCPU2へのカウンター読取り等で観測負荷を与え得るため、この実験は定常動作の診断に使う。既存のFTaLaT校正とは採取条件が異なり、到達判定とCIによる採否は適用しない。長いΔTSC・CPU実行中断を含む窓も保存する。
+
+各段階の`windows.csv`はcycles/経過時間とcycles/スレッドCPU時間をkHzで出力する。`tsc_mean/median/q1/q3/min/max`はTSC ticks。medianは中央2点の平均、q1/q3はソート後の250番目/750番目の値。`turbostat.txt`ではCPU番号2の行の`Bzy_MHz`を使い、システム集計行の`-`と区別する。`monitor-interval.txt`はモニター起動・終了のMONOTONIC_RAW時刻を記録する。
+
+`static-status.txt`の`diagnostic_complete`は全6段階の採取・復元完了を示す。要求と実効周波数の一致を合格条件にしていないため、800 MHz要求で約1200 MHzでも診断を完了できる。`summary.csv`と各段階の`turbostat.txt`、`helper.log`、`windows.csv`を照合して判断する。復元未確認または途中失敗では後続段階を開始しない。Intel実機での動作は利用者の実行結果で確認する。
+
 ## V-Bのヒストグラムを保存済み結果から作る
 
 `plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。描画用のPython環境にmatplotlibが必要。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。

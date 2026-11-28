@@ -9,6 +9,7 @@ RUN=0 BUILD=0 INSTALL=0 TEST=0 ALL=0
 BOOST_OFF_ALL=0
 BACKGROUND=''
 TRIAL_DIAG=0
+CAL_WARMUP_US=0 CAL_SAMPLES=0
 usage(){ cat <<'HELP'
 Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --run                  Measure using the installed privilege-separated guardian
@@ -21,6 +22,8 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --boost-off-all         Temporarily disable Boost on ALL active policies; restore each saved value
   --background-khz N      Other policies' request (requires --scope all; bounds are preserved)
   --trial-diagnostics    Diagnostic build: buffer rejection details, print after trials (first 256 rows)
+  --calibration-warmup-us N  Run the measured loop after each calibration frequency check (0..1000000; default 0)
+  --calibration-samples   Save ordered calibration samples to calibration-samples.csv
   --rt-priority N        0 = normal scheduling (default); 1..99 = explicit SCHED_FIFO
   --wall-seconds N        Per-pair process time limit (default: 3600)
   --all                  Every ordered pair within the target policy limits
@@ -39,10 +42,12 @@ while (($#));do
   --run)RUN=1;shift;; --all)ALL=1;shift;; --build-only)BUILD=1;shift;; --install-helper)INSTALL=1;shift;; --self-test)TEST=1;shift;;
   --boost-off-all)BOOST_OFF_ALL=1;shift;;
   --trial-diagnostics)TRIAL_DIAG=1;shift;;
-  --cpu|--from-khz|--to-khz|--samples|--min-wait-us|--max-wait-us|--scope|--rt-priority|--wall-seconds|--out|--background-khz)
+  --calibration-samples)CAL_SAMPLES=1;shift;;
+  --cpu|--from-khz|--to-khz|--samples|--min-wait-us|--max-wait-us|--scope|--rt-priority|--wall-seconds|--out|--background-khz|--calibration-warmup-us)
    (($#>=2))||die "Missing value: $1"
    case "$1" in
     --cpu)CPU=$2;;--from-khz)FROM=$2;;--to-khz)TO=$2;;--samples)SAMPLES=$2;;--min-wait-us)WAIT_MIN=$2;;--max-wait-us)WAIT_MAX=$2;;
+    --calibration-warmup-us)CAL_WARMUP_US=$2;;
     --scope)SCOPE=$2;;--rt-priority)RT=$2;;--wall-seconds)WALL=$2;;--out)OUT=$2;;
     --background-khz)BACKGROUND=$2;;
    esac;shift 2;;
@@ -52,8 +57,8 @@ done
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]||die 'Linux x86-64 required'
 ((EUID!=0))||die 'Run this script without sudo.'
 for n in "$CPU" "$FROM" "$TO" "$BACKGROUND";do [[ -z $n || ( $n =~ ^(0|[1-9][0-9]*)$ && ${#n} -le 9 ) ]]||die 'CPU/frequency must be an integer';done
-for n in "$SAMPLES" "$WAIT_MIN" "$WAIT_MAX" "$RT" "$WALL";do [[ $n =~ ^(0|[1-9][0-9]*)$ && ${#n} -le 9 ]]||die 'Invalid integer option';done
-((SAMPLES>=2 && SAMPLES<=1000000 && WAIT_MIN<WAIT_MAX && WAIT_MAX<=1000000 && RT<=99 && WALL>=1 && WALL<=86400))||die 'Numeric option out of range'
+for n in "$SAMPLES" "$WAIT_MIN" "$WAIT_MAX" "$RT" "$WALL" "$CAL_WARMUP_US";do [[ $n =~ ^(0|[1-9][0-9]*)$ && ${#n} -le 9 ]]||die 'Invalid integer option';done
+((SAMPLES>=2 && SAMPLES<=1000000 && WAIT_MIN<WAIT_MAX && WAIT_MAX<=1000000 && RT<=99 && CAL_WARMUP_US<=1000000 && WALL>=1 && WALL<=86400))||die 'Numeric option out of range'
 [[ $SCOPE == core || $SCOPE == all ]]||die 'Invalid scope'
 [[ -z $BACKGROUND || ( $SCOPE == all && $BACKGROUND != 0 ) ]]||die '--background-khz requires --scope all and a positive frequency'
 ((!ALL))||[[ -z $FROM && -z $TO ]]||die '--all cannot be combined with explicit frequency arguments'
@@ -62,6 +67,7 @@ build(){
  mkdir -p -- "$ROOT/build"
  gcc -std=gnu11 -fgnu89-inline -O3 -g -march=native -Wall -Wextra \
   -DNB_WAIT_RANDOM -DNB_WAIT_MIN_US="$WAIT_MIN" -DNB_WAIT_US="$WAIT_MAX" -DNB_REPORT_TIMES="$SAMPLES" -DFTALAT_WALL_SECONDS="$WALL" -DFTALAT_TRIAL_DIAGNOSTICS="$TRIAL_DIAG" \
+  -DFTALAT_CAL_WARMUP_US="$CAL_WARMUP_US" -DFTALAT_CAL_SAMPLES="$CAL_SAMPLES" \
   "$ROOT/patched/main.c" "$ROOT/patched/CoreRelation.c" "$ROOT/patched/FreqGetter.c" "$ROOT/patched/FreqSetter.c" \
   "$ROOT/patched/measure.c" "$ROOT/patched/utils.c" "$ROOT/patched/ConfInterval.c" "$ROOT/patched/portability.c" \
   -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
@@ -140,6 +146,7 @@ printf 'cpu=%s\ndriver=%s\npolicy=%s\nfrequency_table_entries=%s\n' "$CPU" "$(ca
 printf 'boost_off_all=%s\n' "$BOOST_OFF_ALL" >> "$OUT/settings.txt"
 printf 'background_khz=%s\n' "${BACKGROUND:-policy_minimum}" >> "$OUT/settings.txt"
 printf 'trial_diagnostics=%s\n' "$TRIAL_DIAG" >> "$OUT/settings.txt"
+printf 'calibration_warmup_us=%s\ncalibration_samples=%s\n' "$CAL_WARMUP_US" "$CAL_SAMPLES" >> "$OUT/settings.txt"
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt" || die 'Source checksums do not match this package'
 cp -- "$ROOT/CHANGES.patch" "$ROOT/METHODS-ja.md" "$OUT/"
 "$OUT/tsc_calibrate" "$CPU" > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
@@ -153,6 +160,10 @@ run_pair(){
  sudo -- "$HELPER" --cpu "$CPU" --from-khz "$start" --to-khz "$target" --scope "$SCOPE" --rt-priority "$RT" "${boost_args[@]}" --watch-pid "$$" -- \
   "$OUT/ftalat" -c "$CPU" "$start" "$target" > "$dir/raw.txt" 2> "$dir/log.txt"||rc=$?
  cat -- "$dir/log.txt" >&2
+ if ((CAL_SAMPLES));then
+  awk 'BEGIN {print "phase,requested_khz,sample_index,ticks"} /^# CALIBRATION_SAMPLE,/ {sub(/^# CALIBRATION_SAMPLE,/,"");print}' \
+   "$dir/raw.txt" > "$dir/calibration-samples.csv"
+ fi
  if ((TRIAL_DIAG));then
   awk '/^TRIAL_DIAGNOSTICS,/{sub(/^TRIAL_DIAGNOSTICS,/,"");print} /^TRIAL_DIAGNOSTIC,/{sub(/^TRIAL_DIAGNOSTIC,/,"");print}' "$dir/log.txt" > "$dir/trial-diagnostics.csv"
  fi

@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='ftalat-partial-runner-') as td:
 set -Eeuo pipefail
 ROOT=$1
 OUT=$ROOT/results
-CPU=2 SCOPE=core RT=0 SAMPLES=100 HELPER=unused ticks=2500 BOOST_OFF_ALL=0 BACKGROUND='' TRIAL_DIAG=0
+CPU=2 SCOPE=core RT=0 SAMPLES=100 HELPER=unused ticks=2500 BOOST_OFF_ALL=0 BACKGROUND='' TRIAL_DIAG=0 CAL_SAMPLES=1
 cat_mode=$2
 die(){ echo "ERROR: $*" >&2;exit 1; }
 sudo(){
@@ -24,6 +24,7 @@ sudo(){
   printf 'time-long\tabs. time\ttime-short\n0 0 0\n0 0 0\n0 0 0\n'
   echo 'TRIAL_DIAGNOSTICS,trial,accepted,reason_mask' >&2
   printf 'TRIAL_DIAGNOSTIC,0,0,4\nTRIAL_DIAGNOSTIC,1,0,4\nTRIAL_DIAGNOSTIC,2,0,4\n' >&2
+  printf '# CALIBRATION_SAMPLE,target,1500000,0,2054\n# CALIBRATION_SAMPLE,start,2800000,0,1101\n'
   echo 'HELPER_RESTORATION errors=0 child_status=0' >&2
   return 0
  else printf '# No transition rows\n';fi
@@ -58,4 +59,6 @@ sudo(){
  assert (base/'results-zeros/after-analysis-failure').is_dir()
  assert (pair/'trial-diagnostics.csv').read_text().splitlines()==['trial,accepted,reason_mask','0,0,4','1,0,4','2,0,4']
  assert 'raw_valid,3,0,' in (pair/'summary.csv').read_text()
+ assert (pair/'calibration-samples.csv').read_text().splitlines()==[
+  'phase,requested_khz,sample_index,ticks','target,1500000,0,2054','start,2800000,0,1101']
  print('PASS: actual runner: partial failure and all-zero analysis failure remain failures; rejection CSV exported and source data retained')

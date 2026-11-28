@@ -338,6 +338,44 @@ bash experiment_background_low.sh --diagnose \
 
 データはメモリーに保存し、全試行後（または復帰不能で停止するとき）にまとめて出力する。検出・検証の条件、待機時間、スケジューリングは変えない。通常の`--measure`ではこの記録処理をビルド時に無効化する。診断ビルドによる命令配置・後続試行への微小な影響までゼロとは保証できないため、診断値と通常測定の値は混ぜない。
 
+### Intelの校正前ウォームアップ比較
+
+`--calibration-warmup-us N` は各周波数の校正で `waitCurFreq()` が戻った直後に、著者の測定ループを指定時間だけ回す。単位はµs、既定は0、範囲は0～1000000。ウォームアップの値は校正に含めず、その後の連続10,000サンプルを従来の式で集計する。本試行の計時、100サンプルの検証、試行間のランダム待機は従来どおり。
+
+`wcx31` のCPU2で、実験枠内に背景1.5 GHz要求、RT0、下降100試行を比較する。例では各条件を3回ずつ、順序を変えて実行する。既存の通常ヘルパーがビルドと一致している場合、再設置は不要。
+
+```bash
+mkdir -p "$HOME/eea/v-b/results"
+OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-cal-warmup.XXXXXX")
+printf 'OUT=%s\n' "$OUT"
+git rev-parse HEAD > "$OUT/git-commit.txt"
+i=0
+for us in 0 5000 20000 5000 20000 0 20000 0 5000; do
+  i=$((i+1))
+  dir="$OUT/run-$(printf '%02d' "$i")-${us}us"
+  pair="$dir/2800000-to-1500000"
+  rc=0
+  bash ./run_ftalat.sh --run --cpu 2 \
+    --from-khz 2800000 --to-khz 1500000 \
+    --scope all --background-khz 1500000 --rt-priority 0 \
+    --samples 100 --wall-seconds 120 --min-wait-us 0 --max-wait-us 10000 \
+    --calibration-warmup-us "$us" --calibration-samples --trial-diagnostics \
+    --out "$dir" || rc=$?
+  printf 'warmup_us=%s exit=%s\n' "$us" "$rc"
+  after="$dir/after"
+  if ((rc != 0)); then
+    grep -Fx "failure_phase=analysis" "$pair/measurement-status.txt" || break
+    after="$dir/after-analysis-failure"
+  fi
+  grep -Fx 'HELPER_RESTORATION errors=0 child_status=0' "$pair/log.txt" || break
+  diff -u "$dir/before/cpufreq.txt" "$after/cpufreq.txt" || break
+  grep -E '^CALIBRATION |^TRIAL_SUMMARY ' "$pair/log.txt"
+  head -n 7 "$pair/raw.txt"
+done
+```
+
+採用0件による解析失敗でも、子プロセスと復元が正常なら比較を続ける。その他の失敗では停止する。各条件の `calibration-samples.csv` は目標側・開始側各10,000行の取得順データ（`sample_index` は0始まり）。失敗時は取得済みの分だけ残る場合がある。`trial-diagnostics.csv` と突き合わせ、校正の冒頭と後半の分布、校正信頼区間、到達後のブロック平均、棄却数を比較する。採用率が安定した条件では `summary.csv` と `converted.csv` で遅延分布も確認する。ウォームアップありの結果には校正手順の変更を明記する。
+
 ## 6. 復元・中止・障害
 
 一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。通常ヘルパーは元の周波数上下限を変更しない。専用hotplugヘルパーは再オンラインで初期化された非対象policyの上下限も保存値に戻す。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。

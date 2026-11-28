@@ -336,7 +336,20 @@
  #include "CoreRelation.h"
  #include "FreqGetter.h"
  #include "FreqSetter.h"
-@@ -55,6 +57,52 @@
+@@ -44,6 +46,12 @@
+ 
+ #define NB_BENCH_META_REPET 10000
+ #define NB_VALIDATION_REPET 100
++#ifndef FTALAT_CAL_WARMUP_US
++#define FTALAT_CAL_WARMUP_US 0
++#endif
++#ifndef FTALAT_CAL_SAMPLES
++#define FTALAT_CAL_SAMPLES 0
++#endif
+ #define NB_TRY_REPET_LOOP 1000000
+ #define NB_TRY_REPET 5
+ 
+@@ -55,6 +63,52 @@
  unsigned long measurements_late[NB_REPORT_TIMES];
  unsigned long long measurements_timestamps[NB_REPORT_TIMES];
  
@@ -389,7 +402,7 @@
  
  void usage()
  {
-@@ -81,7 +129,7 @@
+@@ -81,7 +135,7 @@
  
  inline void wait(unsigned long time_in_us){
  #ifdef NB_WAIT_RANDOM
@@ -398,8 +411,51 @@
  #endif
    unsigned long long before_time, after_time;
    before_time=getusec();
-@@ -114,6 +162,11 @@
+@@ -112,8 +166,54 @@
+    return mediumTime;
+ }
  
++#if FTALAT_CAL_WARMUP_US > 0
++static void warmup_calibration(void)
++{
++   const unsigned long long start = ftalat_monotonic_us();
++   do {
++      (void)loop();
++   } while (ftalat_monotonic_us() - start < FTALAT_CAL_WARMUP_US);
++}
++#endif
++
++#if FTALAT_CAL_SAMPLES
++struct calibration_samples {
++   unsigned khz;
++   unsigned long ticks[NB_BENCH_META_REPET];
++};
++static struct calibration_samples target_calibration, start_calibration;
++
++static void save_calibration(struct calibration_samples *samples, unsigned khz)
++{
++   memcpy(samples->ticks, times, sizeof(samples->ticks));
++   samples->khz = khz;
++}
++
++/* Keep sample I/O out of both calibration and the timed trials. */
++static void report_calibration(void)
++{
++   const struct calibration_samples *const samples[] = {
++      &target_calibration, &start_calibration
++   };
++   const char *const phase[] = {"target", "start"};
++
++   for (unsigned k = 0; k < 2; ++k) {
++      if (!samples[k]->khz)
++         continue;
++      for (unsigned i = 0; i < NB_BENCH_META_REPET; ++i)
++         printf("# CALIBRATION_SAMPLE,%s,%u,%u,%lu\n",
++                phase[k], samples[k]->khz, i, samples[k]->ticks[i]);
++   }
++}
++#endif
++
  void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreID)
  {
 +#if FTALAT_TRIAL_DIAGNOSTICS
@@ -410,7 +466,36 @@
     double startBenchTime=0;
     double targetBenchTime=0;
     unsigned long lowBoundTime=0;
-@@ -167,23 +220,18 @@
+@@ -136,7 +236,13 @@
+ 
+    setFreq(coreID,targetFreq);
+    waitCurFreq(coreID,targetFreq);
++#if FTALAT_CAL_WARMUP_US > 0
++   warmup_calibration();
++#endif
+    targetBenchTime = measureLoop(NB_BENCH_META_REPET);
++#if FTALAT_CAL_SAMPLES
++   save_calibration(&target_calibration, targetFreq);
++#endif
+    fprintf(stdout,"# Bench %d %.2f\n",targetFreq, targetBenchTime); 
+    targetBenchSD = sd(NB_BENCH_META_REPET, targetBenchTime, times);
+ 
+@@ -146,7 +252,13 @@
+    
+    setFreq(coreID,startFreq);
+    waitCurFreq(coreID,startFreq);
+-   startBenchTime = measureLoop(NB_BENCH_META_REPET);  
++#if FTALAT_CAL_WARMUP_US > 0
++   warmup_calibration();
++#endif
++   startBenchTime = measureLoop(NB_BENCH_META_REPET);
++#if FTALAT_CAL_SAMPLES
++   save_calibration(&start_calibration, startFreq);
++#endif
+    fprintf(stdout,"# Bench %d %.2f\n",startFreq, startBenchTime);
+    startBenchSD = sd(NB_BENCH_META_REPET, startBenchTime, times);
+    
+@@ -167,23 +279,18 @@
     fprintf(stdout,"# startLowbound : %lu ; startHighbound : %lu\n",
  			startLowBoundTime,startHighBoundTime);
  
@@ -446,7 +531,7 @@
  
     //lowBoundTime  = targetLowBoundTime ;
     //highBoundTime = targetHighBoundTime;
-@@ -199,6 +247,7 @@
+@@ -199,6 +306,7 @@
     {
        unsigned int i = 0;
        unsigned int j = 0;
@@ -454,7 +539,7 @@
        unsigned int it = 0;
        unsigned int niters = 0;
        char validated = 0;
-@@ -208,6 +257,10 @@
+@@ -208,6 +316,10 @@
        unsigned long validateHighBoundTime=0;
  
        for (it=0;it<NB_REPORT_TIMES;it++){
@@ -465,7 +550,7 @@
  //      do
  //      {
           startLoopTime = 0;
-@@ -233,11 +286,19 @@
+@@ -233,11 +345,19 @@
           sync_rdtsc2(endLoopTime);
  
           // Validation
@@ -486,7 +571,7 @@
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
           {
-@@ -251,16 +312,49 @@
+@@ -251,16 +371,49 @@
           validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
@@ -538,7 +623,7 @@
  //         waitCurFreq(coreID,startFreq);
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
-@@ -276,9 +370,19 @@
+@@ -276,9 +429,19 @@
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
  
@@ -558,7 +643,7 @@
           }
  
  
-@@ -293,6 +397,9 @@
+@@ -293,6 +456,9 @@
  	if (it>0)
  	         measurements_timestamps[it]=measurements_timestamps[it-1];
        }
@@ -568,7 +653,7 @@
  //fprintf(stderr,".");
  #if NB_REPORT_TIMES == 1
        fprintf(stdout,"Number of iterations to solution : %d ;  Number of attempts : %d\n", niters, j+1);
-@@ -309,11 +416,10 @@
+@@ -309,11 +475,10 @@
     fprintf(stdout,"Change time : %lu\n" ,endLoopTime-lateStartLoopTime);
     fprintf(stdout,"Write cost : : %lu\n" ,lateStartLoopTime-startLoopTime);
  #else
@@ -584,7 +669,7 @@
  #endif
  }
  
-@@ -343,11 +449,11 @@
+@@ -343,11 +508,11 @@
  void cleanup()
  {
     // Put back a "green" governor
@@ -598,7 +683,7 @@
     freeFreqInfo();
     
  #ifdef _DUMP
-@@ -358,8 +464,8 @@
+@@ -358,8 +523,8 @@
  
  int main(int argc, char** argv)
  {
@@ -608,7 +693,7 @@
  
     if ( argc != 3 && argc != 5 )
     {
-@@ -403,6 +509,7 @@
+@@ -403,6 +568,7 @@
        return -4;
     }
     
@@ -616,7 +701,7 @@
     // Additional checks
     if ( coreID >= getCoreNumber() )
     {
-@@ -429,7 +536,7 @@
+@@ -429,7 +595,7 @@
        return -7;
     }
     
@@ -625,7 +710,7 @@
     
     
  #ifdef _DUMP
-@@ -439,24 +546,16 @@
+@@ -439,24 +605,16 @@
     // stay on cpu 2
     pinCPU(coreID);
  
@@ -659,12 +744,16 @@
     // Set the minimal frequency
     if ( openFreqSetterFiles() != 0 )
     {
-@@ -464,11 +563,13 @@
+@@ -464,11 +622,17 @@
        return -3;
     }
  
 -   setFreqForAllRelatedCore(coreID,getMinAvailableFreq(coreID));
 +   /* The guardian has already set the selected policies to their minimum. */
++#if FTALAT_CAL_SAMPLES
++   if (atexit(report_calibration) != 0)
++      ftalat_abort("could not register calibration sample output");
++#endif
     runTest(startFreq, targetFreq, coreID);
  
 -   // kill bg thread

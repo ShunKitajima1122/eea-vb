@@ -46,6 +46,12 @@
 
 #define NB_BENCH_META_REPET 10000
 #define NB_VALIDATION_REPET 100
+#ifndef FTALAT_CAL_WARMUP_US
+#define FTALAT_CAL_WARMUP_US 0
+#endif
+#ifndef FTALAT_CAL_SAMPLES
+#define FTALAT_CAL_SAMPLES 0
+#endif
 #define NB_TRY_REPET_LOOP 1000000
 #define NB_TRY_REPET 5
 
@@ -160,6 +166,47 @@ double measureLoop(unsigned int nbMetaRepet)
    return mediumTime;
 }
 
+#if FTALAT_CAL_WARMUP_US > 0
+static void warmup_calibration(void)
+{
+   const unsigned long long start = ftalat_monotonic_us();
+   do {
+      (void)loop();
+   } while (ftalat_monotonic_us() - start < FTALAT_CAL_WARMUP_US);
+}
+#endif
+
+#if FTALAT_CAL_SAMPLES
+struct calibration_samples {
+   unsigned khz;
+   unsigned long ticks[NB_BENCH_META_REPET];
+};
+static struct calibration_samples target_calibration, start_calibration;
+
+static void save_calibration(struct calibration_samples *samples, unsigned khz)
+{
+   memcpy(samples->ticks, times, sizeof(samples->ticks));
+   samples->khz = khz;
+}
+
+/* Keep sample I/O out of both calibration and the timed trials. */
+static void report_calibration(void)
+{
+   const struct calibration_samples *const samples[] = {
+      &target_calibration, &start_calibration
+   };
+   const char *const phase[] = {"target", "start"};
+
+   for (unsigned k = 0; k < 2; ++k) {
+      if (!samples[k]->khz)
+         continue;
+      for (unsigned i = 0; i < NB_BENCH_META_REPET; ++i)
+         printf("# CALIBRATION_SAMPLE,%s,%u,%u,%lu\n",
+                phase[k], samples[k]->khz, i, samples[k]->ticks[i]);
+   }
+}
+#endif
+
 void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreID)
 {
 #if FTALAT_TRIAL_DIAGNOSTICS
@@ -189,7 +236,13 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
 
    setFreq(coreID,targetFreq);
    waitCurFreq(coreID,targetFreq);
+#if FTALAT_CAL_WARMUP_US > 0
+   warmup_calibration();
+#endif
    targetBenchTime = measureLoop(NB_BENCH_META_REPET);
+#if FTALAT_CAL_SAMPLES
+   save_calibration(&target_calibration, targetFreq);
+#endif
    fprintf(stdout,"# Bench %d %.2f\n",targetFreq, targetBenchTime); 
    targetBenchSD = sd(NB_BENCH_META_REPET, targetBenchTime, times);
 
@@ -199,7 +252,13 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
    
    setFreq(coreID,startFreq);
    waitCurFreq(coreID,startFreq);
-   startBenchTime = measureLoop(NB_BENCH_META_REPET);  
+#if FTALAT_CAL_WARMUP_US > 0
+   warmup_calibration();
+#endif
+   startBenchTime = measureLoop(NB_BENCH_META_REPET);
+#if FTALAT_CAL_SAMPLES
+   save_calibration(&start_calibration, startFreq);
+#endif
    fprintf(stdout,"# Bench %d %.2f\n",startFreq, startBenchTime);
    startBenchSD = sd(NB_BENCH_META_REPET, startBenchTime, times);
    
@@ -564,6 +623,10 @@ int main(int argc, char** argv)
    }
 
    /* The guardian has already set the selected policies to their minimum. */
+#if FTALAT_CAL_SAMPLES
+   if (atexit(report_calibration) != 0)
+      ftalat_abort("could not register calibration sample output");
+#endif
    runTest(startFreq, targetFreq, coreID);
 
    if (background_started) {

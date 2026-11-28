@@ -328,18 +328,27 @@
  /*
   * ftalat - Frequency Transition Latency Estimator
   * Copyright (C) 2013 Universite de Versailles
-@@ -27,6 +28,7 @@
+@@ -26,7 +27,9 @@
+ #include <pthread.h>
  #include <unistd.h>
  #include <sched.h>
- 
+-
++#include <time.h>
++
 +#include "portability.h"
  #include "CoreRelation.h"
  #include "FreqGetter.h"
  #include "FreqSetter.h"
-@@ -44,6 +46,12 @@
+@@ -44,6 +47,18 @@
  
  #define NB_BENCH_META_REPET 10000
  #define NB_VALIDATION_REPET 100
++#ifndef FTALAT_FIXED_CONTROL
++#define FTALAT_FIXED_CONTROL 0
++#endif
++#ifndef FTALAT_FIXED_TIMESTAMPS
++#define FTALAT_FIXED_TIMESTAMPS 0
++#endif
 +#ifndef FTALAT_CAL_WARMUP_US
 +#define FTALAT_CAL_WARMUP_US 0
 +#endif
@@ -349,7 +358,7 @@
  #define NB_TRY_REPET_LOOP 1000000
  #define NB_TRY_REPET 5
  
-@@ -55,6 +63,52 @@
+@@ -55,6 +70,52 @@
  unsigned long measurements_late[NB_REPORT_TIMES];
  unsigned long long measurements_timestamps[NB_REPORT_TIMES];
  
@@ -402,7 +411,7 @@
  
  void usage()
  {
-@@ -81,7 +135,7 @@
+@@ -81,7 +142,7 @@
  
  inline void wait(unsigned long time_in_us){
  #ifdef NB_WAIT_RANDOM
@@ -411,7 +420,7 @@
  #endif
    unsigned long long before_time, after_time;
    before_time=getusec();
-@@ -112,8 +166,54 @@
+@@ -112,8 +173,144 @@
     return mediumTime;
  }
  
@@ -456,6 +465,96 @@
 +}
 +#endif
 +
++#if FTALAT_FIXED_CONTROL
++static uint64_t fixed_cycles(void)
++{
++   uint64_t value;
++   if (read(4, &value, sizeof(value)) != (ssize_t)sizeof(value))
++      ftalat_abort("could not read fixed-control cycles");
++   return value;
++}
++
++static uint64_t fixed_thread_ns(void)
++{
++   struct timespec time;
++   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0)
++      ftalat_abort("could not read fixed-control thread time");
++   return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
++}
++
++static void acquire_fixed(unsigned long *samples, unsigned long long *tsc,
++                          size_t count)
++{
++   for (size_t i = 0; i < count; ++i) {
++      samples[i] = loop();
++      if (FTALAT_FIXED_TIMESTAMPS)
++         tsc[i] = __builtin_ia32_rdtsc();
++   }
++}
++
++static void report_fixed_samples(const char *phase, const unsigned long *samples,
++                                 const unsigned long long *tsc, size_t count)
++{
++   for (size_t i = 0; i < count; ++i) {
++      printf("FIXED_SAMPLE,%s,%zu,%lu,", phase, i, samples[i]);
++      if (FTALAT_FIXED_TIMESTAMPS)
++         printf("%llu", tsc[i]);
++      putchar('\n');
++   }
++}
++
++static void run_fixed_control(unsigned int khz, unsigned int cpu)
++{
++   const size_t count = NB_REPORT_TIMES * NB_VALIDATION_REPET;
++   unsigned long *validation = malloc(count * sizeof(*validation));
++   unsigned long long *tsc = FTALAT_FIXED_TIMESTAMPS
++      ? malloc((NB_BENCH_META_REPET + count) * sizeof(*tsc)) : NULL;
++   if (!validation || (FTALAT_FIXED_TIMESTAMPS && !tsc))
++      ftalat_abort("could not allocate fixed-control samples");
++   unsigned long long *validation_tsc = tsc ? tsc + NB_BENCH_META_REPET : NULL;
++
++   setFreq(cpu, khz);
++   waitCurFreq(cpu, khz);
++#if FTALAT_CAL_WARMUP_US > 0
++   warmup_calibration();
++#endif
++   const uint64_t cpu_ns_before = fixed_thread_ns();
++   const uint64_t cycles_before = fixed_cycles();
++   acquire_fixed(times, tsc, NB_BENCH_META_REPET);
++   acquire_fixed(validation, validation_tsc, count);
++   const uint64_t cycles = fixed_cycles() - cycles_before;
++   const uint64_t cpu_ns = fixed_thread_ns() - cpu_ns_before;
++   if (!cycles || !cpu_ns)
++      ftalat_abort("invalid fixed-control cycles or thread time");
++
++   const double cal_mean = average(NB_BENCH_META_REPET, times);
++   const double cal_sd = sd(NB_BENCH_META_REPET, cal_mean, times);
++   unsigned long cal_low, cal_high;
++   confidenceInterval(NB_BENCH_META_REPET, cal_mean, cal_sd, &cal_low, &cal_high);
++   printf("FIXED_REFERENCE,%u,%.6f,%.6f,%lu,%lu,%llu,%llu,%.3f\n",
++          khz, cal_mean, cal_sd, cal_low, cal_high, (unsigned long long)cycles,
++          (unsigned long long)cpu_ns, cycles * 1000000.0 / cpu_ns);
++
++   unsigned matches = 0;
++   for (unsigned b = 0; b < NB_REPORT_TIMES; ++b) {
++      unsigned long *block = validation + b * NB_VALIDATION_REPET;
++      const double mean = average(NB_VALIDATION_REPET, block);
++      const double stddev = sd(NB_VALIDATION_REPET, mean, block);
++      unsigned long low, high;
++      confidenceInterval(NB_VALIDATION_REPET, mean, stddev, &low, &high);
++      const unsigned overlap = high >= cal_low && low <= cal_high;
++      matches += overlap;
++      printf("FIXED_BLOCK,%u,%.6f,%.6f,%lu,%lu,%u\n", b, mean, stddev, low, high, overlap);
++   }
++   report_fixed_samples("calibration", times, tsc, NB_BENCH_META_REPET);
++   report_fixed_samples("validation", validation, validation_tsc, count);
++   fprintf(stderr, "FIXED_CONTROL requested_khz=%u matching_blocks=%u total_blocks=%u diagnostic_only=1\n",
++           khz, matches, (unsigned)NB_REPORT_TIMES);
++   free(tsc);
++   free(validation);
++}
++#endif
++
  void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreID)
  {
 +#if FTALAT_TRIAL_DIAGNOSTICS
@@ -466,7 +565,7 @@
     double startBenchTime=0;
     double targetBenchTime=0;
     unsigned long lowBoundTime=0;
-@@ -136,7 +236,13 @@
+@@ -136,7 +333,13 @@
  
     setFreq(coreID,targetFreq);
     waitCurFreq(coreID,targetFreq);
@@ -480,7 +579,7 @@
     fprintf(stdout,"# Bench %d %.2f\n",targetFreq, targetBenchTime); 
     targetBenchSD = sd(NB_BENCH_META_REPET, targetBenchTime, times);
  
-@@ -146,7 +252,13 @@
+@@ -146,7 +349,13 @@
     
     setFreq(coreID,startFreq);
     waitCurFreq(coreID,startFreq);
@@ -495,7 +594,7 @@
     fprintf(stdout,"# Bench %d %.2f\n",startFreq, startBenchTime);
     startBenchSD = sd(NB_BENCH_META_REPET, startBenchTime, times);
     
-@@ -167,23 +279,18 @@
+@@ -167,23 +376,18 @@
     fprintf(stdout,"# startLowbound : %lu ; startHighbound : %lu\n",
  			startLowBoundTime,startHighBoundTime);
  
@@ -531,7 +630,7 @@
  
     //lowBoundTime  = targetLowBoundTime ;
     //highBoundTime = targetHighBoundTime;
-@@ -199,6 +306,7 @@
+@@ -199,6 +403,7 @@
     {
        unsigned int i = 0;
        unsigned int j = 0;
@@ -539,7 +638,7 @@
        unsigned int it = 0;
        unsigned int niters = 0;
        char validated = 0;
-@@ -208,6 +316,10 @@
+@@ -208,6 +413,10 @@
        unsigned long validateHighBoundTime=0;
  
        for (it=0;it<NB_REPORT_TIMES;it++){
@@ -550,7 +649,7 @@
  //      do
  //      {
           startLoopTime = 0;
-@@ -233,11 +345,19 @@
+@@ -233,11 +442,19 @@
           sync_rdtsc2(endLoopTime);
  
           // Validation
@@ -571,7 +670,7 @@
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
           {
-@@ -251,16 +371,49 @@
+@@ -251,16 +468,49 @@
           validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
@@ -585,11 +684,10 @@
           if ( validateHighBoundTime < targetLowBoundTime  || validateLowBoundTime > targetHighBoundTime )
           {
              validated = 0;
--         }
 +#if FTALAT_TRIAL_DIAGNOSTICS
 +            reject_reasons|=REJECT_TARGET_CI;
 +#endif
-+         }
+          }
 +         unsigned long long return_started_us = ftalat_monotonic_us();
           setFreq(coreID,startFreq);
 +         unsigned int return_tries = 0;
@@ -623,7 +721,7 @@
  //         waitCurFreq(coreID,startFreq);
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
-@@ -276,9 +429,19 @@
+@@ -276,9 +526,19 @@
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
  
@@ -643,7 +741,7 @@
           }
  
  
-@@ -293,6 +456,9 @@
+@@ -293,6 +553,9 @@
  	if (it>0)
  	         measurements_timestamps[it]=measurements_timestamps[it-1];
        }
@@ -653,7 +751,7 @@
  //fprintf(stderr,".");
  #if NB_REPORT_TIMES == 1
        fprintf(stdout,"Number of iterations to solution : %d ;  Number of attempts : %d\n", niters, j+1);
-@@ -309,11 +475,10 @@
+@@ -309,11 +572,10 @@
     fprintf(stdout,"Change time : %lu\n" ,endLoopTime-lateStartLoopTime);
     fprintf(stdout,"Write cost : : %lu\n" ,lateStartLoopTime-startLoopTime);
  #else
@@ -669,7 +767,7 @@
  #endif
  }
  
-@@ -343,11 +508,11 @@
+@@ -343,11 +605,11 @@
  void cleanup()
  {
     // Put back a "green" governor
@@ -683,7 +781,7 @@
     freeFreqInfo();
     
  #ifdef _DUMP
-@@ -358,8 +523,8 @@
+@@ -358,8 +620,8 @@
  
  int main(int argc, char** argv)
  {
@@ -693,7 +791,7 @@
  
     if ( argc != 3 && argc != 5 )
     {
-@@ -403,6 +568,7 @@
+@@ -403,6 +665,7 @@
        return -4;
     }
     
@@ -701,7 +799,7 @@
     // Additional checks
     if ( coreID >= getCoreNumber() )
     {
-@@ -429,7 +595,7 @@
+@@ -429,7 +692,7 @@
        return -7;
     }
     
@@ -710,7 +808,7 @@
     
     
  #ifdef _DUMP
-@@ -439,24 +605,16 @@
+@@ -439,24 +702,16 @@
     // stay on cpu 2
     pinCPU(coreID);
  
@@ -744,7 +842,7 @@
     // Set the minimal frequency
     if ( openFreqSetterFiles() != 0 )
     {
-@@ -464,11 +622,17 @@
+@@ -464,11 +719,21 @@
        return -3;
     }
  
@@ -754,10 +852,15 @@
 +   if (atexit(report_calibration) != 0)
 +      ftalat_abort("could not register calibration sample output");
 +#endif
++#if FTALAT_FIXED_CONTROL
++   run_fixed_control(targetFreq, coreID);
++#else
     runTest(startFreq, targetFreq, coreID);
- 
+-
 -   // kill bg thread
 -   pthread_cancel(bgth);
++#endif
++
 +   if (background_started) {
 +      pthread_cancel(bgth);
 +      pthread_join(bgth,NULL);

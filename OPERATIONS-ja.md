@@ -376,6 +376,45 @@ done
 
 採用0件による解析失敗でも、子プロセスと復元が正常なら比較を続ける。その他の失敗では停止する。各条件の `calibration-samples.csv` は目標側・開始側各10,000行の取得順データ（`sample_index` は0始まり）。失敗時は取得済みの分だけ残る場合がある。`trial-diagnostics.csv` と突き合わせ、校正の冒頭と後半の分布、校正信頼区間、到達後のブロック平均、棄却数を比較する。採用率が安定した条件では `summary.csv` と `converted.csv` で遅延分布も確認する。ウォームアップありの結果には校正手順の変更を明記する。
 
+### wcx31の固定1.5 GHz対照
+
+背景1.5 GHz要求、CPU2、RT0で、測定側も1.5 GHzを一度だけ要求する。
+`--from-khz 2800000` は既存ヘルパーと共通の入力検査用で、2.8 GHzを要求する処理には使わない。
+周波数確認後に校正10,000サンプルと検証100サンプル×100ブロックを連続取得し、著者版と同じ平均・標準偏差・CI重なりで比較する。
+`--fixed-timestamps` は既存のループが戻った直後にTSCを追加で読み取る。時刻採取の影響を判断するため、時刻あり・なしを両方実施する。
+
+```bash
+cd "$HOME/eea/v-b/eea-vb"
+git pull --ff-only
+bash ./run_ftalat.sh --self-test
+mkdir -p "$HOME/eea/v-b/results"
+OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-fixed1500.XXXXXX")
+printf 'OUT=%s\n' "$OUT"
+git rev-parse HEAD > "$OUT/git-commit.txt"
+
+i=0
+for timing in off on on off off on; do
+  i=$((i+1))
+  extra=()
+  if [[ "$timing" == on ]]; then extra+=(--fixed-timestamps); fi
+  dir="$OUT/run-$(printf '%02d' "$i")-$timing"
+  pair="$dir/2800000-to-1500000"
+  bash ./run_ftalat.sh --run --fixed-control "${extra[@]}" \
+    --cpu 2 --from-khz 2800000 --to-khz 1500000 \
+    --scope all --background-khz 1500000 --rt-priority 0 \
+    --samples 100 --calibration-warmup-us 0 --wall-seconds 120 \
+    --out "$dir" || break
+  grep -Fx 'state=diagnostic_complete' "$pair/diagnostic-status.txt" || break
+  grep -Fx 'HELPER_RESTORATION errors=0 child_status=0' "$pair/log.txt" || break
+  diff -u "$dir/before/cpufreq.txt" "$dir/after/cpufreq.txt" || break
+  grep '^FIXED_CONTROL ' "$pair/log.txt"
+done
+```
+
+全ポリシーに影響するため、承認済みの実験枠で行う。通常ヘルパーのソースは変えていないので、既存のバイナリが一致すれば再設置は不要。
+各回の `fixed-reference.csv` に校正CIと採取区間全体のサイクル／スレッドCPU時間、`fixed-blocks.csv` に検証ブロックのCIと重なり、`fixed-samples.csv` に両段階の生値を保存する。
+時刻ありでは大きな値の行間で `tsc_after` の差を取り、`tsc.txt` の `tsc_ticks_per_us` で割って間隔をµsに換算する。ブロックの重なりが0件でも診断は完了であり、遷移遅延は出力しない。
+
 ## 6. 復元・中止・障害
 
 一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。通常ヘルパーは元の周波数上下限を変更しない。専用hotplugヘルパーは再オンラインで初期化された非対象policyの上下限も保存値に戻す。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。

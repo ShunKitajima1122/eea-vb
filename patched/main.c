@@ -27,6 +27,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <sched.h>
+#include <time.h>
 
 #include "portability.h"
 #include "CoreRelation.h"
@@ -46,6 +47,12 @@
 
 #define NB_BENCH_META_REPET 10000
 #define NB_VALIDATION_REPET 100
+#ifndef FTALAT_FIXED_CONTROL
+#define FTALAT_FIXED_CONTROL 0
+#endif
+#ifndef FTALAT_FIXED_TIMESTAMPS
+#define FTALAT_FIXED_TIMESTAMPS 0
+#endif
 #ifndef FTALAT_CAL_WARMUP_US
 #define FTALAT_CAL_WARMUP_US 0
 #endif
@@ -204,6 +211,96 @@ static void report_calibration(void)
          printf("# CALIBRATION_SAMPLE,%s,%u,%u,%lu\n",
                 phase[k], samples[k]->khz, i, samples[k]->ticks[i]);
    }
+}
+#endif
+
+#if FTALAT_FIXED_CONTROL
+static uint64_t fixed_cycles(void)
+{
+   uint64_t value;
+   if (read(4, &value, sizeof(value)) != (ssize_t)sizeof(value))
+      ftalat_abort("could not read fixed-control cycles");
+   return value;
+}
+
+static uint64_t fixed_thread_ns(void)
+{
+   struct timespec time;
+   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0)
+      ftalat_abort("could not read fixed-control thread time");
+   return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
+static void acquire_fixed(unsigned long *samples, unsigned long long *tsc,
+                          size_t count)
+{
+   for (size_t i = 0; i < count; ++i) {
+      samples[i] = loop();
+      if (FTALAT_FIXED_TIMESTAMPS)
+         tsc[i] = __builtin_ia32_rdtsc();
+   }
+}
+
+static void report_fixed_samples(const char *phase, const unsigned long *samples,
+                                 const unsigned long long *tsc, size_t count)
+{
+   for (size_t i = 0; i < count; ++i) {
+      printf("FIXED_SAMPLE,%s,%zu,%lu,", phase, i, samples[i]);
+      if (FTALAT_FIXED_TIMESTAMPS)
+         printf("%llu", tsc[i]);
+      putchar('\n');
+   }
+}
+
+static void run_fixed_control(unsigned int khz, unsigned int cpu)
+{
+   const size_t count = NB_REPORT_TIMES * NB_VALIDATION_REPET;
+   unsigned long *validation = malloc(count * sizeof(*validation));
+   unsigned long long *tsc = FTALAT_FIXED_TIMESTAMPS
+      ? malloc((NB_BENCH_META_REPET + count) * sizeof(*tsc)) : NULL;
+   if (!validation || (FTALAT_FIXED_TIMESTAMPS && !tsc))
+      ftalat_abort("could not allocate fixed-control samples");
+   unsigned long long *validation_tsc = tsc ? tsc + NB_BENCH_META_REPET : NULL;
+
+   setFreq(cpu, khz);
+   waitCurFreq(cpu, khz);
+#if FTALAT_CAL_WARMUP_US > 0
+   warmup_calibration();
+#endif
+   const uint64_t cpu_ns_before = fixed_thread_ns();
+   const uint64_t cycles_before = fixed_cycles();
+   acquire_fixed(times, tsc, NB_BENCH_META_REPET);
+   acquire_fixed(validation, validation_tsc, count);
+   const uint64_t cycles = fixed_cycles() - cycles_before;
+   const uint64_t cpu_ns = fixed_thread_ns() - cpu_ns_before;
+   if (!cycles || !cpu_ns)
+      ftalat_abort("invalid fixed-control cycles or thread time");
+
+   const double cal_mean = average(NB_BENCH_META_REPET, times);
+   const double cal_sd = sd(NB_BENCH_META_REPET, cal_mean, times);
+   unsigned long cal_low, cal_high;
+   confidenceInterval(NB_BENCH_META_REPET, cal_mean, cal_sd, &cal_low, &cal_high);
+   printf("FIXED_REFERENCE,%u,%.6f,%.6f,%lu,%lu,%llu,%llu,%.3f\n",
+          khz, cal_mean, cal_sd, cal_low, cal_high, (unsigned long long)cycles,
+          (unsigned long long)cpu_ns, cycles * 1000000.0 / cpu_ns);
+
+   unsigned matches = 0;
+   for (unsigned b = 0; b < NB_REPORT_TIMES; ++b) {
+      unsigned long *block = validation + b * NB_VALIDATION_REPET;
+      const double mean = average(NB_VALIDATION_REPET, block);
+      const double stddev = sd(NB_VALIDATION_REPET, mean, block);
+      unsigned long low, high;
+      confidenceInterval(NB_VALIDATION_REPET, mean, stddev, &low, &high);
+      const unsigned overlap = high >= cal_low && low <= cal_high;
+      matches += overlap;
+      printf("FIXED_BLOCK,%u,%.6f,%.6f,%lu,%lu,%u\n", b, mean, stddev, low, high, overlap);
+   }
+   report_fixed_samples("calibration", times, tsc, NB_BENCH_META_REPET);
+   report_fixed_samples("validation", validation, validation_tsc, count);
+   fprintf(stderr, "FIXED_CONTROL requested_khz=%u matching_blocks=%u total_blocks=%u diagnostic_only=1\n",
+           khz, matches, (unsigned)NB_REPORT_TIMES);
+   free(tsc);
+   free(validation);
 }
 #endif
 
@@ -627,7 +724,11 @@ int main(int argc, char** argv)
    if (atexit(report_calibration) != 0)
       ftalat_abort("could not register calibration sample output");
 #endif
+#if FTALAT_FIXED_CONTROL
+   run_fixed_control(targetFreq, coreID);
+#else
    runTest(startFreq, targetFreq, coreID);
+#endif
 
    if (background_started) {
       pthread_cancel(bgth);

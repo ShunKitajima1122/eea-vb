@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='ftalat-partial-runner-') as td:
 set -Eeuo pipefail
 ROOT=$1
 OUT=$ROOT/results
-CPU=2 SCOPE=core RT=0 SAMPLES=100 HELPER=unused ticks=2500 BOOST_OFF_ALL=0 BACKGROUND='' TRIAL_DIAG=0 CAL_SAMPLES=1
+CPU=2 SCOPE=core RT=0 SAMPLES=100 HELPER=unused ticks=2500 BOOST_OFF_ALL=0 BACKGROUND='' TRIAL_DIAG=0 CAL_SAMPLES=1 FIXED_CONTROL=0 FIXED_TIMESTAMPS=0
 cat_mode=$2
 die(){ echo "ERROR: $*" >&2;exit 1; }
 sudo(){

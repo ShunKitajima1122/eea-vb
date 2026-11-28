@@ -10,6 +10,7 @@ BOOST_OFF_ALL=0
 BACKGROUND=''
 TRIAL_DIAG=0
 CAL_WARMUP_US=0 CAL_SAMPLES=0
+FIXED_CONTROL=0 FIXED_TIMESTAMPS=0
 usage(){ cat <<'HELP'
 Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --run                  Measure using the installed privilege-separated guardian
@@ -24,6 +25,9 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --trial-diagnostics    Diagnostic build: buffer rejection details, print after trials (first 256 rows)
   --calibration-warmup-us N  Run the measured loop after each calibration frequency check (0..1000000; default 0)
   --calibration-samples   Save ordered calibration samples to calibration-samples.csv
+  --fixed-control         Hold --to-khz and compare calibration with --samples blocks (2..1000);
+                          distinct --from-khz is only checked for helper compatibility
+  --fixed-timestamps      In fixed control, capture TSC after each loop (extra sampling overhead)
   --rt-priority N        0 = normal scheduling (default); 1..99 = explicit SCHED_FIFO
   --wall-seconds N        Per-pair process time limit (default: 3600)
   --all                  Every ordered pair within the target policy limits
@@ -43,6 +47,8 @@ while (($#));do
   --boost-off-all)BOOST_OFF_ALL=1;shift;;
   --trial-diagnostics)TRIAL_DIAG=1;shift;;
   --calibration-samples)CAL_SAMPLES=1;shift;;
+  --fixed-control)FIXED_CONTROL=1;shift;;
+  --fixed-timestamps)FIXED_TIMESTAMPS=1;shift;;
   --cpu|--from-khz|--to-khz|--samples|--min-wait-us|--max-wait-us|--scope|--rt-priority|--wall-seconds|--out|--background-khz|--calibration-warmup-us)
    (($#>=2))||die "Missing value: $1"
    case "$1" in
@@ -62,12 +68,18 @@ for n in "$SAMPLES" "$WAIT_MIN" "$WAIT_MAX" "$RT" "$WALL" "$CAL_WARMUP_US";do [[
 [[ $SCOPE == core || $SCOPE == all ]]||die 'Invalid scope'
 [[ -z $BACKGROUND || ( $SCOPE == all && $BACKGROUND != 0 ) ]]||die '--background-khz requires --scope all and a positive frequency'
 ((!ALL))||[[ -z $FROM && -z $TO ]]||die '--all cannot be combined with explicit frequency arguments'
+((!FIXED_TIMESTAMPS || FIXED_CONTROL))||die '--fixed-timestamps requires --fixed-control'
+if ((FIXED_CONTROL));then
+ ((RUN && !ALL && !BUILD && !INSTALL && !TEST && !CAL_SAMPLES && !TRIAL_DIAG && SAMPLES<=1000)) &&
+  [[ -n $FROM && -n $TO ]] || die '--fixed-control needs --run, explicit distinct frequencies and at most 1000 blocks; omit transition diagnostics'
+fi
 build(){
  command -v gcc >/dev/null||die 'gcc required'
  mkdir -p -- "$ROOT/build"
  gcc -std=gnu11 -fgnu89-inline -O3 -g -march=native -Wall -Wextra \
   -DNB_WAIT_RANDOM -DNB_WAIT_MIN_US="$WAIT_MIN" -DNB_WAIT_US="$WAIT_MAX" -DNB_REPORT_TIMES="$SAMPLES" -DFTALAT_WALL_SECONDS="$WALL" -DFTALAT_TRIAL_DIAGNOSTICS="$TRIAL_DIAG" \
   -DFTALAT_CAL_WARMUP_US="$CAL_WARMUP_US" -DFTALAT_CAL_SAMPLES="$CAL_SAMPLES" \
+  -DFTALAT_FIXED_CONTROL="$FIXED_CONTROL" -DFTALAT_FIXED_TIMESTAMPS="$FIXED_TIMESTAMPS" \
   "$ROOT/patched/main.c" "$ROOT/patched/CoreRelation.c" "$ROOT/patched/FreqGetter.c" "$ROOT/patched/FreqSetter.c" \
   "$ROOT/patched/measure.c" "$ROOT/patched/utils.c" "$ROOT/patched/ConfInterval.c" "$ROOT/patched/portability.c" \
   -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
@@ -147,6 +159,9 @@ printf 'boost_off_all=%s\n' "$BOOST_OFF_ALL" >> "$OUT/settings.txt"
 printf 'background_khz=%s\n' "${BACKGROUND:-policy_minimum}" >> "$OUT/settings.txt"
 printf 'trial_diagnostics=%s\n' "$TRIAL_DIAG" >> "$OUT/settings.txt"
 printf 'calibration_warmup_us=%s\ncalibration_samples=%s\n' "$CAL_WARMUP_US" "$CAL_SAMPLES" >> "$OUT/settings.txt"
+if ((FIXED_CONTROL));then
+ printf 'method=fixed_control_v1\nfixed_khz=%s\nfixed_timestamps=%s\n' "$TO" "$FIXED_TIMESTAMPS" >> "$OUT/settings.txt"
+fi
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt" || die 'Source checksums do not match this package'
 cp -- "$ROOT/CHANGES.patch" "$ROOT/METHODS-ja.md" "$OUT/"
 "$OUT/tsc_calibrate" "$CPU" > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
@@ -180,6 +195,34 @@ run_pair(){
  fi
  grep -q 'HELPER_RESTORATION errors=0' "$dir/log.txt"||die 'Restoration success is not recorded in the log'
  if ((BOOST_OFF_ALL));then grep -qx 'BOOST_RESTORATION errors=0' "$dir/log.txt" || die 'Global Boost restoration success is not recorded';fi
+ if ((FIXED_CONTROL));then
+  awk -F, -v blocks="$SAMPLES" -v freq="$target" -v timed="$FIXED_TIMESTAMPS" -v dir="$dir" '
+   BEGIN {
+    samples=dir "/fixed-samples.csv"; blocks_file=dir "/fixed-blocks.csv"; reference=dir "/fixed-reference.csv"
+    print "phase,sample_index,ticks,tsc_after" > samples
+    print "block,mean_ticks,sd_ticks,ci_low,ci_high,ci_overlap" > blocks_file
+    print "requested_khz,mean_ticks,sd_ticks,ci_low,ci_high,cycles,thread_cpu_ns,thread_cpu_khz" > reference
+   }
+   /^FIXED_SAMPLE,/ {
+    if (NF!=5 || $4 !~ /^[1-9][0-9]*$/ || (timed && $5 !~ /^[1-9][0-9]*$/) ||
+        (!timed && $5!="") || ($2!="calibration" && $2!="validation") ||
+        $3 !~ /^[0-9]+$/ || $3!=next_sample[$2]++) invalid=1
+    sub(/^FIXED_SAMPLE,/,""); print > samples
+   }
+   /^FIXED_BLOCK,/ {
+    if (NF!=7 || $2 !~ /^[0-9]+$/ || $2!=next_block++ || $7 !~ /^[01]$/) invalid=1
+    sub(/^FIXED_BLOCK,/,""); print > blocks_file
+   }
+   /^FIXED_REFERENCE,/ {
+    if (NF!=9 || $2!=freq) invalid=1
+    sub(/^FIXED_REFERENCE,/,""); print > reference; refs++
+   }
+   END {if (invalid || refs!=1 || next_sample["calibration"]!=10000 ||
+            next_sample["validation"]!=100*blocks || next_block!=blocks) exit 1}
+  ' "$dir/raw.txt" || die 'Incomplete fixed-control data; inspect raw.txt and restoration log'
+  printf 'state=diagnostic_complete\ndiagnostic_only=1\nlatency_validated=0\n' > "$dir/diagnostic-status.txt"
+  return
+ fi
  if ! bash "$ROOT/analyze_ftalat.sh" "$dir/raw.txt" "$ticks" "$dir";then
   printf 'state=failed\nchild_status=0\nfailure_phase=analysis\nplanned_trials=%s\nno_successful_latency_distribution=1\n' "$SAMPLES" > "$dir/measurement-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after-analysis-failure" || printf 'Could not save after-analysis-failure snapshot.\n' >&2

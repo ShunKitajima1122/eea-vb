@@ -11,6 +11,7 @@ BACKGROUND=''
 TRIAL_DIAG=0
 CAL_WARMUP_US=0 CAL_SAMPLES=0
 FIXED_CONTROL=0 FIXED_TIMESTAMPS=0
+COMPARE_MEDIAN=0
 usage(){ cat <<'HELP'
 Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --run                  Measure using the installed privilege-separated guardian
@@ -25,6 +26,7 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --trial-diagnostics    Diagnostic build: buffer rejection details, print after trials (first 256 rows)
   --calibration-warmup-us N  Run the measured loop after each calibration frequency check (0..1000000; default 0)
   --calibration-samples   Save ordered calibration samples to calibration-samples.csv
+  --compare-median       Compare author CI and block medians on the same 2..256 transition trials
   --fixed-control         Hold --to-khz and compare calibration with --samples blocks (2..1000);
                           distinct --from-khz is only checked for helper compatibility
   --fixed-timestamps      In fixed control, capture TSC after each loop (extra sampling overhead)
@@ -47,6 +49,7 @@ while (($#));do
   --boost-off-all)BOOST_OFF_ALL=1;shift;;
   --trial-diagnostics)TRIAL_DIAG=1;shift;;
   --calibration-samples)CAL_SAMPLES=1;shift;;
+  --compare-median)COMPARE_MEDIAN=1;shift;;
   --fixed-control)FIXED_CONTROL=1;shift;;
   --fixed-timestamps)FIXED_TIMESTAMPS=1;shift;;
   --cpu|--from-khz|--to-khz|--samples|--min-wait-us|--max-wait-us|--scope|--rt-priority|--wall-seconds|--out|--background-khz|--calibration-warmup-us)
@@ -73,13 +76,20 @@ if ((FIXED_CONTROL));then
  ((RUN && !ALL && !BUILD && !INSTALL && !TEST && !CAL_SAMPLES && !TRIAL_DIAG && SAMPLES<=1000)) &&
   [[ -n $FROM && -n $TO ]] || die '--fixed-control needs --run, explicit distinct frequencies and at most 1000 blocks; omit transition diagnostics'
 fi
+if ((COMPARE_MEDIAN));then
+ ((RUN && !ALL && !FIXED_CONTROL && !BUILD && !TEST && !INSTALL && SAMPLES<=256)) &&
+  [[ -n $FROM && -n $TO ]] || die '--compare-median needs --run, an explicit directed pair and 2..256 trials'
+ command -v python3 >/dev/null || die 'python3 is required for --compare-median'
+ CAL_SAMPLES=1
+ TRIAL_DIAG=1
+fi
 build(){
  command -v gcc >/dev/null||die 'gcc required'
  mkdir -p -- "$ROOT/build"
  gcc -std=gnu11 -fgnu89-inline -O3 -g -march=native -Wall -Wextra \
   -DNB_WAIT_RANDOM -DNB_WAIT_MIN_US="$WAIT_MIN" -DNB_WAIT_US="$WAIT_MAX" -DNB_REPORT_TIMES="$SAMPLES" -DFTALAT_WALL_SECONDS="$WALL" -DFTALAT_TRIAL_DIAGNOSTICS="$TRIAL_DIAG" \
   -DFTALAT_CAL_WARMUP_US="$CAL_WARMUP_US" -DFTALAT_CAL_SAMPLES="$CAL_SAMPLES" \
-  -DFTALAT_FIXED_CONTROL="$FIXED_CONTROL" -DFTALAT_FIXED_TIMESTAMPS="$FIXED_TIMESTAMPS" \
+  -DFTALAT_FIXED_CONTROL="$FIXED_CONTROL" -DFTALAT_FIXED_TIMESTAMPS="$FIXED_TIMESTAMPS" -DFTALAT_COMPARE_MEDIAN="$COMPARE_MEDIAN" \
   "$ROOT/patched/main.c" "$ROOT/patched/CoreRelation.c" "$ROOT/patched/FreqGetter.c" "$ROOT/patched/FreqSetter.c" \
   "$ROOT/patched/measure.c" "$ROOT/patched/utils.c" "$ROOT/patched/ConfInterval.c" "$ROOT/patched/portability.c" \
   -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
@@ -159,6 +169,9 @@ printf 'boost_off_all=%s\n' "$BOOST_OFF_ALL" >> "$OUT/settings.txt"
 printf 'background_khz=%s\n' "${BACKGROUND:-policy_minimum}" >> "$OUT/settings.txt"
 printf 'trial_diagnostics=%s\n' "$TRIAL_DIAG" >> "$OUT/settings.txt"
 printf 'calibration_warmup_us=%s\ncalibration_samples=%s\n' "$CAL_WARMUP_US" "$CAL_SAMPLES" >> "$OUT/settings.txt"
+if ((COMPARE_MEDIAN));then
+ printf 'method=median_shadow_v1\n' >> "$OUT/settings.txt"
+fi
 if ((FIXED_CONTROL));then
  printf 'method=fixed_control_v1\nfixed_khz=%s\nfixed_timestamps=%s\n' "$TO" "$FIXED_TIMESTAMPS" >> "$OUT/settings.txt"
 fi
@@ -221,6 +234,14 @@ run_pair(){
             next_sample["validation"]!=100*blocks || next_block!=blocks) exit 1}
   ' "$dir/raw.txt" || die 'Incomplete fixed-control data; inspect raw.txt and restoration log'
   printf 'state=diagnostic_complete\ndiagnostic_only=1\nlatency_validated=0\n' > "$dir/diagnostic-status.txt"
+  return
+ fi
+ if ((COMPARE_MEDIAN));then
+  if ! python3 "$ROOT/analyze_median_comparison.py" "$dir" "$ticks" "$SAMPLES" "$start" "$target";then
+   bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after-analysis-failure"
+   die 'Median comparison failed; inspect captured data'
+  fi
+  printf 'state=comparison_complete\ndiagnostic_only=1\nlatency_validated=0\n' > "$dir/comparison-status.txt"
   return
  fi
  if ! bash "$ROOT/analyze_ftalat.sh" "$dir/raw.txt" "$ticks" "$dir";then

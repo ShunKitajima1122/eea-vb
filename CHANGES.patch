@@ -339,10 +339,13 @@
  #include "CoreRelation.h"
  #include "FreqGetter.h"
  #include "FreqSetter.h"
-@@ -44,6 +47,18 @@
+@@ -44,6 +47,21 @@
  
  #define NB_BENCH_META_REPET 10000
  #define NB_VALIDATION_REPET 100
++#ifndef FTALAT_COMPARE_MEDIAN
++#define FTALAT_COMPARE_MEDIAN 0
++#endif
 +#ifndef FTALAT_FIXED_CONTROL
 +#define FTALAT_FIXED_CONTROL 0
 +#endif
@@ -358,7 +361,7 @@
  #define NB_TRY_REPET_LOOP 1000000
  #define NB_TRY_REPET 5
  
-@@ -55,6 +70,52 @@
+@@ -55,6 +73,52 @@
  unsigned long measurements_late[NB_REPORT_TIMES];
  unsigned long long measurements_timestamps[NB_REPORT_TIMES];
  
@@ -411,7 +414,7 @@
  
  void usage()
  {
-@@ -81,7 +142,7 @@
+@@ -81,7 +145,7 @@
  
  inline void wait(unsigned long time_in_us){
  #ifdef NB_WAIT_RANDOM
@@ -420,7 +423,7 @@
  #endif
    unsigned long long before_time, after_time;
    before_time=getusec();
-@@ -112,8 +173,144 @@
+@@ -112,8 +176,165 @@
     return mediumTime;
  }
  
@@ -431,6 +434,27 @@
 +   do {
 +      (void)loop();
 +   } while (ftalat_monotonic_us() - start < FTALAT_CAL_WARMUP_US);
++}
++#endif
++
++#if FTALAT_COMPARE_MEDIAN
++static unsigned long comparison_blocks[NB_REPORT_TIMES][2][NB_VALIDATION_REPET];
++static unsigned comparison_counts[2];
++
++static void save_validation(unsigned trial, unsigned phase)
++{
++   memcpy(comparison_blocks[trial][phase], times, sizeof(comparison_blocks[trial][phase]));
++   comparison_counts[phase] = trial + 1;
++}
++
++static void report_validation(void)
++{
++   const char *const phases[] = {"target", "start"};
++   for (unsigned phase = 0; phase < 2; ++phase)
++      for (unsigned trial = 0; trial < comparison_counts[phase]; ++trial)
++         for (unsigned i = 0; i < NB_VALIDATION_REPET; ++i)
++            printf("# VALIDATION_SAMPLE,%u,%s,%u,%lu\n",
++                   trial, phases[phase], i, comparison_blocks[trial][phase][i]);
 +}
 +#endif
 +
@@ -565,7 +589,7 @@
     double startBenchTime=0;
     double targetBenchTime=0;
     unsigned long lowBoundTime=0;
-@@ -136,7 +333,13 @@
+@@ -136,7 +357,13 @@
  
     setFreq(coreID,targetFreq);
     waitCurFreq(coreID,targetFreq);
@@ -579,7 +603,7 @@
     fprintf(stdout,"# Bench %d %.2f\n",targetFreq, targetBenchTime); 
     targetBenchSD = sd(NB_BENCH_META_REPET, targetBenchTime, times);
  
-@@ -146,7 +349,13 @@
+@@ -146,7 +373,13 @@
     
     setFreq(coreID,startFreq);
     waitCurFreq(coreID,startFreq);
@@ -594,7 +618,7 @@
     fprintf(stdout,"# Bench %d %.2f\n",startFreq, startBenchTime);
     startBenchSD = sd(NB_BENCH_META_REPET, startBenchTime, times);
     
-@@ -167,23 +376,18 @@
+@@ -167,23 +400,18 @@
     fprintf(stdout,"# startLowbound : %lu ; startHighbound : %lu\n",
  			startLowBoundTime,startHighBoundTime);
  
@@ -630,7 +654,7 @@
  
     //lowBoundTime  = targetLowBoundTime ;
     //highBoundTime = targetHighBoundTime;
-@@ -199,6 +403,7 @@
+@@ -199,6 +427,7 @@
     {
        unsigned int i = 0;
        unsigned int j = 0;
@@ -638,7 +662,7 @@
        unsigned int it = 0;
        unsigned int niters = 0;
        char validated = 0;
-@@ -208,6 +413,10 @@
+@@ -208,6 +437,10 @@
        unsigned long validateHighBoundTime=0;
  
        for (it=0;it<NB_REPORT_TIMES;it++){
@@ -649,7 +673,7 @@
  //      do
  //      {
           startLoopTime = 0;
-@@ -233,11 +442,19 @@
+@@ -233,11 +466,19 @@
           sync_rdtsc2(endLoopTime);
  
           // Validation
@@ -670,7 +694,15 @@
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
           {
-@@ -251,16 +468,49 @@
+@@ -246,21 +487,57 @@
+             writeDump(times[i]);
+ #endif            
+          }
++#if FTALAT_COMPARE_MEDIAN
++         save_validation(it, 0);
++#endif
+          // Build a confidence interval for the new time value
+          validateBenchTime = average(NB_VALIDATION_REPET, times); 
           validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
@@ -721,7 +753,16 @@
  //         waitCurFreq(coreID,startFreq);
  
           for ( i = 1 ; i < NB_VALIDATION_REPET ; i++ )
-@@ -276,9 +526,19 @@
+@@ -270,15 +547,28 @@
+             writeDump(times[i]);
+ #endif            
+          }
++#if FTALAT_COMPARE_MEDIAN
++         save_validation(it, 1);
++#endif
+          // Build a confidence interval for the new time value
+          validateBenchTime = average(NB_VALIDATION_REPET, times); 
+          validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
           confidenceInterval(NB_VALIDATION_REPET, validateBenchTime, validateBenchSD,
                              &validateLowBoundTime, &validateHighBoundTime);
  
@@ -741,7 +782,7 @@
           }
  
  
-@@ -293,6 +553,9 @@
+@@ -293,6 +583,9 @@
  	if (it>0)
  	         measurements_timestamps[it]=measurements_timestamps[it-1];
        }
@@ -751,7 +792,7 @@
  //fprintf(stderr,".");
  #if NB_REPORT_TIMES == 1
        fprintf(stdout,"Number of iterations to solution : %d ;  Number of attempts : %d\n", niters, j+1);
-@@ -309,11 +572,10 @@
+@@ -309,11 +602,10 @@
     fprintf(stdout,"Change time : %lu\n" ,endLoopTime-lateStartLoopTime);
     fprintf(stdout,"Write cost : : %lu\n" ,lateStartLoopTime-startLoopTime);
  #else
@@ -767,7 +808,7 @@
  #endif
  }
  
-@@ -343,11 +605,11 @@
+@@ -343,11 +635,11 @@
  void cleanup()
  {
     // Put back a "green" governor
@@ -781,7 +822,7 @@
     freeFreqInfo();
     
  #ifdef _DUMP
-@@ -358,8 +620,8 @@
+@@ -358,8 +650,8 @@
  
  int main(int argc, char** argv)
  {
@@ -791,7 +832,7 @@
  
     if ( argc != 3 && argc != 5 )
     {
-@@ -403,6 +665,7 @@
+@@ -403,6 +695,7 @@
        return -4;
     }
     
@@ -799,7 +840,7 @@
     // Additional checks
     if ( coreID >= getCoreNumber() )
     {
-@@ -429,7 +692,7 @@
+@@ -429,7 +722,7 @@
        return -7;
     }
     
@@ -808,7 +849,7 @@
     
     
  #ifdef _DUMP
-@@ -439,24 +702,16 @@
+@@ -439,24 +732,16 @@
     // stay on cpu 2
     pinCPU(coreID);
  
@@ -842,12 +883,16 @@
     // Set the minimal frequency
     if ( openFreqSetterFiles() != 0 )
     {
-@@ -464,11 +719,21 @@
+@@ -464,11 +749,25 @@
        return -3;
     }
  
 -   setFreqForAllRelatedCore(coreID,getMinAvailableFreq(coreID));
 +   /* The guardian has already set the selected policies to their minimum. */
++#if FTALAT_COMPARE_MEDIAN
++   if (atexit(report_validation) != 0)
++      ftalat_abort("could not register validation sample output");
++#endif
 +#if FTALAT_CAL_SAMPLES
 +   if (atexit(report_calibration) != 0)
 +      ftalat_abort("could not register calibration sample output");

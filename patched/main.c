@@ -47,6 +47,9 @@
 
 #define NB_BENCH_META_REPET 10000
 #define NB_VALIDATION_REPET 100
+#ifndef FTALAT_COMPARE_MEDIAN
+#define FTALAT_COMPARE_MEDIAN 0
+#endif
 #ifndef FTALAT_FIXED_CONTROL
 #define FTALAT_FIXED_CONTROL 0
 #endif
@@ -180,6 +183,27 @@ static void warmup_calibration(void)
    do {
       (void)loop();
    } while (ftalat_monotonic_us() - start < FTALAT_CAL_WARMUP_US);
+}
+#endif
+
+#if FTALAT_COMPARE_MEDIAN
+static unsigned long comparison_blocks[NB_REPORT_TIMES][2][NB_VALIDATION_REPET];
+static unsigned comparison_counts[2];
+
+static void save_validation(unsigned trial, unsigned phase)
+{
+   memcpy(comparison_blocks[trial][phase], times, sizeof(comparison_blocks[trial][phase]));
+   comparison_counts[phase] = trial + 1;
+}
+
+static void report_validation(void)
+{
+   const char *const phases[] = {"target", "start"};
+   for (unsigned phase = 0; phase < 2; ++phase)
+      for (unsigned trial = 0; trial < comparison_counts[phase]; ++trial)
+         for (unsigned i = 0; i < NB_VALIDATION_REPET; ++i)
+            printf("# VALIDATION_SAMPLE,%u,%s,%u,%lu\n",
+                   trial, phases[phase], i, comparison_blocks[trial][phase][i]);
 }
 #endif
 
@@ -463,6 +487,9 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
             writeDump(times[i]);
 #endif            
          }
+#if FTALAT_COMPARE_MEDIAN
+         save_validation(it, 0);
+#endif
          // Build a confidence interval for the new time value
          validateBenchTime = average(NB_VALIDATION_REPET, times); 
          validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
@@ -520,6 +547,9 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
             writeDump(times[i]);
 #endif            
          }
+#if FTALAT_COMPARE_MEDIAN
+         save_validation(it, 1);
+#endif
          // Build a confidence interval for the new time value
          validateBenchTime = average(NB_VALIDATION_REPET, times); 
          validateBenchSD   = sd(NB_VALIDATION_REPET, validateBenchTime, times);
@@ -720,6 +750,10 @@ int main(int argc, char** argv)
    }
 
    /* The guardian has already set the selected policies to their minimum. */
+#if FTALAT_COMPARE_MEDIAN
+   if (atexit(report_validation) != 0)
+      ftalat_abort("could not register validation sample output");
+#endif
 #if FTALAT_CAL_SAMPLES
    if (atexit(report_calibration) != 0)
       ftalat_abort("could not register calibration sample output");

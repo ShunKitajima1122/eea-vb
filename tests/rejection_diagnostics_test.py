@@ -26,6 +26,7 @@ static unsigned long loop(void){
  calls++;
  if(requests<=2)return frequency==1500000?200:100;
  if(frequency==1500000){
+  if(mode==6 && calls>=2 && calls<=7)return 300;
   if(mode==4)return 220; /* Detection limit and target CI mismatch. */
   return calls>1 && (mode==1 || mode==3)?220:200;
  }
@@ -34,7 +35,11 @@ static unsigned long loop(void){
 }
 void ftalat_failure_snapshot(const char *phase,unsigned cpu){(void)phase;(void)cpu;}
 void ftalat_abort(const char *message){(void)message;exit(42);}
-int main(int argc,char **argv){assert(argc==2);mode=(unsigned)atoi(argv[1]);runTest(2800000,1500000,2);return 0;}
+int main(int argc,char **argv){assert(argc==2);mode=(unsigned)atoi(argv[1]);
+#if FTALAT_COMPARE_MEDIAN
+assert(atexit(report_validation)==0 && atexit(report_calibration)==0);
+#endif
+runTest(2800000,1500000,2);return 0;}
 '''
 
 
@@ -51,10 +56,11 @@ with tempfile.TemporaryDirectory(prefix='ftalat-rejection-') as td:
     src=base/'test.c'
     src.write_text('#define _GNU_SOURCE\n#include <assert.h>\n'+source+stubs)
 
-    def build(name, enabled, count=3):
+    def build(name, enabled, count=3, compare=0):
         binary=base/name
         subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O1','-ffunction-sections','-Wl,--gc-sections',
             '-Wall','-Wextra','-Werror',f'-DNB_REPORT_TIMES={count}',f'-DFTALAT_TRIAL_DIAGNOSTICS={enabled}',
+            f'-DFTALAT_COMPARE_MEDIAN={compare}',f'-DFTALAT_CAL_SAMPLES={compare}',
             '-DNB_WAIT_US=0','-I'+str(root/'patched'),str(src),str(root/'patched/ConfInterval.c'),
             '-o',str(binary),'-lm','-pthread'],check=True)
         return binary
@@ -77,6 +83,25 @@ with tempfile.TemporaryDirectory(prefix='ftalat-rejection-') as td:
         else:
             assert all(r['target_checked']==r['start_checked']=='1' for r in rows)
         assert f'accepted={3 if mode==0 else 0} ' in after.stderr
+    dual=build('dual',1,compare=1)
+    for mode, expected_median in ((0, 3), (4, 0), (6, 3)):
+        result=subprocess.run([str(dual),str(mode)],capture_output=True,text=True,check=True,timeout=10)
+        plain=subprocess.run([str(normal),str(mode)],capture_output=True,text=True,check=True,timeout=10)
+        assert '\n'.join(x for x in result.stdout.splitlines()
+                         if not x.startswith(('# CALIBRATION_SAMPLE,','# VALIDATION_SAMPLE,'))) == plain.stdout.rstrip()
+        with (base/'trial-diagnostics.csv').open('w', newline='') as f:
+            rows=trace(result.stderr)
+            writer=csv.DictWriter(f,fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        (base/'raw.txt').write_text(result.stdout)
+        subprocess.run(['python3',str(root/'analyze_median_comparison.py'),str(base),
+                        '2500','3','2800000','1500000'],check=True)
+        with (base/'median-summary.csv').open() as f:
+            counts={r['group']:int(r['count']) for r in csv.DictReader(f)}
+        assert counts['median_raw']==expected_median and counts['author_raw']==(3 if mode==0 else 0), counts
+        assert counts['median_shift_minus_1']==max(0,expected_median-1)
+        assert counts['median_only']==(3 if mode==6 else 0)
     bounded=build('bounded',1,300)
     result=subprocess.run([str(bounded),'0'],capture_output=True,text=True,timeout=10)
     assert result.returncode==0 and len(trace(result.stderr))==256

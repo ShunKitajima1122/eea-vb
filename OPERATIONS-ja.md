@@ -415,6 +415,39 @@ done
 各回の `fixed-reference.csv` に校正CIと採取区間全体のサイクル／スレッドCPU時間、`fixed-blocks.csv` に検証ブロックのCIと重なり、`fixed-samples.csv` に両段階の生値を保存する。
 時刻ありでは大きな値の行間で `tsc_after` の差を取り、`tsc.txt` の `tsc_ticks_per_us` で割って間隔をµsに換算する。ブロックの重なりが0件でも診断は完了であり、遷移遅延は出力しない。
 
+### wcx31で著者式と中央値方式を同じ遷移試行で比較
+
+`--compare-median` は計時、周波数要求、最初の到達検出、復帰待ちを共通にし、到達後と復帰後に取得した各100サンプルを保存して試行終了後に採否を比較する。遷移の実行中は中央値の計算や試行ごとのファイル出力をしない。著者式の通常実行はこれまでどおり。
+
+各周波数の校正10,000サンプルから連続100サンプル単位の中央値を100個取り、昇順の2番目と99番目を採否範囲とする。到達後・復帰後の両中央値がそれぞれの範囲に入れば中央値方式で有効。到達・復帰の試行上限は共通。復帰不能の試行で子が停止した場合は通常と同じく失敗として扱う。
+
+```bash
+cd "$HOME/eea/v-b/eea-vb"
+git pull --ff-only
+bash ./run_ftalat.sh --self-test
+mkdir -p "$HOME/eea/v-b/results"
+OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-median-pilot.XXXXXX")
+git rev-parse HEAD > "$OUT/git-commit.txt"
+printf 'OUT=%s\n' "$OUT"
+
+for start in 2800000 1500000; do
+  if [[ "$start" == 2800000 ]]; then to=1500000; else to=2800000; fi
+  dir="$OUT/${start}-to-${to}"
+  pair="$dir/${start}-to-${to}"
+  bash ./run_ftalat.sh --run --compare-median --cpu 2 \
+    --from-khz "$start" --to-khz "$to" --scope all --background-khz 1500000 \
+    --rt-priority 0 --samples 100 --wall-seconds 120 \
+    --calibration-warmup-us 0 --min-wait-us 0 --max-wait-us 10000 --out "$dir" || break
+  grep -Fx 'state=comparison_complete' "$pair/comparison-status.txt" || break
+  grep -Fx 'HELPER_RESTORATION errors=0 child_status=0' "$pair/log.txt" || break
+  diff -u "$dir/before/cpufreq.txt" "$dir/after/cpufreq.txt" || break
+  cat "$pair/median-reference.csv" "$pair/median-summary.csv"
+done
+```
+
+全ポリシーを変更できる実験枠で行う。既存の通常ヘルパーと再ビルドしたバイナリが一致すれば再設置は不要。
+`median-comparison.csv` には試行別の候補時間、両方式の採否、各方式へ著者版の後続試行フィルターを適用した結果を保存する。`median-summary.csv` の `both` と `median_only` は後続試行フィルター前の分類。後続試行フィルター同士を比べる場合は双方の `shift_minus_1` 行を使う。いずれかの方式が全件棄却でも対照診断として完了する。比較の採用数はそのまま本測定成功の判定に使わない。
+
 ## 6. 復元・中止・障害
 
 一般ユーザーの診断・測定が終了すると、ヘルパーが変更した全policyのgovernorと、元がuserspaceなら要求周波数を復元し、globalと各policyのBoostを戻す。初期Boost=0なら一時的にも1へ戻さない。通常ヘルパーは元の周波数上下限を変更しない。専用hotplugヘルパーは再オンラインで初期化された非対象policyの上下限も保存値に戻す。非userspace governorにおける無効なキャッシュ要求値まで元の数値へ戻すことはせず、そのgovernorを復元する。

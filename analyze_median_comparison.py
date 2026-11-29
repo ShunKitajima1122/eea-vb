@@ -11,6 +11,7 @@ import sys
 PHASES = ('target', 'start')
 CAL_COUNT = 10000
 BLOCK_SIZE = 100
+MAX_TRIALS = 100000
 
 
 def add_sample(values, index, ticks):
@@ -21,7 +22,8 @@ def add_sample(values, index, ticks):
 
 def load_samples(path, count, frequencies):
     calibration = {phase: [] for phase in PHASES}
-    validation = {phase: [[] for _ in range(count)] for phase in PHASES}
+    validation = None
+    compact = []
     timings = []
     with path.open() as stream:
         for line in stream:
@@ -30,7 +32,16 @@ def load_samples(path, count, frequencies):
                 if int(khz) != frequencies[phase]:
                     raise ValueError('unexpected calibration frequency')
                 add_sample(calibration[phase], index, ticks)
+            elif line.startswith('# VALIDATION_TRIAL,'):
+                _, *fields = line.strip().split(',')
+                trial, mask, long_ticks, short_ticks, tlo, thi, slo, shi = map(int, fields)
+                if (trial != len(compact) or trial >= count or not 0 <= mask <= 15
+                        or not 0 < tlo <= thi or not 0 < slo <= shi):
+                    raise ValueError('invalid compact validation record')
+                compact.append((mask, long_ticks, short_ticks, (tlo, thi), (slo, shi)))
             elif line.startswith('# VALIDATION_SAMPLE,'):
+                if validation is None:
+                    validation = {phase: [[] for _ in range(count)] for phase in PHASES}
                 _, trial, phase, index, ticks = line.strip().split(',')
                 trial = int(trial)
                 if not 0 <= trial < count:
@@ -40,11 +51,29 @@ def load_samples(path, count, frequencies):
                 fields = line.split()
                 if len(fields) == 3 and all(field.isdecimal() for field in fields):
                     timings.append((int(fields[0]), int(fields[2])))
-    if (len(timings) != count
-            or any(len(x) != CAL_COUNT for x in calibration.values())
-            or any(len(b) != BLOCK_SIZE for blocks in validation.values() for b in blocks)):
+    if len(timings) != count or any(len(x) != CAL_COUNT for x in calibration.values()):
         raise ValueError('incomplete calibration, validation or trial records')
-    return calibration, validation, timings
+    if validation is not None:
+        if compact or any(len(b) != BLOCK_SIZE for blocks in validation.values() for b in blocks):
+            raise ValueError('mixed or incomplete legacy validation records')
+    elif len(compact) != count:
+        raise ValueError('incomplete compact validation records')
+    return calibration, validation, compact, timings
+
+
+def legacy_trials(directory, validation, count):
+    with (directory / 'trial-diagnostics.csv').open() as stream:
+        traces = list(csv.DictReader(stream))
+    if len(traces) != count:
+        raise ValueError('incomplete trial diagnostics')
+    for trial, trace in enumerate(traces):
+        mask = int(trace['reason_mask'])
+        if (int(trace['trial']) != trial or not 0 <= mask <= 15
+                or trace['target_checked'] != '1' or trace['start_checked'] != '1'
+                or int(trace['accepted']) != int(mask == 0)):
+            raise ValueError(f'inconsistent trial diagnostics on trial {trial}')
+        yield (mask, int(trace['long_ticks']), int(trace['short_ticks']),
+               *(validation[phase][trial] for phase in PHASES))
 
 
 def calibration_range(samples):
@@ -61,30 +90,21 @@ def write_csv(path, header, rows):
 
 
 def compare(directory, ticks_per_us, count, start, target):
-    if not math.isfinite(ticks_per_us) or ticks_per_us <= 0 or not 2 <= count <= 256:
+    if not math.isfinite(ticks_per_us) or ticks_per_us <= 0 or not 2 <= count <= MAX_TRIALS:
         raise ValueError('invalid TSC rate or trial count')
     frequencies = {'target': target, 'start': start}
-    calibration, validation, raw_timings = load_samples(directory / 'raw.txt', count, frequencies)
+    calibration, validation, compact, raw_timings = load_samples(directory / 'raw.txt', count, frequencies)
     ranges = {phase: calibration_range(calibration[phase]) for phase in PHASES}
     a, b = ranges.values()
     if not (a[1] < b[0] or b[1] < a[0]):
         raise ValueError('median calibration ranges overlap')
-    with (directory / 'trial-diagnostics.csv').open() as stream:
-        traces = list(csv.DictReader(stream))
-    if len(traces) != count:
-        raise ValueError('incomplete trial diagnostics')
-
+    trials = compact if validation is None else legacy_trials(directory, validation, count)
     rows = []
-    for trial, trace in enumerate(traces):
-        mask = int(trace['reason_mask'])
-        long_ticks, short_ticks = (int(trace[k]) for k in ('long_ticks', 'short_ticks'))
-        if (int(trace['trial']) != trial or not 0 <= mask <= 15
-                or trace['target_checked'] != '1' or trace['start_checked'] != '1'
-                or int(trace['accepted']) != int(mask == 0)
-                or raw_timings[trial] != ((0, 0) if mask else (long_ticks, short_ticks))
+    for trial, (mask, long_ticks, short_ticks, target_block, start_block) in enumerate(trials):
+        if (raw_timings[trial] != ((0, 0) if mask else (long_ticks, short_ticks))
                 or not long_ticks >= short_ticks > 0):
             raise ValueError(f'inconsistent trial diagnostics on trial {trial}')
-        medians = [statistics.median(validation[phase][trial]) for phase in PHASES]
+        medians = [statistics.median(block) for block in (target_block, start_block)]
         target_ok, start_ok = (lo <= m <= hi for m, (lo, hi) in zip(medians, ranges.values()))
         # Reuse the original target detection and return limits (bits 1 and 8).
         original = mask == 0

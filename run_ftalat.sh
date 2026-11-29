@@ -26,7 +26,7 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --trial-diagnostics    Diagnostic build: buffer rejection details, print after trials (first 256 rows)
   --calibration-warmup-us N  Run the measured loop after each calibration frequency check (0..1000000; default 0)
   --calibration-samples   Save ordered calibration samples to calibration-samples.csv
-  --compare-median       Compare author CI and block medians on the same 2..256 transition trials
+  --compare-median       Compare author CI and block medians on the same 2..100000 transition trials
   --fixed-control         Hold --to-khz and compare calibration with --samples blocks (2..1000);
                           distinct --from-khz is only checked for helper compatibility
   --fixed-timestamps      In fixed control, capture TSC after each loop (extra sampling overhead)
@@ -77,8 +77,8 @@ if ((FIXED_CONTROL));then
   [[ -n $FROM && -n $TO ]] || die '--fixed-control needs --run, explicit distinct frequencies and at most 1000 blocks; omit transition diagnostics'
 fi
 if ((COMPARE_MEDIAN));then
- ((RUN && !ALL && !FIXED_CONTROL && !BUILD && !TEST && !INSTALL && SAMPLES<=256)) &&
-  [[ -n $FROM && -n $TO ]] || die '--compare-median needs --run, an explicit directed pair and 2..256 trials'
+ ((RUN && !ALL && !FIXED_CONTROL && !BUILD && !TEST && !INSTALL && SAMPLES>=2 && SAMPLES<=100000)) &&
+  [[ -n $FROM && -n $TO ]] || die '--compare-median needs --run, an explicit directed pair and 2..100000 trials'
  command -v python3 >/dev/null || die 'python3 is required for --compare-median'
  CAL_SAMPLES=1
  TRIAL_DIAG=1

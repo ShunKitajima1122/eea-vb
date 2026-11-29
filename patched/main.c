@@ -76,11 +76,13 @@ unsigned long long measurements_timestamps[NB_REPORT_TIMES];
 #ifndef FTALAT_TRIAL_DIAGNOSTICS
 #define FTALAT_TRIAL_DIAGNOSTICS 0
 #endif
+#if FTALAT_TRIAL_DIAGNOSTICS || FTALAT_COMPARE_MEDIAN
+enum { REJECT_TARGET_LIMIT=1, REJECT_TARGET_CI=2, REJECT_START_CI=4, REJECT_RETURN_LIMIT=8 };
+#endif
 #if FTALAT_TRIAL_DIAGNOSTICS
 /* Diagnostic build only. No per-trial I/O; retain a bounded prefix in memory.
    Decision predicates, frequency requests and detection loops are unchanged. */
 #define TRACE_CAP ((NB_REPORT_TIMES)<256?(NB_REPORT_TIMES):256)
-enum { REJECT_TARGET_LIMIT=1, REJECT_TARGET_CI=2, REJECT_START_CI=4, REJECT_RETURN_LIMIT=8 };
 struct trial_trace {
    unsigned reason, target_retries, return_retries, target_checked, start_checked;
    unsigned long target_first, start_first, target_low, target_high, start_low, start_high;
@@ -187,23 +189,71 @@ static void warmup_calibration(void)
 #endif
 
 #if FTALAT_COMPARE_MEDIAN
-static unsigned long comparison_blocks[NB_REPORT_TIMES][2][NB_VALIDATION_REPET];
-static unsigned comparison_counts[2];
+static uint16_t comparison_blocks[NB_REPORT_TIMES][2][NB_VALIDATION_REPET];
+static unsigned long *wide_blocks[NB_REPORT_TIMES][2];
+static struct {
+   unsigned long long_ticks, short_ticks;
+   unsigned reason;
+} comparison_trials[NB_REPORT_TIMES];
+static unsigned comparison_count;
+
+static void prefault_comparison(void *buffer, size_t length, size_t page_size)
+{
+   volatile unsigned char *bytes = buffer;
+   for (size_t offset = 0; offset < length; offset += page_size)
+      bytes[offset] = 0;
+   bytes[length - 1] = 0;
+}
 
 static void save_validation(unsigned trial, unsigned phase)
 {
-   memcpy(comparison_blocks[trial][phase], times, sizeof(comparison_blocks[trial][phase]));
-   comparison_counts[phase] = trial + 1;
+   unsigned long bits = 0;
+   uint16_t *block = comparison_blocks[trial][phase];
+   for (unsigned i = 0; i < NB_VALIDATION_REPET; ++i) {
+      bits |= times[i];
+      block[i] = (uint16_t)times[i];
+   }
+   /* Preserve all samples if any tick count does not fit the compact block. */
+   if (bits > UINT16_MAX) {
+      const size_t bytes = NB_VALIDATION_REPET * sizeof(times[0]);
+      unsigned long *wide = malloc(bytes);
+      if (!wide)
+         ftalat_abort("could not save wide validation block");
+      memcpy(wide, times, bytes);
+      wide_blocks[trial][phase] = wide;
+   }
+}
+
+static int compare_ticks(const void *left, const void *right)
+{
+   const unsigned long a = *(const unsigned long *)left;
+   const unsigned long b = *(const unsigned long *)right;
+   return (a > b) - (a < b);
 }
 
 static void report_validation(void)
 {
-   const char *const phases[] = {"target", "start"};
-   for (unsigned phase = 0; phase < 2; ++phase)
-      for (unsigned trial = 0; trial < comparison_counts[phase]; ++trial)
-         for (unsigned i = 0; i < NB_VALIDATION_REPET; ++i)
-            printf("# VALIDATION_SAMPLE,%u,%s,%u,%lu\n",
-                   trial, phases[phase], i, comparison_blocks[trial][phase][i]);
+   for (unsigned trial = 0; trial < comparison_count; ++trial) {
+      unsigned long middle[2][2];
+      for (unsigned phase = 0; phase < 2; ++phase) {
+         unsigned long block[NB_VALIDATION_REPET];
+         unsigned long *wide = wide_blocks[trial][phase];
+         if (wide) {
+            memcpy(block, wide, sizeof(block));
+            free(wide);
+         } else {
+            for (unsigned i = 0; i < NB_VALIDATION_REPET; ++i)
+               block[i] = comparison_blocks[trial][phase][i];
+         }
+         qsort(block, NB_VALIDATION_REPET, sizeof(block[0]), compare_ticks);
+         middle[phase][0] = block[NB_VALIDATION_REPET / 2 - 1];
+         middle[phase][1] = block[NB_VALIDATION_REPET / 2];
+      }
+      printf("# VALIDATION_TRIAL,%u,%u,%lu,%lu,%lu,%lu,%lu,%lu\n",
+             trial, comparison_trials[trial].reason,
+             comparison_trials[trial].long_ticks, comparison_trials[trial].short_ticks,
+             middle[0][0], middle[0][1], middle[1][0], middle[1][1]);
+   }
 }
 #endif
 
@@ -439,6 +489,8 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
       for (it=0;it<NB_REPORT_TIMES;it++){
 #if FTALAT_TRIAL_DIAGNOSTICS
          struct trial_trace *trace=it<TRACE_CAP?&trial_traces[it]:NULL;
+#endif
+#if FTALAT_TRIAL_DIAGNOSTICS || FTALAT_COMPARE_MEDIAN
          unsigned reject_reasons=0;
 #endif
 //      do
@@ -472,8 +524,10 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
          measurements[it]= endLoopTime - startLoopTime;
          measurements_late[it]= endLoopTime - lateStartLoopTime;
          measurements_timestamps[it]= endLoopTime ;
-#if FTALAT_TRIAL_DIAGNOSTICS
+#if FTALAT_TRIAL_DIAGNOSTICS || FTALAT_COMPARE_MEDIAN
          if(!validated)reject_reasons|=REJECT_TARGET_LIMIT;
+#endif
+#if FTALAT_TRIAL_DIAGNOSTICS
          if(trace) {
             trace->target_retries=niters;trace->target_first=time;
             trace->long_ticks=measurements[it];trace->short_ticks=measurements_late[it];
@@ -505,7 +559,7 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
          if ( validateHighBoundTime < targetLowBoundTime  || validateLowBoundTime > targetHighBoundTime )
          {
             validated = 0;
-#if FTALAT_TRIAL_DIAGNOSTICS
+#if FTALAT_TRIAL_DIAGNOSTICS || FTALAT_COMPARE_MEDIAN
             reject_reasons|=REJECT_TARGET_CI;
 #endif
          }
@@ -566,7 +620,7 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
          if ( validateHighBoundTime < startLowBoundTime  || validateLowBoundTime > startHighBoundTime )
          {
             validated = 0;
-#if FTALAT_TRIAL_DIAGNOSTICS
+#if FTALAT_TRIAL_DIAGNOSTICS || FTALAT_COMPARE_MEDIAN
             reject_reasons|=REJECT_START_CI;
 #endif
          }
@@ -577,6 +631,12 @@ void runTest(unsigned int startFreq, unsigned int targetFreq, unsigned int coreI
 
 //      }while(!validated );
 
+#if FTALAT_COMPARE_MEDIAN
+      comparison_trials[it].long_ticks = measurements[it];
+      comparison_trials[it].short_ticks = measurements_late[it];
+      comparison_trials[it].reason = reject_reasons;
+      comparison_count = it + 1;
+#endif
       if ( validated == 0 ){
          measurements[it] =0;
          measurements_late[it]=0;
@@ -751,6 +811,12 @@ int main(int argc, char** argv)
 
    /* The guardian has already set the selected policies to their minimum. */
 #if FTALAT_COMPARE_MEDIAN
+   long comparison_page_size = sysconf(_SC_PAGESIZE);
+   if (comparison_page_size <= 0)
+      ftalat_abort("could not determine page size for validation buffers");
+   prefault_comparison(comparison_blocks, sizeof(comparison_blocks), (size_t)comparison_page_size);
+   prefault_comparison(wide_blocks, sizeof(wide_blocks), (size_t)comparison_page_size);
+   prefault_comparison(comparison_trials, sizeof(comparison_trials), (size_t)comparison_page_size);
    if (atexit(report_validation) != 0)
       ftalat_abort("could not register validation sample output");
 #endif

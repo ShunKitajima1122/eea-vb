@@ -1,45 +1,23 @@
-# EPYC 9175F：周波数遷移遅延の再評価（v9）
+# CPUコア周波数遷移の測定
 
-[GitHubリポジトリ](https://github.com/ShunKitajima1122/eea-vb)（非公開）。論文「Energy Efficiency Aspects of the AMD Zen 2 Architecture」V-Bを、epychost / AMD EPYC 9175F・CPU2・acpi-cpufreq・SMT無効の構成で再評価する実験プログラム。
+[Energy Efficiency Aspects of the AMD Zen 2 Architecture](https://arxiv.org/abs/2108.00808) のV-BをAMD・Intel環境で再評価する実験リポジトリです。到達後の性能検証を行うV-B系の測定と、周波数応答を連続観測する実験があります。
 
-CPU全体のBoostを無効にし、非対象policyへ1.5GHzを要求して、CPU2の2.8↔1.5GHzを調べる。**全オンラインpolicyの設定に影響するため、サーバー全体の実験時間を確保する。**
+## 実験を選ぶ
 
-## 最初に読む文書
-
-| 目的 | 文書 |
+| 目的 | 入口・手順 |
 |---|---|
-| 研究室サーバーへ取得・更新する | [GIT-SERVER-ja.md](GIT-SERVER-ja.md) |
-| 準備、定常確認、測定、結果保存、復旧を行う | [OPERATIONS-ja.md](OPERATIONS-ja.md) |
-| アルゴリズム、出力、論文・著者コードからの変更を調べる | [METHODS-ja.md](METHODS-ja.md) |
-| エラーや採用0件を調べる | [TROUBLESHOOTING-ja.md](TROUBLESHOOTING-ja.md) |
-| これまでの対策・実機結果を調べる | [CHANGELOG-ja.md](CHANGELOG-ja.md) |
-| ローカルの模擬テスト証跡を調べる | [VALIDATION.txt](VALIDATION.txt) |
+| Xeon E-2136で短い間隔の要求に対する追従性を測る | [高頻度要求の実験手順](INTEL-PERIODIC-ja.md) |
+| 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
+| Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |
+| EPYC 9175Fで適応版を測る | `experiment_background_low.sh`、`experiment_adapted.sh` |
+| EPYC 9175Fで定常性・周波数応答・非対象CPUの影響を診断する | `experiment_settling.sh`、`experiment_frequency_response.sh`、`experiment_offline_contrast.sh`、`experiment_background_dependency.sh` |
 
-取得・更新 → 準備とself-test → 定常確認 → 測定 → 採用数と復元の確認、の順に進む。ソース更新・再起動後は新しい定常確認が必要。
+## 準備と資料
 
-## 同梱する実験
+- [取得・更新・サーバーへの配布](GIT-SERVER-ja.md)
+- [準備、実行、復元](OPERATIONS-ja.md) · [測定方法と出力](METHODS-ja.md) · [トラブル時の確認](TROUBLESHOOTING-ja.md)
+- [変更履歴・実機結果](CHANGELOG-ja.md) · [既存の検証記録](VALIDATION.txt)
 
-| 入口 | 役割 | 論文との関係 |
-|---|---|---|
-| `experiment_intel_static.py` | Intel CPU2への800/1000/1200/1500/3300 MHz固定要求で、cycles/CPU時間・著者命令列ΔTSC・turbostatを照合 | 定常診断。背景800 MHz、設定の保存・復元あり |
-| `experiment_frequency_response.sh` | RDPRUのAPERF/MPERFでCPU2の実効周波数を短時間窓で追跡。上昇・下降・同一周波数再要求の4条件 | V-B/v9とは別実験。窓平均の初回適合・継続適合を記録し、物理的PLL整定時間とは区別 |
-| `experiment_frequency_response.sh --background-idle compare` | 非対象CPUのC2許可と浅いアイドルを比較し、CPUごとのC2利用回数・時間を記録 | 実効周波数応答の対照。CPU2測定・CPU0制御 |
-| `experiment_offline_contrast.sh` | 固定2.8GHzの計測経路と1.5→2.8→1.5GHzを、全16 CPU／CPU0・CPU2だけで比較 | 専用ヘルパーが14 CPUをオフライン化して復元。固定対照は遷移遅延ではない |
-| `experiment_background_dependency.sh` | 非対象コア1.5／2.8GHz要求をABBA/BAAB順で比較。各ブロックで定常確認とv9比較 | 依存性の対照実験、`paper_equivalent=0` |
-| `experiment_adapted.sh` | v9：校正と復帰処理を変更した2方式×2方向の比較 | 適応版、`paper_equivalent=0` |
-| `experiment_settling.sh` | v8：固定周波数対照、校正比較、復帰後の性能推移 | 診断専用、`latency_validated=0` |
-| `experiment_background_low.sh` | 定常確認と、著者版移植の測定・試行診断 | 移植修正を含む。変更点はMETHODS参照 |
+対象ホストと変更範囲を確認してから実行します。共有サーバーでは対象CPUと制御CPUの使用枠を確保します。全policy、Boost、アイドル状態、CPUのオンライン状態を変更するEPYC向けの条件では、その影響範囲を含む実験枠が必要です。測定後は実行ログの復元結果を確認してください。
 
-v9の降下方向では採用サンプルが得られたが、上昇方向は採用0件。数値と解釈の限界はCHANGELOG冒頭を参照する。診断の完了、設定の復元、遅延測定の成功は別々に確認する。
-
-今回のオフライン対照はOPERATIONSの「CPU0・CPU2だけを残す対照」を参照する。従来の非対象コア要求値の比較も別入口として残す。温度・CPU活動量は境界で観測し、温度一定化・追加負荷・全コア同時遷移は行わない。
-
-## ソースと出典
-
-- `upstream/`：固定コミットの著者原本。出典は[UPSTREAM.txt](UPSTREAM.txt)。
-- `patched/`：著者版の移植コード。原本との差分は[CHANGES.patch](CHANGES.patch)。
-- `adapted_ftalat.c` / `settling_probe.c`：適応版測定と診断。
-- `ftalat_cpufreq_helper.c`：設定変更、PMU FDの準備、監督、復元。
-- `tests/`：模擬テスト。通常の入口は`run_ftalat.sh --self-test`。
-
-ライセンスは[GPL-3.0-or-later](LICENSE)。ビルド生成物と測定結果はGitへ含めない。旧ZIP・bundleはGitHub上の同梱物ではない。旧文書名のGLOBAL-BOOST-ja.mdと本番サーバー実行手順.mdは統合先への案内として残す。
+`upstream/` は[著者原本](UPSTREAM.txt)、`patched/` は[移植版](CHANGES.patch)です。周波数設定の監督と復元には `ftalat_cpufreq_helper.c` を使います。既存テストの入口は `bash run_ftalat.sh --self-test` です。ライセンスは[GPL-3.0-or-later](LICENSE)です。

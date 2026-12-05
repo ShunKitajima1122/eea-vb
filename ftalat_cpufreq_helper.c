@@ -455,12 +455,14 @@ static int reserve_controller_cpu(const char *siblings) {
     if(!rc)fprintf(stderr,"CONTROLLER cpu=%d\n",selected);
     return rc;
 }
+static bool cycles_times;
 static int open_cycles(void) {
 #ifdef VB_HELPER_TESTING
     return open("/dev/zero",O_RDONLY|O_CLOEXEC);
 #else
     struct perf_event_attr attr={0};
     attr.size=sizeof(attr);attr.type=PERF_TYPE_HARDWARE;attr.config=PERF_COUNT_HW_CPU_CYCLES;
+    if(cycles_times){attr.pinned=1;attr.read_format=PERF_FORMAT_TOTAL_TIME_ENABLED|PERF_FORMAT_TOTAL_TIME_RUNNING;}
     return (int)syscall(SYS_perf_event_open,&attr,0,-1,-1,PERF_FLAG_FD_CLOEXEC);
 #endif
 }
@@ -491,7 +493,7 @@ static void child_exec(int control,pid_t parent,struct passwd *pw,char **command
     execv(command[0],command);perror("unprivileged exec");_exit(126);
 }
 static void usage(void) {
-    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope core|all [--background-khz N (requires scope all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
+    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope policy|core|all [--cycles-times] [--background-khz N (requires scope all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
          "Recovery: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID\n"
          "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4.\n"
          "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
@@ -510,7 +512,7 @@ int main(int argc,char **argv) {
     if(getuid()!=0 || geteuid()!=0){fputs("Use sudo for the installed helper only.\n",stderr);return 1;}
     umask(077);
     signal(SIGPIPE,SIG_IGN); /* A closed user log pipe must not kill the restorer. */
-    unsigned cpu=UINT_MAX;unsigned long from=0,to=0,recovery=0,watch_pid=0;bool all=false;int cmd=0;
+    unsigned cpu=UINT_MAX;unsigned long from=0,to=0,recovery=0,watch_pid=0;bool all=false,policy_only=false;int cmd=0;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--")){cmd=i+1;break;}
 #ifdef FTALAT_HOTPLUG
@@ -522,13 +524,14 @@ int main(int argc,char **argv) {
         }
 #endif
         if(!strcmp(argv[i],"--boost-off-all")){boost.enabled=true;continue;}
+        if(!strcmp(argv[i],"--cycles-times")){cycles_times=true;continue;}
         if(i+1>=argc){usage();return 1;}
         const char *key=argv[i],*value=argv[++i];
         if(!strcmp(key,"--cpu"))cpu=(unsigned)number(value,1048575);
         else if(!strcmp(key,"--from-khz"))from=number(value,1000000000);
         else if(!strcmp(key,"--to-khz"))to=number(value,1000000000);
         else if(!strcmp(key,"--background-khz")){background_khz=number(value,1000000000);if(!background_khz){usage();return 1;}}
-        else if(!strcmp(key,"--scope")){if(strcmp(value,"core") && strcmp(value,"all")){usage();return 1;}all=!strcmp(value,"all");}
+        else if(!strcmp(key,"--scope")){if(strcmp(value,"policy") && strcmp(value,"core") && strcmp(value,"all")){usage();return 1;}all=!strcmp(value,"all");policy_only=!strcmp(value,"policy");}
         else if(!strcmp(key,"--rt-priority"))rt_priority=(unsigned)number(value,99);
         else if(!strcmp(key,"--watch-pid"))watch_pid=number(value,INT_MAX);
         else if(!strcmp(key,"--recover"))recovery=number(value,INT_MAX);
@@ -575,6 +578,12 @@ int main(int argc,char **argv) {
     char related[65536];
     if(read_attr(target,"related_cpus",related,sizeof(related))){perror("related_cpus");close(lock);return 1;}
     if(!list_relation(related,siblings,true)){fputs("Target policy spans physical cores.\n",stderr);close(lock);return 1;}
+    char single_cpu[16];
+    snprintf(single_cpu,sizeof(single_cpu),"%u",cpu);
+    if(policy_only && (strcmp(related,single_cpu) ||
+       read_attr(target,"affected_cpus",related,sizeof(related)) || strcmp(related,single_cpu))){
+        fputs("Policy-only mode requires one online CPU in the target policy.\n",stderr);close(lock);return 1;
+    }
     snprintf(path,sizeof(path),"%s/cpufreq/policy*",sys_root);
     glob_t matches={0};if(glob(path,0,NULL,&matches) || matches.gl_pathc>MAX_POLICIES){fputs("Cannot enumerate policies\n",stderr);close(lock);return 1;}
     struct policy *saved=calloc(matches.gl_pathc,sizeof(*saved));if(!saved){globfree(&matches);close(lock);return 1;}
@@ -584,7 +593,7 @@ int main(int argc,char **argv) {
         char affected[65536];if(read_attr(id,"affected_cpus",affected,sizeof(affected))){valid=false;break;}
         if(!*affected)continue;
         bool include=all || id==target;
-        if(!include)include=list_relation(affected,siblings,false);
+        if(!include && !policy_only)include=list_relation(affected,siblings,false);
         if(!include)continue;
         if(snapshot(&saved[count],id)){perror("snapshot/preflight");valid=false;break;}
         if(id==target) {
@@ -622,7 +631,7 @@ int main(int argc,char **argv) {
     char state[PATH_MAX];snprintf(state,sizeof(state),"%s/vb-cpufreq-%ld.state",state_root,(long)getpid());
     if(save_state(state,saved,count,pw->pw_uid)){perror("save recovery state (no settings changed)");close(control);free(saved);close(lock);return 1;}
     fprintf(stderr,"SCHEDULING requested_rt_priority=%u\n",rt_priority);
-    fprintf(stderr,"HELPER pid=%ld caller_uid=%lu scope=%s policies=%zu recovery=%s\n",(long)getpid(),uid_value,all?"all":"core",count,state);
+    fprintf(stderr,"HELPER pid=%ld caller_uid=%lu scope=%s policies=%zu recovery=%s\n",(long)getpid(),uid_value,all?"all":policy_only?"policy":"core",count,state);
     struct sigaction action={0};action.sa_handler=interrupted;sigemptyset(&action.sa_mask);
     if(sigaction(SIGINT,&action,NULL) || sigaction(SIGTERM,&action,NULL) || sigaction(SIGHUP,&action,NULL) || sigaction(SIGALRM,&action,NULL))valid=false;
     int rc=1;

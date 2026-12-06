@@ -82,6 +82,20 @@ printf 'PASS: failure and worker SIGKILL restore\n'
 # Losing the user's logging pipe must not kill the root restorer through SIGPIPE.
 run_helper closed-log success 2> >(head -n 1 > "$fixture/closed-log.txt")
 restored
+# A sibling-only background request must leave the other physical core alone.
+boost_args=(--background-khz 2000000)
+run_helper sibling-background success > "$fixture/sibling-background.log" 2>&1
+grep -qx 'BACKGROUND requested_khz=2000000 policies=1' "$fixture/sibling-background.log"
+grep -q '^POLICY id=1 .*baseline=2000000$' "$fixture/sibling-background.log"
+! grep -q '^POLICY id=2 ' "$fixture/sibling-background.log"
+restored
+printf '1 2\n' > "$pb/related_cpus"
+rc=0;run_helper sibling-shared success > "$fixture/sibling-shared.log" 2>&1 || rc=$?
+[[ $rc != 0 && ! -e $fixture/results/sibling-shared ]]
+restored
+printf '1\n' > "$pb/related_cpus"
+boost_args=()
+printf 'PASS: sibling background request and restore; policy crossing physical cores rejected\n'
 # Explicit global scope must include the unrelated online policy and restore it.
 SUDO_UID=65534 "$fixture/helper" --test-sysfs "$fixture/sys" --test-state "$fixture/state" --cpu 0 \
     --from-khz 1000000 --to-khz 2000000 --scope all --watch-pid "$watcher" -- \

@@ -147,7 +147,45 @@ def analyze(out, mode):
     return summary
 
 
-def preflight(cpu):
+def cpu_list(value):
+    cpus = set()
+    for item in value.replace(',', ' ').split():
+        ends = [int(part) for part in item.split('-')]
+        cpus.update(range(ends[0], ends[-1] + 1))
+    return cpus
+
+
+def background_policies(target, shared_core, scope, khz):
+    if khz is None:
+        return []
+    policies = []
+    for policy in sorted(target.parent.glob('policy*')):
+        if policy == target:
+            continue
+        def read(name):
+            return (policy / name).read_text().strip()
+
+        affected = cpu_list(read('affected_cpus'))
+        if not affected or (scope == 'sibling' and not affected & shared_core):
+            continue
+        if scope == 'sibling' and not (affected | cpu_list(read('related_cpus'))) <= shared_core:
+            raise ValueError(f'{policy.name}: sibling background policy spans physical cores')
+        if 'userspace' not in read('scaling_available_governors').split():
+            raise ValueError(f'{policy.name}: userspace governor is unavailable')
+        if not int(read('scaling_min_freq')) <= khz <= int(read('scaling_max_freq')):
+            raise ValueError(f'{policy.name}: background frequency exceeds the existing limits')
+        table = policy / 'scaling_available_frequencies'
+        if table.exists():
+            frequencies = read(table.name).split()
+            if frequencies and str(khz) not in frequencies:
+                raise ValueError(f'{policy.name}: background frequency is not in the frequency table')
+        policies.append(policy.name)
+    if not policies:
+        raise ValueError('no online background policy in the requested scope')
+    return policies
+
+
+def preflight(cpu, background_scope, background_khz):
     if sys.platform != 'linux' or os.geteuid() == 0:
         raise ValueError('run on Linux as a regular user')
     cpuinfo = Path('/proc/cpuinfo').read_text()
@@ -157,10 +195,7 @@ def preflight(cpu):
         raise ValueError('target CPU outside supported affinity')
     cpu_dir = SYS_CPU / f'cpu{cpu}'
     siblings = (cpu_dir / 'topology/thread_siblings_list').read_text().strip()
-    shared_core = set()
-    for item in siblings.split(','):
-        ends = [int(value) for value in item.split('-')]
-        shared_core.update(range(ends[0], ends[-1] + 1))
+    shared_core = cpu_list(siblings)
     controllers = os.sched_getaffinity(0) - shared_core
     if cpu not in shared_core or not controllers or min(controllers) >= 1024:
         raise ValueError('need a controller on a separate physical core')
@@ -176,7 +211,11 @@ def preflight(cpu):
         raise ValueError('requested frequencies exceed the existing policy limits')
     return {'cpu': cpu, 'controller_cpu': min(controllers), 'siblings': siblings,
             'policy': str(policy), 'driver': read('scaling_driver'),
-            'original_governor': read('scaling_governor')}
+            'original_governor': read('scaling_governor'),
+            'background_scope': background_scope,
+            'background_requested_khz': background_khz,
+            'background_policies': background_policies(policy, shared_core, background_scope,
+                                                       background_khz)}
 
 
 def verify_helper(build):
@@ -200,12 +239,21 @@ def main():
     parser.add_argument('--period-us', type=int, default=200)
     parser.add_argument('--window-us', type=int, choices=(5, 10), default=5)
     parser.add_argument('--rt-priority', type=int, default=0)
+    parser.add_argument('--background-khz', type=int, metavar='KHZ',
+                        help='background frequency request; default scope is sibling')
+    parser.add_argument('--background-scope', choices=('sibling', 'all'),
+                        help='all changes every other online CPUFreq policy, including the controller')
     args = parser.parse_args()
+    if args.background_scope and args.background_khz is None:
+        parser.error('--background-scope requires --background-khz')
+    if args.background_khz is not None and not 1 <= args.background_khz <= 1_000_000_000:
+        parser.error('--background-khz must be a positive frequency in kHz')
+    background_scope = (args.background_scope or 'sibling') if args.background_khz else None
     if not 2 * args.window_us <= args.period_us <= 2000 or not 0 <= args.rt_priority <= 99:
         parser.error('require 2*window <= period <= 2000 us and priority 0..99')
 
     try:
-        settings = preflight(args.cpu)
+        settings = preflight(args.cpu, background_scope, args.background_khz)
         if args.check:
             print(json.dumps(settings, indent=2))
             return 0
@@ -222,10 +270,14 @@ def main():
                         git_commit=subprocess.check_output(
                             ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip())
         (out / 'settings.json').write_text(json.dumps(settings, indent=2) + '\n')
+        helper_scope = {None: 'policy', 'sibling': 'core', 'all': 'all'}[background_scope]
+        background_options = (['--background-khz', str(args.background_khz)]
+                              if background_scope else [])
         command = [
             'timeout', '--foreground', '--signal=TERM', '12s', 'sudo', '-n', '--', str(HELPER),
             '--cpu', str(args.cpu), '--from-khz', str(LOW), '--to-khz', str(HIGH),
-            '--scope', 'policy', '--cycles-times', '--rt-priority', str(args.rt_priority),
+            '--scope', helper_scope, *background_options, '--cycles-times',
+            '--rt-priority', str(args.rt_priority),
             '--watch-pid', str(os.getpid()), '--', str(binary), str(args.cpu),
             str(MODES.index(args.mode)), str(args.period_us), str(args.window_us),
         ]
@@ -234,6 +286,9 @@ def main():
         lines = (out / 'helper.log').read_text().splitlines()
         if result.returncode or 'HELPER_RESTORATION errors=0 child_status=0' not in lines:
             raise ValueError(f'run or restoration failed; inspect {out / "helper.log"}')
+        if background_scope and (f'BACKGROUND requested_khz={args.background_khz} '
+                                 f'policies={len(settings["background_policies"])}') not in lines:
+            raise ValueError(f'background policy count changed; inspect {out / "helper.log"}')
         summary = analyze(out, args.mode)
         print(json.dumps(summary, indent=2))
         return 0

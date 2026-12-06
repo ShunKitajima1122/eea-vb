@@ -493,7 +493,7 @@ static void child_exec(int control,pid_t parent,struct passwd *pw,char **command
     execv(command[0],command);perror("unprivileged exec");_exit(126);
 }
 static void usage(void) {
-    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope policy|core|all [--cycles-times] [--background-khz N (requires scope all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
+    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope policy|core|all [--cycles-times] [--background-khz N (requires scope core or all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
          "Recovery: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID\n"
          "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4.\n"
          "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
@@ -554,7 +554,7 @@ int main(int argc,char **argv) {
     if(lstat(state_root,&state_directory) || !S_ISDIR(state_directory.st_mode) || state_directory.st_uid!=0 || (state_directory.st_mode&0022)) {
         fputs("Recovery directory must be a root-owned directory without group/other write access.\n",stderr);return 1;
     }
-    if(background_khz && !all){fputs("--background-khz requires --scope all\n",stderr);return 1;}
+    if(background_khz && policy_only){fputs("--background-khz requires --scope core or all\n",stderr);return 1;}
     int lock=lock_global();if(lock<0)return 1;
     if(recovery){int rc=recover(recovery);close(lock);return rc;}
     unsigned long uid_value;
@@ -595,6 +595,12 @@ int main(int argc,char **argv) {
         bool include=all || id==target;
         if(!include && !policy_only)include=list_relation(affected,siblings,false);
         if(!include)continue;
+        if(background_khz && !all && id!=target &&
+           (read_attr(id,"related_cpus",related,sizeof(related)) ||
+            !list_relation(related,siblings,true) || !list_relation(affected,siblings,true))){
+            fprintf(stderr,"policy%u: sibling background policy spans physical cores (no settings changed)\n",id);
+            valid=false;break;
+        }
         if(snapshot(&saved[count],id)){perror("snapshot/preflight");valid=false;break;}
         if(id==target) {
             found=true;
@@ -610,6 +616,10 @@ int main(int argc,char **argv) {
     }
     globfree(&matches);
     if(!valid || !found || !count){free(saved);close(lock);return 1;}
+    if(background_khz && count<2){
+        fputs("No online background policy in the requested scope (no settings changed)\n",stderr);
+        free(saved);close(lock);return 1;
+    }
     if(background_khz)fprintf(stderr,"BACKGROUND requested_khz=%lu policies=%zu\n",background_khz,count-1);
 #ifdef FTALAT_HOTPLUG
     if(idle_mode && (hotplug_enabled || cpu!=2 || !all || !boost.enabled ||

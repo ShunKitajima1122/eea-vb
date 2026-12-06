@@ -29,6 +29,26 @@ class LoopObserverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             loop.fit(LOW, HIGH, 100, 100)
 
+    def test_short_positive_tsc_is_not_rejected_by_an_upper_frequency_limit(self):
+        model = {'offset_ticks': 50, 'coefficient_ticks_khz': 3e9, 'max_span_ns': 3000}
+        samples = [(11_000, 11_900, 1000), (12_000, 12_600, 50), (13_000, 13_600, 0),
+                   (14_000, 14_900, 4050), (15_000, 18_100, 1000)]
+        observations = loop.estimates(samples, model)
+        self.assertEqual([row[-1] for row in observations],
+                         ['usable', 'unmappable', 'invalid_sample', 'outside_calibration', 'invalid_sample'])
+        self.assertGreater(observations[0][3], loop.HIGH_BAND_LIMIT_KHZ)
+        self.assertIsNone(observations[1][3])
+
+        requests = [(0, 10_000, 10_000, 11_000, HIGH, 0)]
+        records, _ = loop.track(35_000, 25, requests, observations)
+        self.assertEqual(records[0][2], 'observed_outside')
+        self.assertEqual(records[0][4:6], (1, 0))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'trace.svg'
+            loop.plot_trace(path, requests, observations, 0, 25)
+            plot = path.read_text(encoding='utf-8')
+            self.assertIn('stroke="#705d9a"', plot)
+
     def test_overlap_and_existing_target(self):
         rows = [(0, 10_000, 11_000, 12_000, HIGH, 0),
                 (1, 35_000, 35_000, 36_000, LOW, 0),

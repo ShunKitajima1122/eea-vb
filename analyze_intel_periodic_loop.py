@@ -20,6 +20,7 @@ from experiment_intel_periodic import (
 SETTINGS = ('hostname', 'kernel_release', 'cpu', 'controller_cpu', 'siblings', 'policy', 'driver',
             'background_scope', 'background_requested_khz', 'background_policies',
             'rt_priority', 'git_commit', 'binary_sha256')
+HIGH_BAND_LIMIT_KHZ = HIGH * 1.05
 CATEGORIES = (
     ('switch_observed', 'Reached from opposite band', '#22735e'),
     ('already_in_band', 'Already in band before request', '#74ae9b'),
@@ -109,7 +110,9 @@ def estimates(samples, model):
         k = estimate(ticks, model['offset_ticks'], model['coefficient_ticks_khz'])
         if ticks == 0 or end - begin > model['max_span_ns']:
             reason = 'invalid_sample'
-        elif k is None or not LOW * .95 <= k <= HIGH * 1.05:
+        elif k is None:
+            reason = 'unmappable'
+        elif k < LOW * .95:
             reason = 'outside_calibration'
         else:
             reason = 'usable'
@@ -240,6 +243,9 @@ def plot_trace(path, requests, observations, slot, period):
         left, right = x(max(a, start)), x(min(b, finish))
         if reason != 'usable':
             body.append(line(left, 277, right, 277, '#acb4bb', 2))
+        elif f > HIGH_BAND_LIMIT_KHZ:
+            limit_y = y(HIGH_BAND_LIMIT_KHZ)
+            body.append(line(left, limit_y, right, limit_y, '#705d9a', 3))
         else:
             color = '#d38038' if a < returned or b > next_begin else '#3674a4'
             body.append(line(left, y(f), right, y(f), color, 2))
@@ -248,8 +254,9 @@ def plot_trace(path, requests, observations, slot, period):
         tick = start + (finish - start) * i / 5
         body.append(text(x(tick), 301, f'{(tick - returned) / 1000:.1f}', 'middle'))
     body.extend((text(438, 326, 'µs from current write return', 'middle'),
-                 text(78, 349, 'Blue: inside request interval. Orange: other intervals. Gray: unusable sample.')))
-    save_svg(path, 850, 370, body)
+                 text(78, 349, 'Blue: inside request interval. Orange: other intervals. Gray: unusable sample.'),
+                 text(78, 369, 'Purple: above 2.94 GHz; extrapolated value is in samples.csv.')))
+    save_svg(path, 850, 390, body)
 
 
 def analyze(args):
@@ -285,6 +292,8 @@ def analyze(args):
             groups[period, f].update(by_target[f]['outcomes'])
         summary = {'observer': 'loop', 'period_us': period, 'delivery': delivery, 'by_target_khz': by_target,
                    'sample_quality': dict(Counter(row[-1] for row in observations)),
+                   'above_high_band_samples': sum(reason == 'usable' and f > HIGH_BAND_LIMIT_KHZ
+                                                  for _, _, _, f, reason in observations),
                    'sample_span_us': distribution([(b - a) / 1000 for a, b, _ in loops])}
         with (out / 'summary.json').open('x') as stream:
             json.dump(summary, stream, indent=2)

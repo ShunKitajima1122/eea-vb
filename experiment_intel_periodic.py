@@ -5,6 +5,7 @@
 import argparse
 import bisect
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,19 +17,22 @@ import sys
 ROOT = Path(__file__).resolve().parent
 SYS_CPU = Path('/sys/devices/system/cpu')
 HELPER = Path('/usr/local/libexec/ftalat-cpufreq-helper')
-MODES = ('fixed-low', 'fixed-high', 'repeat-low', 'repeat-high', 'alternate')
-LOW, HIGH = 1500000, 2800000
+MODES = ('fixed-low', 'fixed-high', 'repeat-low', 'repeat-high', 'alternate', 'fixed-mid')
+LOW, MID, HIGH = 1500000, 2200000, 2800000
+FIXED = {'fixed-low': LOW, 'fixed-mid': MID, 'fixed-high': HIGH}
 DURATION_NS = 100_000_000
 
 
-def read_records(path, mode):
+def read_records(path, mode, observer="pmu"):
     with path.open(newline='') as stream:
         reader = csv.reader(stream)
         kind, start, finish, window, period = next(reader)
         if kind != 'META':
             raise ValueError('missing acquisition metadata')
         start, finish, window, period = map(int, (start, finish, window, period))
-        if finish - start != DURATION_NS or window not in (5, 10) or not 2 * window <= period <= 2000:
+        widths = (0,) if observer == 'loop' else (5, 10)
+        if (finish - start != DURATION_NS or window not in widths
+                or not max(10, 2 * window) <= period <= 2000):
             raise ValueError('invalid acquisition metadata')
         requests, windows = [], []
         for kind, *values in reader:
@@ -42,7 +46,12 @@ def read_records(path, mode):
                 if status == 0 and not due <= begin <= end:
                     raise ValueError('inconsistent write times')
                 requests.append(row)
-            elif kind == 'WINDOW':
+            elif kind == 'LOOP' and observer == 'loop':
+                begin, end, ticks = row
+                if not start <= begin < end <= finish or ticks < 0 or (windows and begin < windows[-1][1]):
+                    raise ValueError('inconsistent instruction-loop sample')
+                windows.append(row)
+            elif kind == 'WINDOW' and observer == 'pmu':
                 begin, end, cycles, cpu_ns, read_before, read_after, good = row
                 if end <= begin or (windows and begin != windows[-1][1]) or good not in (0, 1):
                     raise ValueError('inconsistent observation windows')
@@ -77,8 +86,8 @@ def analyze(out, mode):
     summary = {'mode': mode, 'window_us': window, 'period_us': period,
                'paper_equivalent': False, 'expected_windows': expected_windows,
                'recorded_windows': len(windows), 'quality_windows': len(usable)}
-    if mode.startswith('fixed-'):
-        target = LOW if mode == 'fixed-low' else HIGH
+    if mode in FIXED:
+        target = FIXED[mode]
         summary['fixed'] = {'target_khz': target,
                             'in_band_windows': sum(in_band(khz, target) for _, _, khz in usable),
                             'frequency_khz': distribution([khz for _, _, khz in usable])}
@@ -237,7 +246,9 @@ def main():
     parser.add_argument('--cpu', type=int, default=2)
     parser.add_argument('--mode', choices=MODES, default='fixed-low')
     parser.add_argument('--period-us', type=int, default=200)
-    parser.add_argument('--window-us', type=int, choices=(5, 10), default=5)
+    parser.add_argument('--observer', choices=('pmu', 'loop'), default='pmu')
+    parser.add_argument('--window-us', type=int, choices=(5, 10),
+                        help='PMU window width (default: 5 µs); omit for continuous loop samples')
     parser.add_argument('--rt-priority', type=int, default=0)
     parser.add_argument('--background-khz', type=int, metavar='KHZ',
                         help='background frequency request; default scope is sibling')
@@ -249,11 +260,25 @@ def main():
     if args.background_khz is not None and not 1 <= args.background_khz <= 1_000_000_000:
         parser.error('--background-khz must be a positive frequency in kHz')
     background_scope = (args.background_scope or 'sibling') if args.background_khz else None
-    if not 2 * args.window_us <= args.period_us <= 2000 or not 0 <= args.rt_priority <= 99:
-        parser.error('require 2*window <= period <= 2000 us and priority 0..99')
+    if args.observer == 'loop' and args.window_us is not None:
+        parser.error('--window-us applies to the PMU observer')
+    window = (args.window_us or 5) if args.observer == 'pmu' else 0
+    if not max(10, 2 * window) <= args.period_us <= 2000 or not 0 <= args.rt_priority <= 99:
+        parser.error('require max(10, 2*window) <= period <= 2000 us and priority 0..99')
 
     try:
         settings = preflight(args.cpu, background_scope, args.background_khz)
+        if args.mode == 'fixed-mid':
+            table = Path(settings['policy']) / 'scaling_available_frequencies'
+            if table.exists() and (frequencies := table.read_text().split()) and str(MID) not in frequencies:
+                raise ValueError('2.2 GHz reference is not in the frequency table')
+        if args.observer == 'loop':
+            flags = next((line.split(':', 1)[1].split() for line in Path('/proc/cpuinfo').read_text().splitlines()
+                          if line.startswith('flags')), [])
+            if not {'rdtscp', 'constant_tsc'} <= set(flags):
+                raise ValueError('the loop observer requires RDTSCP and a constant-rate TSC')
+        host = os.uname()
+        settings.update(observer=args.observer, hostname=host.nodename, kernel_release=host.release)
         if args.check:
             print(json.dumps(settings, indent=2))
             return 0
@@ -265,21 +290,23 @@ def main():
         subprocess.run(['sha256sum', '-c', '--quiet', 'SHA256SUMS'], cwd=ROOT, check=True)
         out = args.run.resolve()
         out.mkdir()
-        settings.update(mode=args.mode, period_us=args.period_us, window_us=args.window_us,
+        settings.update(mode=args.mode, period_us=args.period_us, window_us=window or None,
                         duration_ms=100, rt_priority=args.rt_priority,
+                        binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                         git_commit=subprocess.check_output(
                             ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip())
         (out / 'settings.json').write_text(json.dumps(settings, indent=2) + '\n')
         helper_scope = {None: 'policy', 'sibling': 'core', 'all': 'all'}[background_scope]
         background_options = (['--background-khz', str(args.background_khz)]
                               if background_scope else [])
+        counter_options = ['--cycles-times'] if window else []
         command = [
             'timeout', '--foreground', '--signal=TERM', '12s', 'sudo', '-n', '--', str(HELPER),
             '--cpu', str(args.cpu), '--from-khz', str(LOW), '--to-khz', str(HIGH),
-            '--scope', helper_scope, *background_options, '--cycles-times',
+            '--scope', helper_scope, *background_options, *counter_options,
             '--rt-priority', str(args.rt_priority),
             '--watch-pid', str(os.getpid()), '--', str(binary), str(args.cpu),
-            str(MODES.index(args.mode)), str(args.period_us), str(args.window_us),
+            str(MODES.index(args.mode)), str(args.period_us), str(window),
         ]
         with (out / 'capture.csv').open('w') as raw, (out / 'helper.log').open('w') as log:
             result = subprocess.run(command, stdout=raw, stderr=log)
@@ -289,7 +316,15 @@ def main():
         if background_scope and (f'BACKGROUND requested_khz={args.background_khz} '
                                  f'policies={len(settings["background_policies"])}') not in lines:
             raise ValueError(f'background policy count changed; inspect {out / "helper.log"}')
-        summary = analyze(out, args.mode)
+        if args.observer == 'loop':
+            _, _, _, requests, loops = read_records(out / 'capture.csv', args.mode, 'loop')
+            summary = {'mode': args.mode, 'observer': 'loop', 'period_us': args.period_us,
+                       'duration_ms': 100, 'recorded_samples': len(loops),
+                       'planned_requests': len(requests), 'missed_requests': sum(r[-1] == -1 for r in requests),
+                       'calibrated': False}
+            (out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        else:
+            summary = analyze(out, args.mode)
         print(json.dumps(summary, indent=2))
         return 0
     except (OSError, ValueError, StopIteration, subprocess.CalledProcessError) as error:

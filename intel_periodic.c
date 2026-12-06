@@ -14,9 +14,16 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { LOW = 1500000, HIGH = 2800000, MAX_REQUESTS = 10000, MAX_WINDOWS = 21000 };
+/* Preserve the author's dependency chain and TSC boundaries in strict C11. */
+#define asm __asm__
+#include "patched/loop.h"
+#undef asm
+extern inline unsigned long loop();
+
+enum { LOW = 1500000, MID = 2200000, HIGH = 2800000 };
+enum { MAX_REQUESTS = 10000, MAX_WINDOWS = 21000, MAX_LOOPS = 524288 };
 enum { WAIT_NS = 20000000, RUN_NS = 100000000 };
-enum mode { FIXED_LOW, FIXED_HIGH, REPEAT_LOW, REPEAT_HIGH, ALTERNATE };
+enum mode { FIXED_LOW, FIXED_HIGH, REPEAT_LOW, REPEAT_HIGH, ALTERNATE, FIXED_MID };
 
 struct request {
     uint64_t due, begin, end;
@@ -28,7 +35,12 @@ struct sample {
     int valid;
 };
 
+struct loop_sample {
+    uint64_t begin, end, ticks;
+};
+
 static struct request requests[MAX_REQUESTS];
+static struct loop_sample loops[MAX_LOOPS];
 static struct sample samples[MAX_WINDOWS];
 static struct perf_event_mmap_page *pmu;
 static atomic_int ready;
@@ -62,7 +74,7 @@ static void wait_until(uint64_t due)
 
 static int set_frequency(unsigned khz)
 {
-    const char *value = khz == LOW ? "1500000" : "2800000";
+    const char *value = khz == LOW ? "1500000" : khz == MID ? "2200000" : "2800000";
     if (lseek(3, 0, SEEK_SET) < 0)
         return errno;
     ssize_t written = write(3, value, 7);
@@ -73,11 +85,13 @@ static void *send_requests(void *arg)
 {
     struct run *run = arg;
     unsigned initial = run->mode == FIXED_HIGH || run->mode == REPEAT_HIGH ? HIGH : LOW;
+    if (run->mode == FIXED_MID)
+        initial = MID;
     run->error = set_frequency(initial);
     run->start = now(CLOCK_MONOTONIC_RAW) + WAIT_NS;
     run->finish = run->start + RUN_NS;
     atomic_store(&ready, run->error ? -1 : 1);
-    if (run->error || run->mode == FIXED_LOW || run->mode == FIXED_HIGH)
+    if (run->error || run->mode == FIXED_LOW || run->mode == FIXED_HIGH || run->mode == FIXED_MID)
         return NULL;
 
     for (size_t i = 0; i < run->requests; ++i) {
@@ -163,15 +177,15 @@ static unsigned number(const char *input, unsigned max)
 int main(int argc, char **argv)
 {
     if (argc != 5 || !getuid() || !geteuid()) {
-        fputs("Usage under the unprivileged guardian child: intel_periodic CPU MODE PERIOD_US WINDOW_US\n",
+        fputs("Usage under the unprivileged guardian child: intel_periodic CPU MODE PERIOD_US WINDOW_US (0=instruction loop)\n",
               stderr);
         return 2;
     }
     unsigned cpu = number(argv[1], CPU_SETSIZE - 1);
-    unsigned mode = number(argv[2], ALTERNATE);
+    unsigned mode = number(argv[2], FIXED_MID);
     unsigned period = number(argv[3], 2000);
     unsigned window = number(argv[4], 10);
-    if (period < 10 || (window != 5 && window != 10) || period < 2 * window)
+    if (period < 10 || (window != 0 && window != 5 && window != 10) || period < 2 * window)
         return 2;
 
     alarm(4);
@@ -182,16 +196,18 @@ int main(int argc, char **argv)
         fputs("Guardian did not select a separate controller CPU\n", stderr);
         return 1;
     }
-    long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0)
-        fail("page size");
-    pmu = mmap(NULL, (size_t)page_size, PROT_READ, MAP_SHARED, 4, 0);
-    if (pmu == MAP_FAILED)
-        pmu = NULL;
-
-    /* Fault in buffers before either time-critical loop starts. */
+    if (window) {
+        long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0)
+            fail("page size");
+        pmu = mmap(NULL, (size_t)page_size, PROT_READ, MAP_SHARED, 4, 0);
+        if (pmu == MAP_FAILED)
+            pmu = NULL;
+        memset(samples, 0, sizeof(samples));
+    } else {
+        memset(loops, 0, sizeof(loops));
+    }
     memset(requests, 0, sizeof(requests));
-    memset(samples, 0, sizeof(samples));
     struct run run = {.mode = (enum mode)mode, .period = (uint64_t)period * 1000,
                       .requests = RUN_NS / ((uint64_t)period * 1000)};
     pthread_t sender;
@@ -216,13 +232,30 @@ int main(int argc, char **argv)
     size_t count = 0;
     uint64_t step = (uint64_t)window * 1000;
     wait_until(run.start);
-    samples[count++] = sample_counter();
-    for (uint64_t due = run.start + step; due <= run.finish && count < MAX_WINDOWS;
-         due += step) {
-        if (now(CLOCK_MONOTONIC_RAW) >= due + step)
-            continue; /* A scheduling gap becomes a long, invalid window. */
-        wait_until(due);
+    if (window) {
         samples[count++] = sample_counter();
+        for (uint64_t due = run.start + step; due <= run.finish && count < MAX_WINDOWS;
+             due += step) {
+            if (now(CLOCK_MONOTONIC_RAW) >= due + step)
+                continue; /* A scheduling gap becomes a long, invalid window. */
+            wait_until(due);
+            samples[count++] = sample_counter();
+        }
+    } else {
+        while (count < MAX_LOOPS) {
+            uint64_t begin = now(CLOCK_MONOTONIC_RAW);
+            if (begin >= run.finish)
+                break;
+            uint64_t ticks = loop();
+            uint64_t end = now(CLOCK_MONOTONIC_RAW);
+            if (end > run.finish)
+                break;
+            loops[count++] = (struct loop_sample){begin, end, ticks};
+        }
+        if (count == MAX_LOOPS) {
+            fputs("Instruction-loop sample buffer exhausted\n", stderr);
+            return 1;
+        }
     }
 
     error = pthread_join(sender, NULL);
@@ -231,14 +264,18 @@ int main(int argc, char **argv)
         fail("pthread_join");
     }
     printf("META,%" PRIu64 ",%" PRIu64 ",%u,%u\n", run.start, run.finish, window, period);
-    if (mode >= REPEAT_LOW) {
+    if (mode >= REPEAT_LOW && mode <= ALTERNATE) {
         for (size_t i = 0; i < run.requests && requests[i].due; ++i) {
             struct request r = requests[i];
             printf("REQUEST,%zu,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%d\n",
                    i, r.due, r.begin, r.end, r.khz, r.status);
         }
     }
-    for (size_t i = 1; i < count; ++i) {
+    for (size_t i = 0; !window && i < count; ++i) {
+        struct loop_sample s = loops[i];
+        printf("LOOP,%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n", s.begin, s.end, s.ticks);
+    }
+    for (size_t i = 1; window && i < count; ++i) {
         struct sample a = samples[i - 1], b = samples[i];
         uint64_t duration = b.wall - a.wall, execution = b.thread - a.thread;
         int valid = a.valid && b.valid && b.cycles > a.cycles &&

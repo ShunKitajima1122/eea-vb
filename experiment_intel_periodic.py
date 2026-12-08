@@ -198,8 +198,9 @@ def preflight(cpu, background_scope, background_khz):
     if sys.platform != 'linux' or os.geteuid() == 0:
         raise ValueError('run on Linux as a regular user')
     cpuinfo = Path('/proc/cpuinfo').read_text()
-    if 'GenuineIntel' not in cpuinfo or 'Xeon(R) E-2136' not in cpuinfo:
-        raise ValueError('this experiment is scoped to the Xeon E-2136')
+    supported_models = ('Xeon(R) E-2136', 'Xeon(R) Gold 6326')
+    if 'GenuineIntel' not in cpuinfo or not any(model in cpuinfo for model in supported_models):
+        raise ValueError('this experiment supports Intel Xeon E-2136 and Xeon Gold 6326')
     if cpu not in os.sched_getaffinity(0) or cpu >= 1024:
         raise ValueError('target CPU outside supported affinity')
     cpu_dir = SYS_CPU / f'cpu{cpu}'

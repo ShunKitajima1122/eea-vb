@@ -8,6 +8,7 @@
 static unsigned background_requested=1500000;
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
+#include <sys/resource.h>
 
 #ifndef FTALAT_TARGET_REQUEST
 #define FTALAT_TARGET_REQUEST(cpu,khz) setFreq(cpu,khz)
@@ -31,6 +32,34 @@ struct trial {
 };
 static struct trial trials[PILOT_N];
 static unsigned attempted;
+static int compare_median;
+static unsigned long validation[PILOT_N][2][BLOCK_N];
+
+static int order_ticks(const void *a,const void *b) {
+    unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
+    return (x>y)-(x<y);
+}
+
+/* Match analyze_median_comparison.py. Sort only after the last trial.
+ * The matched reference banks are indexed by frequency, not direction. */
+static void report_medians(FILE *out) {
+    for(unsigned phase=0;phase<2;phase++) {
+        unsigned khz=refs[1-phase].khz;
+        unsigned bank=khz==2800000?2:3;
+        for(unsigned j=0;j<CAL_N;j++)
+            fprintf(out,"# CALIBRATION_SAMPLE,%s,%u,%u,%lu\n",
+                    phase?"start":"target",khz,j,calibration_samples[bank][j]);
+    }
+    for(unsigned i=0;i<PILOT_N;i++) {
+        const struct trial *t=&trials[i];
+        unsigned long (*v)[BLOCK_N]=validation[i];
+        for(unsigned phase=0;phase<2;phase++)
+            qsort(v[phase],BLOCK_N,sizeof(unsigned long),order_ticks);
+        fprintf(out,"# VALIDATION_TRIAL,%u,%u,%llu,%llu,%lu,%lu,%lu,%lu\n",
+                i,t->reason,t->long_ticks,t->short_ticks,
+                v[0][BLOCK_N/2-1],v[0][BLOCK_N/2],v[1][BLOCK_N/2-1],v[1][BLOCK_N/2]);
+    }
+}
 static FILE *raw_output,*trace_output;
 static int pilot_output_done;
 static const char *strategy;
@@ -76,6 +105,7 @@ static void pilot_output(void) {
         for(unsigned j=0;j<STREAK_N;j++)fprintf(trace_output,",%.6f,%.6f,%lu,%lu",t->guards[j].mean,t->guards[j].sd,t->guards[j].low,t->guards[j].high);
         fputc('\n',trace_output);
     }
+    if(compare_median && attempted==PILOT_N && trials[PILOT_N-1].returned)report_medians(raw_output);
     int bad=ferror(raw_output)||ferror(trace_output);
     if(fclose(raw_output))bad=1;
     if(fclose(trace_output))bad=1;
@@ -103,6 +133,7 @@ static void run_pilot(void) {
         t->target_first=first;
         if(!first){t->reason|=1;ftalat_abort("adapted target detection limit");}
         t->target=block("target-validation",(int)i,target,-1,0,0,target_tries,1,first);
+        if(compare_median)memcpy(validation[i][0],samples,sizeof(validation[i][0]));
         if(!t->target->overlap)t->reason|=2;
 
         uint64_t return_start=FTALAT_RETURN_REQUEST(start->khz),deadline=return_start+(uint64_t)RETURN_US*1000;
@@ -134,16 +165,18 @@ static void run_pilot(void) {
         t->return_ns=now_ns(CLOCK_MONOTONIC_RAW)-return_start;
         t->post_detection_ns=t->returned->start_ns-arrival;
         if(t->return_ns>(uint64_t)RETURN_US*1000){t->reason|=8;ftalat_abort("adapted return deadline exceeded");}
+        if(compare_median)memcpy(validation[i][1],samples,sizeof(validation[i][1]));
         if(!t->returned->overlap)t->reason|=4;
         verify_environment();
         t->wait_us=random_wait();active_us(t->wait_us);
     }
 }
 int main(int argc,char **argv) {
+    if(argc==9 && !strcmp(argv[8],"--compare-median")){compare_median=1;argc--;}
     if((argc!=7 && argc!=8) || (strcmp(argv[1],"iqr-stable") && strcmp(argv[1],"wait-5ms")) ||
        !((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
          (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
-        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV [BACKGROUND_KHZ]\n",stderr);return 2;
+        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV [BACKGROUND_KHZ [--compare-median]]\n",stderr);return 2;
     }
     if(argc==8) {
         if(strcmp(argv[7],"1500000") && strcmp(argv[7],"2800000")) {
@@ -173,7 +206,12 @@ int main(int argc,char **argv) {
         if(!r->cycles || wall<5000000ULL || fraction<.90 || fraction>1.05 || khz<r->khz*.95 || khz>r->khz*1.05)
             ftalat_abort("adapted control cycles/CPU-time/frequency gate failed");
     }
+    struct rusage before,after;
+    if(getrusage(RUSAGE_SELF,&before))ftalat_abort("cannot read pilot context switches");
     run_pilot();
+    if(getrusage(RUSAGE_SELF,&after))ftalat_abort("cannot read pilot context switches");
+    fprintf(stderr,"PILOT_SWITCHES voluntary=%ld involuntary=%ld\n",
+            after.ru_nvcsw-before.ru_nvcsw,after.ru_nivcsw-before.ru_nivcsw);
     closeFreqSetterFiles();pilot_output();output();
     fprintf(stderr,"ADAPTED_COMPLETE trials=%u strategy=%s paper_equivalent=0 probe_rows=%u\n",attempted,strategy,used);
     return 0;

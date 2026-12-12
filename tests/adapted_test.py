@@ -26,6 +26,7 @@ static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
  if(requests>=8){
   int target_phase=!((requests-8)%2);
+  if(test_case==12 && target_phase && calls>1 && calls<=30)return base+20;
   if(test_case==6 && target_phase)return base+30;
   if(test_case==2 && target_phase && calls>1)return base+20;
   if(test_case==10 && target_phase && ((requests-8)/2)%3==1 && calls>1)return base+20;
@@ -67,10 +68,10 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    def run(case,strategy='iqr-stable',reverse=False,background='1500000'):
+    def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')
-        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv'), background],
+        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv'), background, *(['--compare-median'] if median else [])],
                          env=dict(os.environ,ADAPTED_TEST_CASE=str(case),TEST_BACKGROUND=background),capture_output=True,text=True,timeout=20)
         (directory/'probe.csv').write_text(p.stdout)
         p.directory=directory;p.start=start;p.target=target;p.strategy=strategy
@@ -137,6 +138,17 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     import shutil
     for key,p in fixtures.items():
         strategy,reverse=key;shutil.copytree(p.directory,fixture_dir/(f'{strategy}-'+('reverse' if reverse else 'forward')))
+    compare=runpy.run_path(str(root/'analyze_median_comparison.py'))['compare']
+    for reverse in (False,True):
+        p=run(0,'wait-5ms',reverse,median=True)
+        assert p.returncode==0 and analyze(p).returncode==0,p.stderr
+        compare(p.directory,4000,100,int(p.start),int(p.target))
+        assert [r['count'] for r in parse(p.directory/'median-summary.csv')[:4]]==['100','100','99','99']
+        shutil.copytree(p.directory,fixture_dir/('dual-'+('reverse' if reverse else 'forward')))
+    p=run(12,median=True)
+    assert p.returncode==0 and analyze(p).returncode==2
+    compare(p.directory,4000,100,int(p.start),int(p.target))
+    assert [r['count'] for r in parse(p.directory/'median-summary.csv')[:4]]==['0','100','0','99']
     no_samples=run(2);assert analyze(no_samples).returncode==2
     shutil.copytree(no_samples.directory,fixture_dir/'no-samples')
     # Integration uses this module's temporary fixture directory below.

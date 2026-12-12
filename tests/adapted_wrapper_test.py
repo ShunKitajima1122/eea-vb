@@ -14,10 +14,17 @@ def check(root, fixtures, base):
     (base/'cpuinfo').write_text('model name : AMD EPYC 9175F 16-Core Processor\n')
     (base/'boot_id').write_text('fake-boot\n');(base/'build').mkdir();(base/'bin').mkdir()
     def executable(path,text):path.write_text(text);path.chmod(0o755)
+    executable(base/'bin/hostname','#!/bin/bash\necho epychost\n')
+    (base/'budget').write_text('950000\n')
+    (base/'period').write_text('1000000\n')
     helper=base/'helper'
     executable(helper,'''#!/usr/bin/env bash
 [[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
 [[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
+rt=${TEST_RT:-0}
+[[ " $* " == *" --rt-priority $rt "* ]] || exit 92
+echo "SCHEDULING requested_rt_priority=$rt" >&2
+echo "MEASUREMENT uid=1000 euid=1000 cpu=2 scheduler=$((rt>0)) priority=${OBSERVED_RT:-$rt} fd_frequency=3 fd_cycles=4" >&2
 echo called >> "$TEST_BASE/called"
 while [[ $1 != -- ]];do shift;done
 shift
@@ -44,6 +51,7 @@ exec "$@"
 [[ $7 == ${TEST_BACKGROUND:-1500000} ]] || exit 93
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
+if [[ ${8:-} == --compare-median ]];then source_dir="$TEST_FIXTURES/dual-$direction";fi
 if [[ ${TEST_NO_SAMPLES:-0} == 1 && $1 == iqr-stable && $direction == forward ]];then source_dir="$TEST_FIXTURES/no-samples";fi
 cat "$source_dir/probe.csv"
 cp "$source_dir/calibration-samples.csv" "$4"
@@ -53,12 +61,14 @@ cp "$source_dir/trials.csv" "$6"
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
     text=text.replace('/proc/sys/kernel/random/boot_id',str(base/'boot_id')).replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
     text=text.replace('for directory in / /usr /usr/local /usr/local/libexec;do','for directory in "$ROOT";do')
+    text=text.replace('/proc/sys/kernel/sched_rt_runtime_us',str(base/'budget'))
+    text=text.replace('/proc/sys/kernel/sched_rt_period_us',str(base/'period'))
     wrapper=base/'experiment_adapted.sh';wrapper.write_text(text)
     checkdir=base/'check';checkdir.mkdir()
     identity=subprocess.check_output(['uname','-r'],text=True)+'fake-boot\n'
@@ -71,6 +81,21 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_BASE=str(base),TEST_FIXTURES=str(fixtures))
     def run(name,mode='--compare',**extra):
         return subprocess.run(['bash',str(wrapper),mode,str(checkdir),str(base/name)],env=dict(env,**extra),capture_output=True,text=True,timeout=30)
+    def dual(name,rt,observed):
+        return subprocess.run(['bash',str(wrapper),'--rt-priority',rt,'--compare-median','--wait-5ms',str(checkdir),str(base/name)],
+            env=dict(env,TEST_RT=rt,OBSERVED_RT=observed),capture_output=True,text=True,timeout=30)
+    for rt in ('0','99'):
+        name='dual-'+rt
+        p=dual(name,rt,rt);assert p.returncode==0,p.stderr
+        assert ('rt_priority='+rt) in (base/name/'conditions.txt').read_text()
+        assert 'rt_priority=0' in (base/name/'check-conditions.txt').read_text()
+        assert 'median_shift_minus_1,100,99,' in (base/name/'wait-5ms/reverse/median-summary.csv').read_text()
+    assert dual('mismatch','99','0').returncode==1
+    assert not (base/'mismatch/wait-5ms/reverse').exists()
+    assert dual('bad-rt','100','100').returncode==2
+    for budget in ('-1','0','1000000'):
+        (base/'budget').write_text(budget)
+        assert dual('unsafe-budget','99','99').returncode==1 and not (base/'unsafe-budget').exists()
     p=run('complete');assert p.returncode==0,p.stderr
     assert len((base/'complete/comparison.csv').read_text().splitlines())==5
     assert 'state=complete' in (base/'complete/comparison-status.txt').read_text()

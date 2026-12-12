@@ -57,11 +57,12 @@ cat "$source_dir/probe.csv"
 cp "$source_dir/calibration-samples.csv" "$4"
 cp "$source_dir/raw.txt" "$5"
 cp "$source_dir/trials.csv" "$6"
+if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 [[ ${TEST_CORRUPT:-0} == 0 ]] || printf 'broken\n' > "$6"
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -90,6 +91,13 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         assert ('rt_priority='+rt) in (base/name/'conditions.txt').read_text()
         assert 'rt_priority=0' in (base/name/'check-conditions.txt').read_text()
         assert 'median_shift_minus_1,100,99,' in (base/name/'wait-5ms/reverse/median-summary.csv').read_text()
+    for rt in ('0','99'):
+        post=base/('post'+rt)
+        p=subprocess.run(['bash',str(wrapper),'--rt-priority',rt,'--post-5ms','--wait-5ms',str(checkdir),str(post)],
+                         env=env,capture_output=True,text=True,timeout=30)
+        if rt=='0':
+            assert p.returncode==0 and p.stdout.count('confirmed=100/100')==2,(p.stdout,p.stderr)
+        else:assert p.returncode!=0 and not post.exists()
     assert dual('mismatch','99','0').returncode==1
     assert not (base/'mismatch/wait-5ms/reverse').exists()
     assert dual('bad-rt','100','100').returncode==2

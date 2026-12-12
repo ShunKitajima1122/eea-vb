@@ -13,14 +13,20 @@ if [[ ${1:-} == --rt-priority ]];then
  RT=$2;shift 2
 fi
 if [[ ${1:-} == --compare-median ]];then median_args=(--compare-median);shift;fi
+POST=0
+if [[ ${1:-} == --post-5ms ]];then POST=1;median_args=(--compare-median);shift;fi
 BACKGROUND=1500000
 if [[ ${1:-} == --background-khz ]];then
  [[ $# -ge 2 && ( $2 == 1500000 || $2 == 2800000 ) ]] || { echo 'ERROR: background must be 1500000 or 2800000 kHz' >&2;exit 2; }
  BACKGROUND=$2;shift 2
 fi
 [[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms ) ]] || {
- echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
+ echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
 }
+if ((POST));then
+ [[ $RT == 0 && $BACKGROUND == 1500000 && $1 == --wait-5ms && $(hostname -s) == epychost ]] ||
+  die '--post-5ms requires epychost, RT0, background 1500000 and --wait-5ms'
+fi
 ((EUID!=0)) || die 'Run without sudo; only guardian is privileged.'
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
 grep -q '^model name.*AMD EPYC 9175F' /proc/cpuinfo || die 'EPYC 9175F required'
@@ -70,6 +76,7 @@ printf 'version=9\nmethod=adapted_v9\npaper_equivalent=0\ntrials_per_condition=1
 printf 'background_khz=%s\nrt_priority=%s\ncompare_median=%s\n' "$BACKGROUND" "$RT" "${#median_args[@]}" >> "$OUT/settings.txt"
 printf 'calibration_warmup_us=200000\ncalibration_blocks=100\ncalibration_block_samples=100\nreturn_deadline_us=100000\nguard_consecutive_blocks=3\nguard_gap_us=100\nfixed_wait_us=5000\nrandom_wait_us=[0,10000)\nbaseline_is_observational=1\n' >> "$OUT/settings.txt"
 if ((RT));then printf 'rt_runtime_us=%s\nrt_period_us=%s\n' "$runtime" "$period" >> "$OUT/settings.txt";fi
+if ((POST));then echo 'post_detection_us=5000' >> "$OUT/settings.txt";fi
 printf 'strategy,direction,state\n' > "$OUT/comparison.csv"
 sudo -v
 overall=0
@@ -79,10 +86,12 @@ for strategy in "${methods[@]}";do
   start=2800000;target=1500000;[[ $direction != reverse ]] || { start=1500000;target=2800000; }
   dir=$OUT/$strategy/$direction;mkdir -- "$dir";active_dir=$dir
   printf 'method=adapted_v9\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$strategy" "$start" "$target" > "$dir/settings.txt"
+  child_args=("${median_args[@]}")
+  if ((POST));then child_args+=("$dir/post.csv");fi
   rc=0
   sudo -n -- "$HELPER" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
    --background-khz "$BACKGROUND" --rt-priority "$RT" --boost-off-all --watch-pid "$$" -- \
-   "$OUT/adapted_ftalat" "$strategy" "$start" "$target" "$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" "${median_args[@]}" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
+   "$OUT/adapted_ftalat" "$strategy" "$start" "$target" "$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" "${child_args[@]}" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
@@ -100,6 +109,9 @@ for strategy in "${methods[@]}";do
   if ((${#median_args[@]}));then
    python3 -I -B "$ROOT/analyze_median_comparison.py" "$dir" "$ticks" 100 "$start" "$target" ||
     die 'Incomplete median comparison; stop pilot'
+  fi
+  if ((POST));then
+   python3 -I -B "$ROOT/analyze_post.py" "$dir" || die 'Invalid post-detection trace; stop pilot'
   fi
   state=complete;if ((analysis_rc==2));then state=no_samples;overall=2;fi
   printf 'state=%s\nmethod=adapted_v9\npaper_equivalent=0\n' "$state" > "$dir/measurement-status.txt"

@@ -26,6 +26,7 @@ static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
  if(requests>=8){
   int target_phase=!((requests-8)%2);
+  if(test_case==13 && target_phase && calls>1 && calls<=400)return base+20;
   if(test_case==12 && target_phase && calls>1 && calls<=30)return base+20;
   if(test_case==6 && target_phase)return base+30;
   if(test_case==2 && target_phase && calls>1)return base+20;
@@ -68,10 +69,11 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False):
+    def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False,post=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')
-        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv'), background, *(['--compare-median'] if median else [])],
+        p=subprocess.run([str(binary),strategy,start,target,str(directory/'calibration-samples.csv'),str(directory/'raw.txt'),str(directory/'trials.csv'), background, *(['--compare-median'] if median or post else []),
+                          *([str(directory/'post.csv')] if post else [])],
                          env=dict(os.environ,ADAPTED_TEST_CASE=str(case),TEST_BACKGROUND=background),capture_output=True,text=True,timeout=20)
         (directory/'probe.csv').write_text(p.stdout)
         p.directory=directory;p.start=start;p.target=target;p.strategy=strategy
@@ -140,11 +142,27 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
         strategy,reverse=key;shutil.copytree(p.directory,fixture_dir/(f'{strategy}-'+('reverse' if reverse else 'forward')))
     compare=runpy.run_path(str(root/'analyze_median_comparison.py'))['compare']
     for reverse in (False,True):
-        p=run(0,'wait-5ms',reverse,median=True)
+        p=run(0,'wait-5ms',reverse,post=True)
         assert p.returncode==0 and analyze(p).returncode==0,p.stderr
         compare(p.directory,4000,100,int(p.start),int(p.target))
         assert [r['count'] for r in parse(p.directory/'median-summary.csv')[:4]]==['100','100','99','99']
         shutil.copytree(p.directory,fixture_dir/('dual-'+('reverse' if reverse else 'forward')))
+    post_analysis=runpy.run_path(str(root/'analyze_post.py'))['analyze']
+    for case in (13,2):
+        p=run(case,'wait-5ms',True,post=True)
+        assert p.returncode==0 and analyze(p).returncode==2,p.stderr
+        compare(p.directory,4000,100,int(p.start),int(p.target))
+        post_analysis(p.directory)
+        results=parse(p.directory/'post-trials.csv')
+        assert len(results)==100
+        if case==13:
+            assert all(400 < float(r['first_hit_after_us']) < float(r['confirmed_after_us']) < 800 for r in results)
+        else:
+            assert all(not r['first_hit_after_us'] and not r['confirmed_after_us'] for r in results)
+        with (p.directory/'post.csv').open('a') as out:out.write('extra\n')
+        try:post_analysis(p.directory)
+        except ValueError:pass
+        else:raise AssertionError('extra row accepted')
     p=run(12,median=True)
     assert p.returncode==0 and analyze(p).returncode==2
     compare(p.directory,4000,100,int(p.start),int(p.target))

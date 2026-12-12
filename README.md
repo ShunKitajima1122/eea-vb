@@ -9,6 +9,7 @@
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
 | Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |
+| epychostで目標到達後の5 msを記録し、42 tick刻みの原因を調べる | [到達後の時系列とTSCの診断手順](EPYCHOST-POST-ja.md) |
 | EPYC 9175Fで適応版を測る | [epychostで通常優先度とFIFO 99・CIと中央値を比較する手順](EPYCHOST-ja.md) |
 | EPYC 9175Fで定常性・周波数応答・非対象CPUの影響を診断する | `experiment_settling.sh`、`experiment_frequency_response.sh`、`experiment_offline_contrast.sh`、`experiment_background_dependency.sh` |
 

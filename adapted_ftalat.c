@@ -113,6 +113,58 @@ static void pilot_output(void) {
     if(bad)ftalat_abort("adapted raw/trace output failed");
     fprintf(stderr,"ADAPTED_SUMMARY attempted=%u accepted=%u strategy=%s paper_equivalent=0\n",attempted,accepted,strategy);
 }
+/* Optional post-detection monitor. First block reuses the actual validation.
+ * No CSV writes or sorting until the entire pilot has finished. */
+#define POST_LIMIT 192U
+#define POST_NS 5000000ULL
+struct post_block {
+    uint64_t begin_ns,end_ns,cpu_ns,cycles;
+    unsigned long ticks[BLOCK_N];
+};
+static struct post_block (*post)[POST_LIMIT];
+static unsigned post_count[PILOT_N];
+static FILE *post_stream;
+
+static void record_post(unsigned trial,uint64_t origin,const struct row *initial) {
+    struct row extra={0};
+    const struct row *r=initial;
+    for(unsigned j=0;j<POST_LIMIT;j++) {
+        if(j) {
+            extra=(struct row){0};
+            collect_samples(&extra,BLOCK_N,0,0);
+            r=&extra;
+        }
+        struct post_block *v=&post[trial][j];
+        v->begin_ns=r->start_ns-origin;
+        v->end_ns=r->end_ns-origin;
+        v->cpu_ns=r->cpu_ns;
+        v->cycles=r->cycles;
+        memcpy(v->ticks,samples,sizeof(v->ticks));
+        if(v->end_ns>=POST_NS) {
+            post_count[trial]=j+1;
+            return;
+        }
+    }
+    ftalat_abort("post-detection block capacity exceeded");
+}
+
+static void write_post(void) {
+    fputs("trial,block,begin_ns,end_ns,thread_ns,cycles",post_stream);
+    for(unsigned k=0;k<BLOCK_N;k++)fprintf(post_stream,",tick_%u",k);
+    fputc('\n',post_stream);
+    for(unsigned i=0;i<PILOT_N;i++)for(unsigned j=0;j<post_count[i];j++) {
+        const struct post_block *v=&post[i][j];
+        fprintf(post_stream,"%u,%u,%llu,%llu,%llu,%llu",i,j,
+                (unsigned long long)v->begin_ns,(unsigned long long)v->end_ns,
+                (unsigned long long)v->cpu_ns,(unsigned long long)v->cycles);
+        for(unsigned k=0;k<BLOCK_N;k++)fprintf(post_stream,",%lu",v->ticks[k]);
+        fputc('\n',post_stream);
+    }
+    if(ferror(post_stream) || fclose(post_stream))ftalat_abort("post-detection output failed");
+    free(post);
+    post=NULL;
+}
+
 static void run_pilot(void) {
     const struct reference *start=&refs[0],*target=&refs[1];
     request_frequency(start->khz);waitCurFreq(cpu,start->khz);active_us(20000);
@@ -128,6 +180,7 @@ static void run_pilot(void) {
         int target_tries;
         unsigned long first=detect(target->q1,target->q3,&target_tries);
         sync_rdtsc2(after_detect);
+        uint64_t origin=post?now_ns(CLOCK_MONOTONIC_RAW):0;
         t->long_ticks=after_detect-before;t->short_ticks=after_detect-after_write;t->stamp=after_detect;
         t->target_retries=(unsigned)target_tries;
         t->target_first=first;
@@ -135,6 +188,7 @@ static void run_pilot(void) {
         t->target=block("target-validation",(int)i,target,-1,0,0,target_tries,1,first);
         if(compare_median)memcpy(validation[i][0],samples,sizeof(validation[i][0]));
         if(!t->target->overlap)t->reason|=2;
+        if(post)record_post(i,origin,t->target);
 
         uint64_t return_start=FTALAT_RETURN_REQUEST(start->khz),deadline=return_start+(uint64_t)RETURN_US*1000;
         unsigned long low=start->q1,high=start->q3;
@@ -172,11 +226,14 @@ static void run_pilot(void) {
     }
 }
 int main(int argc,char **argv) {
+    const char *post_path=NULL;
+    if(argc==10 && !strcmp(argv[1],"wait-5ms") && !strcmp(argv[7],"1500000") &&
+       !strcmp(argv[8],"--compare-median"))post_path=argv[--argc];
     if(argc==9 && !strcmp(argv[8],"--compare-median")){compare_median=1;argc--;}
     if((argc!=7 && argc!=8) || (strcmp(argv[1],"iqr-stable") && strcmp(argv[1],"wait-5ms")) ||
        !((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
          (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
-        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV [BACKGROUND_KHZ [--compare-median]]\n",stderr);return 2;
+        fputs("Usage: adapted_ftalat iqr-stable|wait-5ms START_KHZ TARGET_KHZ NEW_CALIBRATION_CSV NEW_RAW_TXT NEW_TRIALS_CSV [BACKGROUND_KHZ [--compare-median [NEW_POST_CSV]]]\n",stderr);return 2;
     }
     if(argc==8) {
         if(strcmp(argv[7],"1500000") && strcmp(argv[7],"2800000")) {
@@ -187,6 +244,13 @@ int main(int argc,char **argv) {
     strategy=argv[1];cpu=2;requested=1500000;
     unsigned start=(unsigned)strtoul(argv[2],NULL,10),target=(unsigned)strtoul(argv[3],NULL,10);
     ftalat_port_init(cpu);pinCPU((int)cpu);
+    if(post_path) {
+        if(sched_getscheduler(0)!=SCHED_OTHER)ftalat_abort("post monitor requires normal scheduling");
+        post_stream=fopen(post_path,"wx");
+        post=malloc(PILOT_N*sizeof(*post));
+        if(!post_stream || !post)ftalat_abort("post monitor initialization failed");
+        memset(post,0,PILOT_N*sizeof(*post));
+    }
     if(atexit(output) || atexit(pilot_output) || openFreqSetterFiles())ftalat_abort("adapted initialization failed");
     calibration_output=fopen(argv[4],"wx");raw_output=fopen(argv[5],"wx");trace_output=fopen(argv[6],"wx");
     if(!calibration_output || !raw_output || !trace_output)ftalat_abort("cannot create new adapted output files");
@@ -213,6 +277,7 @@ int main(int argc,char **argv) {
     fprintf(stderr,"PILOT_SWITCHES voluntary=%ld involuntary=%ld\n",
             after.ru_nvcsw-before.ru_nvcsw,after.ru_nivcsw-before.ru_nivcsw);
     closeFreqSetterFiles();pilot_output();output();
+    if(post)write_post();
     fprintf(stderr,"ADAPTED_COMPLETE trials=%u strategy=%s paper_equivalent=0 probe_rows=%u\n",attempted,strategy,used);
     return 0;
 }

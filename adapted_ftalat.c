@@ -229,7 +229,7 @@ static void run_pilot(void) {
  * Keep the original ADD loop and collect_samples counter boundaries. */
 #define TRACE_PRE 5
 #define TRACE_CAP 768
-#define TRACE_NS 20000000ULL
+#define SWEEP_CAP 2048
 struct trace_block {
     struct row window;
     unsigned long ticks[BLOCK_N];
@@ -238,11 +238,12 @@ struct request_trace {
     uint64_t before,done;
     int count;
     unsigned extra_wait_us;
-    struct trace_block blocks[TRACE_CAP];
+    int capacity;
+    struct trace_block *blocks;
 };
 
 static void trace_next(struct request_trace *t) {
-    if(t->count==TRACE_CAP)ftalat_abort("20 ms trace capacity exceeded");
+    if(t->count==t->capacity)ftalat_abort("trace capacity exceeded");
     struct trace_block *b=&t->blocks[t->count++];
     b->window=(struct row){0};
     collect_samples(&b->window,BLOCK_N,0,0);
@@ -250,9 +251,9 @@ static void trace_next(struct request_trace *t) {
 }
 
 /* Separate fixed controls. Keep the measured data path identical for both
- * controls and requests, deferring all output until after the final trial. */
+ * controls and requests, deferring all output until after the final trial of each batch. */
 #define GRID_CAL 100
-static void write_controls(FILE *f,const struct request_trace *controls) {
+static void write_controls(FILE *f,const struct request_trace *controls,const unsigned *freq) {
     fprintf(f,"khz,block,wall_ns,thread_ns,cycles");
     for(unsigned k=0;k<BLOCK_N;k++)fprintf(f,",ticks_%u",k);
     fputc('\n',f);
@@ -260,7 +261,7 @@ static void write_controls(FILE *f,const struct request_trace *controls) {
         for(int j=0;j<GRID_CAL;j++) {
             const struct trace_block *b=&controls[bank].blocks[j];
             const struct row *r=&b->window;
-            fprintf(f,"%u,%d,%llu,%llu,%llu",bank?2800000U:1500000U,j,
+            fprintf(f,"%u,%d,%llu,%llu,%llu",freq[bank],j,
                     (unsigned long long)(r->end_ns-r->start_ns),
                     (unsigned long long)r->cpu_ns,(unsigned long long)r->cycles);
             for(unsigned k=0;k<BLOCK_N;k++)fprintf(f,",%lu",b->ticks[k]);
@@ -270,29 +271,40 @@ static void write_controls(FILE *f,const struct request_trace *controls) {
     if(ferror(f) || fclose(f))ftalat_abort("grid control output failed");
 }
 
-static int trace_requests(unsigned start,unsigned target,const char *control_path) {
+static int trace_requests(unsigned start,unsigned target,const char *control_path,
+                          unsigned n,unsigned offset,int sweep) {
+    const unsigned freq[]={start<target?start:target,start<target?target:start};
+    const unsigned duration_us=sweep?40000U:20000U;
+    const int cap=sweep?SWEEP_CAP:TRACE_CAP;
+    /* Reproduce a single dephasing sequence across batches. */
+    for(unsigned i=0;i<offset;i++)(void)random_wait();
     if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
-        ftalat_abort("20 ms trace requires normal scheduling and frequency descriptor");
+        ftalat_abort("request trace requires normal scheduling and frequency descriptor");
     FILE *fixed=control_path?fopen(control_path,"wx"):NULL;
     if(control_path && !fixed)ftalat_abort("cannot create grid controls");
-    size_t count=TRIALS+(fixed?2:0);
-    struct request_trace *data=malloc(count*sizeof(*data));
-    if(!data)ftalat_abort("cannot allocate 20 ms traces");
-    /* Touch all pages before the first request. */
-    for(size_t i=0;i<count*sizeof(*data);i+=4096)((volatile char *)data)[i]=0;
+    size_t count=n+(fixed?2:0);
+    struct request_trace *data=calloc(count,sizeof(*data));
+    size_t bytes=count*cap*sizeof(struct trace_block);
+    struct trace_block *storage=malloc(bytes);
+    if(!data || !storage)ftalat_abort("cannot allocate request traces");
+    for(size_t i=0;i<bytes;i+=4096)((volatile char *)storage)[i]=0;
+    for(size_t i=0;i<count;i++){
+        data[i].capacity=cap;
+        data[i].blocks=storage+i*cap;
+    }
     if(fixed)for(unsigned bank=0;bank<2;bank++) {
-        unsigned khz=bank?2800000U:1500000U;
-        struct request_trace *t=&data[TRIALS+bank];
+        unsigned khz=freq[bank];
+        struct request_trace *t=&data[n+bank];
         t->count=0;
         request_frequency(khz);waitCurFreq(cpu,khz);active_us(200000);
         verify_environment();
         for(int j=0;j<GRID_CAL;j++)trace_next(t);
         verify_environment();
     }
-    for(unsigned i=0;i<TRIALS;i++) {
+    for(unsigned i=0;i<n;i++) {
         struct request_trace *t=&data[i];
         t->count=0;
-        request_frequency(start);waitCurFreq(cpu,start);active_us(30000);
+        request_frequency(start);waitCurFreq(cpu,start);active_us(sweep?40000:30000);
         if(fixed) {
             t->extra_wait_us=random_wait()%1000U;
             active_us(t->extra_wait_us);
@@ -303,14 +315,14 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
         t->done=request_frequency(target);
         do {
             trace_next(t);
-        } while(t->blocks[t->count-1].window.end_ns-t->done<TRACE_NS);
+        } while(t->blocks[t->count-1].window.end_ns-t->done<duration_us*1000ULL);
         verify_environment();
     }
     closeFreqSetterFiles();
     printf("trial,block,write_begin_ns,write_done_ns,begin_ns,end_ns,thread_ns,cycles");
     for(unsigned k=0;k<BLOCK_N;k++)printf(",ticks_%u",k);
     putchar('\n');
-    for(unsigned i=0;i<TRIALS;i++) {
+    for(unsigned i=0;i<n;i++) {
         const struct request_trace *t=&data[i];
         if(fixed)fprintf(stderr,"GRID_WAIT trial=%u extra_us=%u\n",i,t->extra_wait_us);
         for(int j=0;j<t->count;j++) {
@@ -324,21 +336,37 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
             putchar('\n');
         }
     }
-    if(fixed)write_controls(fixed,data+TRIALS);
+    if(fixed)write_controls(fixed,data+n,freq);
+    free(storage);
     free(data);
-    if(fflush(stdout) || ferror(stdout))ftalat_abort("20 ms trace output failed");
-    fprintf(stderr,"TRACE_COMPLETE trials=%u start_khz=%u target_khz=%u duration_us=20000\n",
-            TRIALS,start,target);
+    if(fflush(stdout) || ferror(stdout))ftalat_abort("request trace output failed");
+    fprintf(stderr,"TRACE_COMPLETE trials=%u start_khz=%u target_khz=%u duration_us=%u\n",
+            n,start,target,duration_us);
+    return 0;
+}
+
+static unsigned sweep_khz(const char *arg) {
+    if(!strcmp(arg,"1500000"))return 1500000;
+    if(!strcmp(arg,"2800000"))return 2800000;
+    if(!strcmp(arg,"4200000"))return 4200000;
     return 0;
 }
 
 int main(int argc,char **argv) {
+    if(argc==6 && (!strcmp(argv[1],"grid-sweep") || !strcmp(argv[1],"grid-sweep-pilot"))) {
+        unsigned start=sweep_khz(argv[2]),target=sweep_khz(argv[3]);
+        int pilot=!strcmp(argv[1],"grid-sweep-pilot");
+        if(!start || !target || start==target || strlen(argv[5])!=1 ||
+           argv[5][0]<'0' || argv[5][0]>(pilot?'0':'9'))return 2;
+        cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
+        return trace_requests(start,target,argv[4],pilot?10U:100U,100U*(argv[5][0]-'0'),1);
+    }
     if(((argc==4 && !strcmp(argv[1],"trace-20ms")) ||
         (argc==5 && !strcmp(argv[1],"grid-latency"))) &&
        ((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
         (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
-        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argc==5?argv[4]:NULL);
+        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argc==5?argv[4]:NULL,TRIALS,0,0);
     }
     const char *post_path=NULL;
     if(argc==10 && !strcmp(argv[1],"wait-5ms") && !strcmp(argv[7],"1500000") &&

@@ -15,4 +15,5 @@ for name in ('RDTSC', 'RDTSCP'):
         raise SystemExit('invalid timestamps')
     print(name, 'n=', len(values), 'absolute_mod42=', dict(Counter(t % 42 for t in values)),
           'delta_gcd=', math.gcd(*delta), 'delta_mod42_nonzero=', sum(d % 42 != 0 for d in delta),
+          'min_positive_delta=', min(d for d in delta if d > 0), 'delta_42_count=', delta.count(42),
           'zero_deltas=', delta.count(0), 'most_common=', Counter(delta).most_common(5))

@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Bounded EPYC sweep. Analysis only, no privileged operations."""
+import csv
+from itertools import groupby, permutations
+import math
+from pathlib import Path
+import random
+import runpy
+from statistics import median
+import sys
+
+grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
+plot = grid['plot']
+write_csv = plot['write_csv']
+settings = plot['settings']
+PAIRS = tuple(permutations((1500000, 2800000, 4200000), 2))
+DURATION = 40000
+BIN = 100
+METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
+           'execution_ns': ('execution', 'Time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
+           'cycles_per_thread_us': ('cycles', 'Core cycles / thread µs'),
+           'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
+
+
+def preflight(root):
+    """Check every affected policy before invoking the existing guardian."""
+    if (root/'online').read_text().strip() != '0-15':
+        raise ValueError('expected CPUs 0-15 online')
+    for i in range(16):
+        base = root/f'cpu{i}'
+        p = root/f'cpufreq/policy{i}'
+        if ((base/'cpufreq').resolve() != p or (base/'topology/thread_siblings_list').read_text().strip() != str(i)
+                or any((p/key).read_text().strip() != str(i)
+                       for key in ('affected_cpus', 'related_cpus', 'freqdomain_cpus'))
+                or (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq'
+                or 'userspace' not in (p/'scaling_available_governors').read_text().split()):
+            raise ValueError(f'unexpected CPU topology or driver at {p}')
+        table = (p/'scaling_available_frequencies').read_text().split()
+        low, high = (int((p/k).read_text()) for k in ('scaling_min_freq','scaling_max_freq'))
+        for f in ((1500000, 2800000, 4200000) if i==2 else (1500000,)):
+            if str(f) not in table or not low <= f <= high:
+                raise ValueError(f'{p}: {f} kHz outside available table or bounds')
+
+
+def completed(status):
+    return [line for line in status.read_text().splitlines() if line.startswith('state=')] == ['state=complete']
+
+
+def verify_pilot(root):
+    s = settings(root)
+    rows = read_rows(root/'difference-summary.csv')
+    if (s.get('method') != 'grid_sweep_v1' or s.get('strategy') != 'grid-sweep-pilot'
+            or not completed(root/'comparison-status.txt')
+            or len(rows) != len(PAIRS)
+            or {(int(r['start_mhz'])*1000,int(r['target_mhz'])*1000) for r in rows} != set(PAIRS)
+            or any(int(r['attempted']) != 10 or not 8 <= int(r['accepted']) <= 10 for r in rows)):
+        raise ValueError('pilot requires at least 8/10 accepted trials for every direction')
+
+
+def plan(mode):
+    if mode not in ('grid-sweep-pilot', 'grid-sweep'):
+        raise ValueError('unexpected sweep mode')
+    n = 10 if mode == 'grid-sweep-pilot' else 100
+    order = list(PAIRS)
+    rng = random.Random(9175)
+    for batch in range(1 if n == 10 else 10):
+        rng.shuffle(order)
+        for start, target in order:
+            yield batch, start, target, n
+
+
+def name(start, target):
+    return f'{start//1000}-to-{target//1000}'
+
+
+def read_rows(file):
+    with file.open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def analyze_batch(folder):
+    s = settings(folder)
+    start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
+    if (batch, start, target, n) not in plan(s['strategy']):
+        raise ValueError('unexpected condition')
+    refs = grid['calibrate'](folder/'grid-control.csv', sorted((start, target)), strict=True)
+    fit = grid['fit_ticks'](refs)
+    write_csv(folder/'grid-reference.csv', list(refs.values()))
+    write_csv(folder/'tick-model.csv', [fit])
+    blocks = plot['iter_trace'](folder, n, DURATION, 2048)
+    trials = []
+    with (folder/'trial-bins.csv').open('w', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['trial', 'begin_us', *METRICS])
+        for i, group in groupby(blocks, key=lambda r: r['trial']):
+            run = list(group)
+            q = math.gcd(*(r['ticks_gcd'] for r in run))
+            if q != grid['EXPECTED_Q']:
+                raise ValueError(f'{folder}: trial {i} observed gcd {q}')
+            trial = grid['evaluate'](run, refs, start, target, DURATION)
+            trial.update(batch=batch, trial=batch*n+i, gcd_ticks=q, raw_samples=100*len(run),
+                         write_us=run[0]['write_us'], max_gap_us=max(r['gap_us'] for r in run[5:]),
+                         valid_blocks=sum(r['valid'] for r in run[5:]))
+            trials.append(trial)
+            bins = [[] for _ in range(DURATION//BIN)]
+            for row in run[5:]:
+                if row['valid']:
+                    row['estimated_mhz'] = grid['estimate_mhz'](row['mean_ticks'], fit)
+                    bins[int((row['begin_us']+row['end_us'])//(2*BIN))].append(row)
+            for j, rows in enumerate(bins):
+                values = [[r[key] for r in rows if r[key] != ''] for key in METRICS]
+                writer.writerow([trial['trial'], j*BIN, *(median(v) if v else '' for v in values)])
+    result = grid['save_summary'](folder, trials, 'grid')
+    print(folder, result)
+    return result['accepted']
+
+
+def load_bins(folder, n, batch, np):
+    data = np.genfromtxt(folder/'trial-bins.csv', delimiter=',', skip_header=1)
+    size = DURATION//BIN
+    if (data.shape != (n*size, len(METRICS)+2) or
+            not np.array_equal(data[:, 0], np.repeat(np.arange(n)+batch*n, size)) or
+            not np.array_equal(data[:, 1], np.tile(np.arange(size)*BIN, n)) or
+            np.isinf(data[:, 2:]).any()):
+        raise ValueError(f'incomplete or invalid time series in {folder}')
+    return data[:, 2:].reshape(n, size, len(METRICS))
+
+
+def draw_series(dest, title, data, plt, np):
+    from matplotlib.ticker import AutoMinorLocator, MultipleLocator
+    x = (np.arange(DURATION//BIN)+.5)*BIN/1000
+    points = [dict(begin_us=i*BIN, end_us=(i+1)*BIN) for i in range(len(x))]
+    for k, (key, (stem, label)) in enumerate(METRICS.items()):
+        values = data[:, :, k]
+        counts = np.isfinite(values).sum(axis=0)
+        good = counts >= len(data)/2
+        bands = np.full((3, len(x)), np.nan)
+        if good.any():
+            bands[:, good] = np.nanpercentile(values[:, good], [10, 50, 90], axis=0)
+        for i, point in enumerate(points):
+            point[key+'_n'] = counts[i]
+            for p, value in zip(('p10', 'median', 'p90'), bands[:, i]):
+                point[key+'_'+p] = value if good[i] else ''
+        fig, ax = plt.subplots(figsize=(12, 5), layout='constrained')
+        ax.fill_between(x, bands[0], bands[2], color='#c6e2ec', label='10th–90th percentile')
+        ax.plot(x, values[0], lw=.9, color=plot['ORANGE'], label='Trial 0', alpha=.8)
+        ax.plot(x, bands[1], lw=2, color=plot['BLUE'], label='Median across trials')
+        ax.set(xlim=(0, DURATION/1000), xlabel='Time from request write completion (ms)',
+               ylabel=label.split('   ·')[0])
+        ax.set_title(f'{title}    |    {label}    ·    n = {len(data):,}')
+        ax.xaxis.set_major_locator(MultipleLocator(2))
+        if key in ('estimated_mhz', 'cycles_per_thread_us') and np.ptp(ax.get_ylim()) < 5000:
+            step = 200 if np.ptp(ax.get_ylim()) < 2100 else 400
+            ax.yaxis.set_major_locator(MultipleLocator(step))
+            ax.yaxis.set_minor_locator(AutoMinorLocator(step//100))
+        ax.legend(loc='upper center', bbox_to_anchor=(.5, -.15), ncols=3)
+        plot['save_figure'](fig, dest, 'trace-'+stem, plt)
+    write_csv(dest/'trace-100us.csv', points)
+
+
+def condition(dest, start, target, trials, plt, np):
+    dest.mkdir(exist_ok=True)
+    title = f'{start//1000} → {target//1000} MHz'
+    write_csv(dest/'grid-trials.csv', trials)
+    kept = [t for t in trials if int(t['accepted'])]
+    times = np.array([float(t['arrival_us']) for t in kept])
+    diff = abs(target-start)//1000
+    summary = dict(start_mhz=start//1000, target_mhz=target//1000,
+                   direction='up' if target > start else 'down', difference_mhz=diff,
+                   steps=diff//grid['STEP_MHZ'], attempted=len(trials), accepted=len(kept))
+    for key, p in [('min', 0), ('p05', 5), ('median', 50), ('p95', 95), ('p99', 99), ('max', 100)]:
+        summary[key+'_us'] = np.percentile(times, p) if kept else ''
+    for reason in ('baseline', 'no_confirmation', 'validation', 'tail'):
+        summary[reason+'_failures'] = sum(reason in t['reason'].split('|') for t in trials)
+    fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
+    ax.set_title(f'{title}    |    {len(kept):,} / {len(trials):,} accepted')
+    if kept:
+        ax.scatter([int(t['trial']) for t in kept], times/1000, s=10, color=plot['BLUE'])
+        ax.set(xlabel='Trial index', ylabel='Arrival latency (ms)', xlim=(-.5, len(trials)-.5))
+    else:
+        plot['message'](ax, 'No accepted trials')
+    plot['save_figure'](fig, dest, 'grid-latency', plt)
+    fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
+    if kept:
+        width = 25*max(1, math.ceil(np.ptp(times)/2500))
+        edges = np.arange(times.min()//width, times.max()//width+2)*width
+        ax.hist(times/1000, bins=edges/1000, color=plot['BLUE'], rwidth=.92)
+        ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials')
+        ax.set_title(f'{title}    |    {width} µs bins    ·    median {np.median(times)/1000:.3f} ms')
+    else:
+        plot['message'](ax, 'No accepted trials')
+    plot['save_figure'](fig, dest, 'grid-histogram', plt)
+    return summary
+
+
+def relationship(root, summaries, plt, np):
+    fig, ax = plt.subplots(figsize=(11, 5.5), layout='constrained')
+    models = []
+    for direction, color, marker in [('up', plot['BLUE'], 'o'), ('down', plot['ORANGE'], '^')]:
+        rows = sorted((r for r in summaries if r['direction']==direction and r['accepted']),
+                      key=lambda r:r['steps'])
+        if not rows:
+            continue
+        x = np.array([r['steps'] for r in rows])
+        lo, y, hi = (np.array([r[k] for r in rows])/1000 for k in ('p05_us','median_us','p95_us'))
+        ax.errorbar(x*100, y, yerr=[y-lo, hi-y], fmt=marker, color=color, capsize=4,
+                    markersize=7, label=direction.capitalize()+'   ·   median and P5–P95')
+        if len(rows)==3:
+            slope, intercept = np.polyfit(x, y, 1)
+            models.append(dict(direction=direction, ms_per_100mhz=slope, intercept_ms=intercept,
+                               max_abs_residual_ms=max(abs(y-(slope*x+intercept)))))
+            ax.plot(x*100, slope*x+intercept, '--', color=color, lw=1.2,
+                    label=f'{direction.capitalize()} fit   ·   {slope:.3f} ms / 100 MHz')
+    ax.set(xlabel='Absolute requested frequency difference (MHz)', ylabel='Arrival latency (ms)',
+           xticks=range(1200, 2801, 100), xlim=(1200, 2800))
+    ax.set_title('Frequency difference and arrival latency    |    3 pairs per direction')
+    if ax.lines:
+        ax.legend(ncols=2)
+    else:
+        plot['message'](ax, 'No accepted trials')
+    plot['save_figure'](fig, root, 'difference-latency', plt)
+    with (root/'difference-fit.csv').open('w', newline='') as stream:
+        w = csv.DictWriter(stream, fieldnames=['direction','ms_per_100mhz','intercept_ms','max_abs_residual_ms'])
+        w.writeheader()
+        w.writerows(models)
+
+
+def report(root):
+    plt, np = plot['plot_modules']()
+    mode = settings(root)['strategy']
+    summaries = []
+    for start, target in PAIRS:
+        dest = root/name(start, target)
+        trials, batches = [], []
+        for batch, a, b, n in plan(mode):
+            if (a, b) != (start, target):
+                continue
+            path = dest/f'batch-{batch}'
+            s = settings(path)
+            if (s['strategy'] != mode or not completed(path/'measurement-status.txt')
+                    or tuple(int(s[k]) for k in ('batch','start_khz','target_khz','trials')) != (batch,a,b,n)):
+                raise ValueError(f'incomplete condition {path}')
+            rows = read_rows(path/'grid-trials.csv')
+            if ([int(r['trial']) for r in rows] != list(range(batch*n, (batch+1)*n))
+                    or any(r['accepted'] not in ('0','1') or (r['accepted']=='1'
+                           and not 0 < float(r['arrival_us']) < DURATION) for r in rows)):
+                raise ValueError(f'invalid trials {path}')
+            trials.extend(rows)
+            batches.append(load_bins(path, n, batch, np))
+        summaries.append(condition(dest, start, target, trials, plt, np))
+        draw_series(dest, f'{start//1000} → {target//1000} MHz', np.concatenate(batches), plt, np)
+    write_csv(root/'difference-summary.csv', summaries)
+    relationship(root, summaries, plt, np)
+
+
+if __name__ == '__main__':
+    action, arg = sys.argv[1:]
+    if action == 'preflight':
+        preflight(Path(arg))
+    elif action == 'pilot':
+        verify_pilot(Path(arg))
+    elif action == 'plan':
+        for row in plan(arg):
+            print(*row)
+    elif action == 'batch':
+        sys.exit(0 if analyze_batch(Path(arg)) else 2)
+    else:
+        sys.exit('Expected plan MODE or batch DIRECTORY')

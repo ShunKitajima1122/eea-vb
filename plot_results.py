@@ -4,6 +4,7 @@
 import argparse
 import csv
 import math
+import runpy
 from collections import defaultdict
 from pathlib import Path
 from statistics import median
@@ -103,7 +104,7 @@ def latency(folder):
             if row[key] not in ('0', '1') or (row[key] == '1' and not delays[i]):
                 raise ValueError(f'{folder}: inconsistent {key}')
     groups = [delays[[r[key] == '1' for r in rows]] for _, key, _ in series]
-    fig, (hist, scatter) = plt.subplots(2, 1, figsize=(11, 7), height_ratios=[1.6, 1])
+    fig, hist = plt.subplots(figsize=(11, 5.5))
     fig.subplots_adjust(left=.10, right=.965, top=.75, bottom=.095, hspace=.76)
     fig.text(.055, .933, 'Transition latency    |    ' + title, size=17, weight='bold')
     for i, ((name, _, color), group) in enumerate(zip(series, groups)):
@@ -132,6 +133,9 @@ def latency(folder):
     else:
         message(hist, 'No accepted trials   ·   no latency distribution')
 
+    save_figure(fig, folder, 'latency', plt)
+    fig, scatter = plt.subplots(figsize=(11, 5), layout='constrained')
+    fig.suptitle(title, weight='bold')
     positive = np.flatnonzero(delays > 0)
     scatter.set_title('Recorded positive delays   ·   includes excluded trials where available')
     if positive.size:
@@ -141,25 +145,28 @@ def latency(folder):
         scatter.yaxis.set_major_locator(MaxNLocator(nbins=6))
     else:
         message(scatter, 'No positive times retained')
-    save_figure(fig, folder, 'latency', plt)
+    save_figure(fig, folder, 'latency-trials', plt)
 
 
 def read_trace(folder):
+    return list(iter_trace(folder))
+
+
+def iter_trace(folder, trials=10, duration_us=20000, capacity=768):
     """Validate ordering, true elapsed coverage and all raw sample positions."""
     header = 'trial block write_begin_ns write_done_ns begin_ns end_ns thread_ns cycles'.split()
     header += [f'ticks_{i}' for i in range(100)]
-    blocks = []
     trial, block, last_end = 0, -5, 0
     with (folder / 'probe.csv').open() as f:
         reader = csv.reader(f)
         if next(reader, None) != header:
-            raise ValueError('unexpected 20 ms trace header')
+            raise ValueError('unexpected request trace header')
         for row in reader:
             t, b, before, done, start, end, cpu, cycles, *ticks = map(int, row)
-            if (trial >= 10 or (t,b) != (trial,block) or b >= 763 or len(ticks) != 100 or
+            if (trial >= trials or (t,b) != (trial,block) or b >= capacity-5 or len(ticks) != 100 or
                     min(ticks) <= 0 or not 0 < before <= done or not last_end <= start < end or
                     min(cpu, cycles) < 0 or (end > before if b < 0 else start < done)):
-                raise ValueError(f'invalid 20 ms trace at row {reader.line_num}')
+                raise ValueError(f'invalid request trace at row {reader.line_num}')
             if b == -5:
                 request = before, done
             if request != (before, done):
@@ -167,23 +174,24 @@ def read_trace(folder):
             begin_us, end_us = (start-done)/1000, (end-done)/1000
             gap = (start-done if b == 0 else start-last_end) / 1000 if b != -5 else 0
             fraction = cpu/(end-start)
-            valid = .90 <= fraction <= 1.05 and cycles > 0 and end-start <= 200000 and end_us <= 20000
-            blocks.append(dict(trial=t, block=b, write_us=(done-before)/1000,
+            valid = .90 <= fraction <= 1.05 and cycles > 0 and end-start <= 200000 and end_us <= duration_us
+            center = median(ticks)
+            mean = sum(ticks)/100
+            yield dict(trial=t, block=b, write_us=(done-before)/1000,
                                begin_us=begin_us, end_us=end_us, gap_us=gap,
                                thread_fraction=fraction, valid=int(valid),
-                               execution_ns=(sum(ticks)/100)/TSC_TICKS_PER_NS,
-                               median_execution_ns=median(ticks)/TSC_TICKS_PER_NS,
+                               execution_ns=mean/TSC_TICKS_PER_NS,
+                               median_execution_ns=center/TSC_TICKS_PER_NS,
                                cycles_per_thread_us=cycles*1000/cpu if cpu else 0,
-                               ticks_gcd=math.gcd(*ticks), mean_ticks=sum(ticks)/100, median_ticks=median(ticks),
-                               ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680)))
+                               ticks_gcd=math.gcd(*ticks), mean_ticks=mean, median_ticks=center,
+                               ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680))
             last_end = end
             block += 1
-            if end_us >= 20000:
+            if end_us >= duration_us:
                 trial += 1
                 block = -5
-    if trial != 10 or block != -5:
-        raise ValueError('expected 10 complete trials reaching 20 ms')
-    return blocks
+    if trial != trials or block != -5:
+        raise ValueError(f'expected {trials} complete trials reaching {duration_us} us')
 
 
 def trace(folder, dest=None):
@@ -192,10 +200,20 @@ def trace(folder, dest=None):
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
     plt, np = plot_modules()
     blocks = read_trace(folder)
+    calibrated = s.get('method') == 'grid_latency_v1'
+    if calibrated:
+        grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
+        refs = grid['calibrate'](folder/'grid-control.csv')
+        fit = grid['fit_ticks'](refs)
+        write_csv(dest / 'tick-model.csv', [fit])
+        for row in blocks:
+            row['estimated_mhz'] = grid['estimate_mhz'](row['mean_ticks'], fit)
     write_csv(dest / 'trace-blocks.csv', blocks)
     metrics = [('execution_ns','Mean execution time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
                ('cycles_per_thread_us','Core cycles / thread µs (approx. MHz)'),
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
+    if calibrated:
+        metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
     bins = defaultdict(lambda: defaultdict(list))
     summaries = []
     for t in range(10):
@@ -222,29 +240,26 @@ def trace(folder, dest=None):
         groups = bins[b]
         point = dict(begin_us=b*100, end_us=(b+1)*100, trials=len(groups))
         for key, _ in metrics:
-            per_trial = [np.median([r[key] for r in g]) for g in groups.values()]
+            per_trial = [median(v) for g in groups.values() if (v := [r[key] for r in g if r[key] != ''])]
+            if key == 'estimated_mhz':
+                point['estimated_mhz_n'] = len(per_trial)
             point[key] = float(np.median(per_trial)) if per_trial else ''
         aggregate.append(point)
     write_csv(dest / 'trace-100us.csv', aggregate)
-    fig, axes = plt.subplots(3, 1, figsize=(11, 9), sharex=True)
-    fig.subplots_adjust(left=.095, right=.96, top=.795, bottom=.09, hspace=.44)
-    fig.text(.055, .945, f'Request response    |    {start:g} → {target:g} MHz    ·    CPU 2',
-             size=17, weight='bold')
-    fig.text(.055, .902,
-             'Start within 5%   {}/10       Final 2 ms within 5%   {}/10       Minimum valid coverage   {:.1%}'.format(
-                 sum(r['start_ok'] for r in summaries), sum(r['tail_ok'] for r in summaries),
-                 min(r['valid_coverage'] for r in summaries)), size=11)
+    stems = ['trace-20ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
     mid_ms = np.array([(r['begin_us']+r['end_us'])/2000 for r in blocks])
     valid = np.array([bool(r['valid']) for r in blocks]) & (mid_ms >= -.5)
     first = valid & np.array([r['trial'] == 0 for r in blocks])
     supported = [p for p in aggregate if p['trials'] >= 5]
     centers = [(p['begin_us']+50)/1000 for p in supported]
     from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
-    for ax, (key, label) in zip(axes, metrics):
-        values = np.array([r[key] for r in blocks])
+    for stem, (key, label) in zip(stems, metrics):
+        fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
+        fig.suptitle(f'Request response    |    {start:g} → {target:g} MHz    ·    CPU 2', weight='bold')
+        values = np.array([r[key] if r[key] != '' else np.nan for r in blocks])
         # Fall back to automatic intervals for a very wide range or test fixtures.
         span = np.ptp(values[valid]) if valid.any() else 0
-        unit = {'cycles_per_thread_us': 200, 'median_ticks': 210}.get(key)
+        unit = {'cycles_per_thread_us': 200, 'estimated_mhz': 200, 'median_ticks': 210}.get(key)
         if unit and 3*unit < span < 10*unit:
             ax.yaxis.set_major_locator(MultipleLocator(unit))
             ax.yaxis.set_minor_locator(AutoMinorLocator(5 if key == 'median_ticks' else 2))
@@ -253,36 +268,36 @@ def trace(folder, dest=None):
         ax.set_title(label)
         ax.axvspan(-.5, 0, color='#f1f4f8')
         ax.axvline(0, color=GREY, lw=1)
-        if key == 'cycles_per_thread_us':
+        if key in ('cycles_per_thread_us', 'estimated_mhz'):
             for level in (start, target):
                 ax.axhline(level, color=GREY, linestyle='--', lw=.8)
         ax.scatter(mid_ms[valid], values[valid], s=10, color='#bdcbd6', linewidths=0,
                    label='Valid blocks')
         ax.scatter(mid_ms[first], values[first], s=14, color=ORANGE, linewidths=0,
                    label='Trial 0')
-        ax.scatter(centers, [p[key] for p in supported], s=13, color=BLUE, linewidths=0,
+        aggregate_y = [p[key] if p[key] != '' and p.get(key+'_n', p['trials']) >= 5 else np.nan
+                       for p in supported]
+        ax.scatter(centers, aggregate_y, s=13, color=BLUE, linewidths=0,
                    label='100 µs median across trials (n ≥ 5)')
         if not np.any(valid & (mid_ms >= 0)):
             ax.text(.5, .5, 'No valid post-request blocks', ha='center', va='center',
                     transform=ax.transAxes, color=ORANGE)
         ax.grid(axis='x', color='#ecf0f4', linewidth=.6)
         ax.margins(y=.12)
-    axes[-1].set_xticks(np.arange(0, 21, 1))
-    axes[-1].set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
-    fig.legend(*axes[0].get_legend_handles_labels(), loc='upper left', ncols=3,
-               bbox_to_anchor=(.04, .89), markerscale=1.8, handletextpad=.3)
-    save_figure(fig, dest, 'trace-20ms', plt)
+        ax.set_xticks(np.arange(0, 21, 1))
+        ax.set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
+        ax.legend(loc='upper center', bbox_to_anchor=(.5, -.15), ncols=3, markerscale=1.6)
+        save_figure(fig, dest, stem, plt)
 
 
 def grid_plot(folder, dest=None, trials=None):
-    import runpy
     replay = trials is not None
     if not replay:
         trials = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['analyze'](folder)
     label = 'Baseline replay (exploratory)' if replay else 'Grid latency'
     plt, np = plot_modules()
     s = settings(folder)
-    fig, (ax, lag) = plt.subplots(2, 1, figsize=(11, 7), layout='constrained')
+    fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
     fig.suptitle(f"{label}    |    {int(s['start_khz'])/1000:g} → {int(s['target_khz'])/1000:g} MHz",
                  fontsize=16, weight='bold')
     kept = [r['arrival_us'] for r in trials if r['accepted']]
@@ -298,6 +313,9 @@ def grid_plot(folder, dest=None, trials=None):
                    color=color, marker=symbol, label=label, s=36)
     ax.set(ylabel='Time after request (ms)', xticks=range(10), xlim=(-.5,9.5))
     ax.legend(loc='upper center', bbox_to_anchor=(.5, -.08), ncols=3)
+    stem = 'replay-latency' if replay else 'grid-latency'
+    save_figure(fig, dest or folder, stem, plt)
+    fig, lag = plt.subplots(figsize=(11, 5), layout='constrained')
     lag.set_title('Delay from first in-band median to accepted arrival')
     if kept and all(t['arrival_us']==t['tick_only_end_us'] for t in trials if t['accepted']):
         message(lag, 'No additional delay for any accepted trial')
@@ -307,7 +325,7 @@ def grid_plot(folder, dest=None, trials=None):
     else:
         message(lag, 'No accepted trials')
     lag.set(xlabel='Trial index', ylabel='Delay (µs)', xticks=range(10), xlim=(-.5,9.5))
-    save_figure(fig, dest or folder, 'replay-latency' if replay else 'grid-latency', plt)
+    save_figure(fig, dest or folder, stem+'-lag', plt)
 
 
 def main():
@@ -333,8 +351,11 @@ def main():
     if not root or not root.is_dir():
         parser.error('expected an existing result directory')
     if args.replay:
-        import runpy
         runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['replay'](root, args.replay)
+        return
+    if settings(root).get('method') == 'grid_sweep_v1':
+        sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
+        sweep['report'](root)
         return
     if args.validate:
         read_trace(root)

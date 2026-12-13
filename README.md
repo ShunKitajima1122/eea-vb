@@ -9,6 +9,7 @@
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
 | Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |
+| EPYC 9175Fで周波数差と遷移遅延の関係を調べる | [3組・上下各1,000試行と校正時のΔTSCを使う推定周波数の図](EPYC9175F-SWEEP-ja.md) |
 | EPYC 9175Fで100 MHz刻みを仮定し、ΔTSCの最小単位を使って遅延を測る | [判定条件・実験手順・結果の読み方](EPYC9175F-GRID-ja.md) |
 | EPYC 9175Fで周波数要求から20 ms間の実行性能を追う | [CPU2の両方向の測定とグラフ](EPYC9175F-20MS-ja.md) |
 | EPYC 9175Fで目標到達後の5 msを記録し、42 tick刻みの原因を調べる | [到達後の時系列とTSCの診断手順](EPYC9175F-POST-ja.md) |
@@ -21,7 +22,7 @@
 
 ## 遷移遅延の自動作図
 
-V-B遅延測定と自己テストにはPython 3とuv（PATHまたは `~/.local/bin/uv`）を使います。初回はネットワークに接続して `bash plot_results.sh --check` を実行します。uvがMatplotlibとNumPyを用意し、描画を確認します。測定と復元の後、条件ごとに `latency.svg` と `latency.png` を保存します。再作図は `bash plot_results.sh 結果ディレクトリ` です。[採用基準とグラフの見方](OPERATIONS-ja.md#v-bの自動作図)も確認してください。
+V-B遅延測定と自己テストにはPython 3とuv（PATHまたは `~/.local/bin/uv`）を使います。初回はネットワークに接続して `bash plot_results.sh --check` を実行します。uvがMatplotlibとNumPyを用意し、描画を確認します。測定と復元の後、条件ごとに分布 `latency` と試行順の散布図 `latency-trials` を別々のSVGとPNGで保存します。再作図は `bash plot_results.sh 結果ディレクトリ` です。[採用基準とグラフの見方](OPERATIONS-ja.md#v-bの自動作図)も確認してください。
 
 ## 高頻度要求の入口
 

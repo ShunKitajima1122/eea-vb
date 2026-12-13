@@ -1,5 +1,7 @@
 # EPYC 9175FでΔTSCの刻みを考慮して遷移遅延を測る
 
+3組・両方向の各1,000試行とqの仮説検証は[周波数差の実験手順](EPYC9175F-SWEEP-ja.md)を参照する。
+
 CPU2で2.8 → 1.5 GHz、1.5 → 2.8 GHzを各10試行する。目標周波数を書き終えた時刻から20 msの全標本を保存し、取得後に遅延を判定する。目標付近で100 MHzごとに状態があると仮定する。物理的な制御幅やPLLの切替時刻はこの実験だけでは確定しない。従来のV-Bの判定と区別して記録する。
 
 ## 1. 準備と定常確認
@@ -32,6 +34,7 @@ CPU2で2.8 → 1.5 GHz、1.5 → 2.8 GHzを各10試行する。目標周波数�
     cat "$d/grid-reference.csv" "$d/grid-summary.csv" "$d/grid-trials.csv"
     test -s "$d/grid-latency.png"
     test -s "$d/trace-20ms.svg"
+    test -s "$d/trace-frequency.png"
   done
   diff -u "$dest/before/cpufreq.txt" "$dest/after/cpufreq.txt"
   exit "$rc"
@@ -61,8 +64,9 @@ CPU2で2.8 → 1.5 GHz、1.5 → 2.8 GHzを各10試行する。目標周波数�
 | grid-reference.csv | 実測した刻み、帯の下限・中心・上限、サイクル数／スレッドCPU時間 |
 | grid-trials.csv | ΔTSC中央値のみの初回進入、到達、3連続確認、検証完了の各時刻（µs）と採否・理由 |
 | grid-summary.csv | 試行数、採用数、採用した到達遅延の最小値・中央値・最大値 |
-| grid-latency.png / .svg | 試行ごとの候補と確認時刻。下段は中央値だけを使う場合との時間差 |
-| trace-20ms.png / .svg | 上段は1組当たりの平均実行時間（平均ΔTSC ÷ 4.2、単位ns）、中段は未補正のサイクル数／スレッドCPU時間、下段はΔTSC中央値 |
+| grid-latency.png / .svg | 試行ごとの候補と確認時刻。中央値だけを使う場合との時間差は別図 grid-latency-lag |
+| trace-20ms.png / .svg | 1組当たりの平均実行時間（平均ΔTSC ÷ 4.2、単位ns）。未補正のサイクル数／スレッドCPU時間とΔTSC中央値は別図 trace-cycles、trace-ticks |
+| trace-frequency.png / .svg | 固定対照のブロック平均ΔTSCの中央値で ΔTSC = a + b/f を二点校正した周波数。係数はtick-model.csv、推定値はtrace-blocks.csvとtrace-100us.csvのestimated_mhz。固定対照がない再生には出力しない |
 
 reasonのbaselineは開始側、no_confirmationは3連続未確認、validationは後続5ブロック、tailは終盤の検証に対応する。再集計・再作図には `bash plot_results.sh --offline "$OUT/grid"` を使う。取得後の作図にはuvのMatplotlibとNumPyを使用する。
 

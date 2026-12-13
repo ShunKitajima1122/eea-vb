@@ -59,6 +59,17 @@ class GridTest(unittest.TestCase):
         self.rows[138]['gap_us']=101
         self.assertEqual(self.evaluate()['arrival_us'],13398)
 
+    def test_sweep_plan_and_inverse(self):
+        sweep=runpy.run_path(str(ROOT/'grid_sweep.py'))
+        tasks=list(sweep['plan']('grid-sweep'))
+        self.assertEqual(len(tasks),60)
+        for x,y in sweep['PAIRS']:
+            self.assertEqual(sum(n for _,a,b,n in tasks if (x,y)==(a,b)),1000)
+        refs={k:dict(mean_center_ticks=17+4500000/(k/1000)) for k in (1500000,4200000)}
+        model=grid['fit_ticks'](refs)
+        self.assertAlmostEqual(grid['estimate_mhz'](17+4500000/2800,model),2800)
+        self.assertEqual(grid['estimate_mhz'](10,model),'')
+
     def test_missing_and_rejections(self):
         for r in self.rows[135:]:
             r['cycles_per_thread_us']=2770  # exactly half a step: ambiguous
@@ -83,6 +94,17 @@ class GridTest(unittest.TestCase):
                             w.writerow([freq,i,50000,50000,freq//20]+[center]*99+[center+quantum])
                 refs=grid['calibrate'](path)
                 self.assertEqual(refs[2800000]['high_ticks'],1596+quantum)
+                if quantum==42:
+                    grid['calibrate'](path, strict=True)
+                    # GCD 42 can be caused by large gaps without an adjacent pair.
+                    spaced=Path(tmp)/'spaced.csv'
+                    spaced.write_text(path.read_text().replace(',3066',',3234').replace(',1638',',1806'))
+                    self.assertEqual(grid['calibrate'](spaced)[1500000]['gcd_ticks'],42)
+                    with self.assertRaises(ValueError):
+                        grid['calibrate'](spaced, strict=True)
+                else:
+                    with self.assertRaises(ValueError):
+                        grid['calibrate'](path, strict=True)
                 path.write_text(path.read_text().replace(',3024,',',3025,',1))
                 with self.assertRaises(ValueError):
                     grid['calibrate'](path)

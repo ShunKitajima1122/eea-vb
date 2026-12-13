@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Post-process independent fixed controls and full 20 ms windows. No CPU writes."""
+"""Post-process independent fixed controls and complete request windows. No CPU writes."""
 import csv
 import math
 from pathlib import Path
@@ -14,7 +14,13 @@ STEP_MHZ = 100
 MAX_GAP_US = 100
 
 
-def calibrate(path):
+# The timebase hypothesis and the frequency step hypothesis are independent.
+NOMINAL_TSC_MHZ = 4200
+TIMEBASE_MHZ = 100
+EXPECTED_Q = NOMINAL_TSC_MHZ // TIMEBASE_MHZ
+
+
+def calibrate(path, frequencies=FREQ, strict=False):
     """Estimate one common quantum from raw integers, never rounded block medians."""
     controls = {}
     with path.open() as stream:
@@ -22,7 +28,9 @@ def calibrate(path):
         header = ['khz', 'block', 'wall_ns', 'thread_ns', 'cycles'] + [f'ticks_{j}' for j in range(100)]
         if next(rows, None) != header:
             raise ValueError('invalid control header')
-        for freq in FREQ:
+        for freq in frequencies:
+            observed = set()
+            means = []
             q = 0
             valid = []
             for i in range(100):
@@ -30,10 +38,18 @@ def calibrate(path):
                 if ((k, block) != (freq, i) or len(ticks) != 100 or min(ticks) <= 0
                         or wall <= 0 or min(cpu, cycles) < 0):
                     raise ValueError('malformed fixed block')
+                observed.update(ticks)
                 q = math.gcd(q, *ticks)
                 if .90 <= cpu/wall <= 1.05 and wall <= 200000 and cycles:
                     valid.append((median(ticks), cycles*1000/cpu))
+                    means.append(sum(ticks)/len(ticks))
+            ordered = sorted(observed)
+            gap = min((y-x for x,y in zip(ordered, ordered[1:])), default=0)
+            if strict and (q != EXPECTED_Q or gap != EXPECTED_Q):
+                raise ValueError(f'{freq}: expected {EXPECTED_Q} ticks, gcd={q}, minimum spacing={gap}')
             controls[freq] = reference(freq, valid, q, 90)
+            controls[freq].update(expected_q=EXPECTED_Q, gcd_ticks=q, min_spacing_ticks=gap,
+                                  mean_center_ticks=median(means))
         if next(rows, None) is not None:
             raise ValueError('extra control rows')
     return check_pair(controls)
@@ -53,7 +69,7 @@ def reference(freq, valid, q, minimum):
 
 
 def check_pair(controls):
-    lo, hi = (controls[f] for f in FREQ)
+    lo, hi = (controls[f] for f in sorted(controls))
     if lo['quantum_ticks'] != hi['quantum_ticks'] or lo['quantum_ticks'] <= 1:
         raise ValueError('fixed controls do not establish a common discrete TSC quantum')
     if lo['low_ticks'] <= hi['high_ticks']:
@@ -68,18 +84,34 @@ def in_band(ticks, ref):
     return ref['low_ticks'] <= ticks <= ref['high_ticks']
 
 
-def evaluate(blocks, refs, start, target):
+def fit_ticks(refs):
+    """Two independent stationary endpoints. MHz in, ticks out."""
+    low, high = sorted(refs)
+    x, y = (refs[k]['mean_center_ticks'] for k in (low, high))
+    b = (x-y)/(1000/low-1000/high)
+    if b <= 0:
+        raise ValueError('expected decreasing ADD duration with increasing MHz')
+    return dict(a_ticks=x-b*1000/low, b_tick_mhz=b)
+
+
+def estimate_mhz(mean_ticks, fit):
+    delta = mean_ticks-fit['a_ticks']
+    return fit['b_tick_mhz']/delta if delta > 0 else ''
+
+
+def evaluate(blocks, refs, start, target, duration_us=20000):
     """Keep timing of a first observation separate from that of subsequent checks."""
-    lo, hi = (refs[f]['cycles_per_thread_us'] for f in FREQ)
+    low, high = sorted(refs)
+    lo, hi = (refs[f]['cycles_per_thread_us'] for f in (low, high))
     # Calibrate the cycles/thread-time proxy to both measured endpoints.
     def matches(row, freq):
-        mhz = FREQ[0]/1000 + (row['cycles_per_thread_us']-lo)/(hi-lo)*((FREQ[1]-FREQ[0])/1000)
+        mhz = low/1000 + (row['cycles_per_thread_us']-lo)/(hi-lo)*((high-low)/1000)
         return (row['valid'] and in_band(row['median_ticks'], refs[freq])
                 and abs(mhz-freq/1000) < STEP_MHZ/2)
 
     pre, post = blocks[:5], blocks[5:]
     baseline = sum(matches(r, start) for r in pre)
-    tail = [r for r in post if r['valid'] and r['begin_us'] >= 18000]
+    tail = [r for r in post if r['valid'] and r['begin_us'] >= duration_us-2000]
     tail_hits = sum(matches(r, target) for r in tail)
     hits = [matches(r, target) for r in post]
     tick_end = next((r['end_us'] for r in post if r['valid'] and
@@ -101,7 +133,7 @@ def evaluate(blocks, refs, start, target):
         confirm = post[first+2]['end_us']
         after = post[first+3:first+8]
         check_count = sum(hits[first+3:first+8])
-        if len(after) == 5 and after[-1]['end_us'] <= 20000:
+        if len(after) == 5 and after[-1]['end_us'] <= duration_us:
             validation = after[-1]['end_us']
         if not validation or check_count < 4 or any(r['gap_us'] > MAX_GAP_US for r in after):
             problems.append('validation')

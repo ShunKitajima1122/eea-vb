@@ -13,6 +13,20 @@ def check(root, fixtures, base):
     (sysroot/'cpu2/topology').mkdir(parents=True);(sysroot/'cpu2/cpufreq').symlink_to(policy)
     for name in ('related_cpus','affected_cpus','freqdomain_cpus'):(policy/name).write_text('2\n')
     (sysroot/'cpu2/topology/thread_siblings_list').write_text('2\n')
+    for i in range(16):
+        cpu=sysroot/f'cpu{i}'
+        p=sysroot/f'cpufreq/policy{i}'
+        if i!=2:
+            p.mkdir()
+            (cpu/'topology').mkdir(parents=True)
+            (cpu/'cpufreq').symlink_to(p)
+            (cpu/'topology/thread_siblings_list').write_text(str(i))
+            for key in ('related_cpus','affected_cpus','freqdomain_cpus'):
+                (p/key).write_text(str(i))
+        for key,value in dict(scaling_available_frequencies='4200000 2800000 1500000',
+                              scaling_min_freq='1500000',scaling_max_freq='4200000',
+                              scaling_driver='acpi-cpufreq',scaling_available_governors='userspace').items():
+            (p/key).write_text(value)
     (sysroot/'online').write_text('0-15\n')
     (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\nmodel name : AMD EPYC 9175F 16-Core Processor\n')
     (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo',str(base/'cpuinfo')))
@@ -51,6 +65,10 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
+if [[ $1 == grid-sweep* ]];then
+ export ADAPTED_TEST_CASE=16 TEST_BACKGROUND=1500000
+ exec "$TEST_BASE/../pilot" "$@"
+fi
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
 if [[ $1 == trace-20ms || $1 == grid-latency ]];then
@@ -76,7 +94,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -109,11 +127,32 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (checkdir/'after/cpufreq.txt').write_text('')
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
     assert not (base/'called').exists()
+    (policy/'scaling_max_freq').write_text('2800000')
+    assert run('limit','--grid-sweep-pilot').returncode and not (base/'called').exists()
+    (policy/'scaling_max_freq').write_text('4200000')
+    pilot=base/'sweep-pilot'
+    p=subprocess.run(['bash',str(wrapper),'--grid-sweep-pilot',str(checkdir),str(pilot)],
+                     env=env,capture_output=True,text=True,timeout=120)
+    assert p.returncode==0,(p.stderr,p.stdout)
+    with (pilot/'difference-summary.csv').open() as f:
+        rows=list(csv.DictReader(f))
+        assert len(rows)==6 and all(r['accepted']=='10' for r in rows)
+    ET.parse(pilot/'difference-latency.svg')
+    for stem in ('trace-frequency','trace-execution','trace-ticks','trace-cycles','grid-latency','grid-histogram'):
+        ET.parse(pilot/'4200-to-1500'/(stem+'.svg'))
+    def full_run(name):
+        return subprocess.run(['bash',str(wrapper),'--grid-sweep',str(checkdir),str(base/name),str(pilot)],
+                              env=dict(env,TEST_RESTORE_FAIL='1'),capture_output=True,text=True,timeout=30)
+    assert full_run('failed-restore').returncode
+    assert (base/'called').read_text().count('called')==7
+    (pilot/'difference-summary.csv').write_text('bad\n')
+    assert full_run('missing-data').returncode and (base/'called').read_text().count('called')==7
     p=run('grid','--grid-latency')
     assert p.returncode==0,(p.stderr,p.stdout)
     for d in ('forward','reverse'):
         folder=base/'grid/grid-latency'/d
-        ET.parse(folder/'grid-latency.svg')
+        for stem in ('grid-latency','grid-latency-lag','trace-frequency','trace-cycles','trace-ticks'):
+            ET.parse(folder/(stem+'.svg'))
         with (folder/'grid-trials.csv').open() as stream:
             trials=list(csv.DictReader(stream))
         assert len(trials)==10 and all(t['accepted']=='1' and 11900<float(t['arrival_us'])<12200

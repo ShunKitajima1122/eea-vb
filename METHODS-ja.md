@@ -4,7 +4,7 @@
 
 ## 著者コードと移植範囲
 
-出典は[tud-zih-energy/2021-rome-ee のftalat](https://github.com/tud-zih-energy/2021-rome-ee/tree/ee736c39894fada887200103d84ded9c5883fae1/ftalat)、固定commit `ee736c39894fada887200103d84ded9c5883fae1`。未変更の20ファイルはupstream/、Git blob SHAはUPSTREAM.txt、移植版はpatched/、差分はCHANGES.patch。
+対象論文はR. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,” IEEE CLUSTER 2021（[IEEE Xplore](https://ieeexplore.ieee.org/document/9556102)、DOI 10.1109/Cluster48925.2021.00087）。著者コードの出典は[tud-zih-energy/2021-rome-ee のftalat](https://github.com/tud-zih-energy/2021-rome-ee/tree/ee736c39894fada887200103d84ded9c5883fae1/ftalat)、固定commit `ee736c39894fada887200103d84ded9c5883fae1`。未変更の20ファイルはupstream/、Git blob SHAはUPSTREAM.txt、移植版はpatched/、差分はCHANGES.patch。
 
 v6ではupstream/とpatched/の測定コードをv5.1から変更していない。変更対象は全policyの設定・復元、定常診断、実験入口、文書整理。旧独自ループのvb_transition.cは使わない。
 

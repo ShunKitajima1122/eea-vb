@@ -248,7 +248,7 @@ run_pair(){
  if ! bash "$ROOT/analyze_ftalat.sh" "$dir/raw.txt" "$ticks" "$dir";then
   printf 'state=failed\nchild_status=0\nfailure_phase=analysis\nplanned_trials=%s\nno_successful_latency_distribution=1\n' "$SAMPLES" > "$dir/measurement-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after-analysis-failure" || printf 'Could not save after-analysis-failure snapshot.\n' >&2
-  if [[ -s $dir/converted.csv ]];then bash "$ROOT/plot_results.sh" "$dir" || echo 'Plot failed' >&2;fi
+  if [[ -s $dir/converted.csv ]];then bash "$ROOT/plot_results.sh" --offline "$dir" || echo 'Plot failed' >&2;fi
   die "No usable complete rows; inspect rejection diagnostics and $dir/raw.txt"
  fi
  printf 'state=complete\nplanned_trials=%s\n' "$SAMPLES" > "$dir/measurement-status.txt"
@@ -258,6 +258,6 @@ if ((ALL));then
 else run_pair "$FROM" "$TO";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after"
 if ((!FIXED_CONTROL));then
- bash "$ROOT/plot_results.sh" "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
+ bash "$ROOT/plot_results.sh" --offline "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
 fi
 printf 'Complete. Compare %s/before/cpufreq.txt and %s/after/cpufreq.txt before returning the service to traffic.\n' "$OUT" "$OUT"

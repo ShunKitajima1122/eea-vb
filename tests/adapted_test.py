@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     shutil.copytree(no_samples.directory,fixture_dir/'no-samples')
     # A delayed change in ADD timing, with independent fake PMU reads.
     plot=runpy.run_path(str(root/'plot_results.py'))
-    plot['latency'](no_samples.directory)
+    subprocess.run(['bash',str(root/'plot_results.sh'),str(no_samples.directory)],check=True,timeout=60)
     assert 'No accepted trials' in (no_samples.directory/'latency.svg').read_text()
     for start,target,direction in [('2800000','1500000','forward'),('1500000','2800000','reverse')]:
         directory=fixture_dir/('trace-20ms-'+direction)

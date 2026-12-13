@@ -157,7 +157,7 @@ def run(out, strategy, offline_first):
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
         (out/'contrast-status.txt').write_text(f'state={"no_samples" if overall else "complete"}\nmethod=offline_contrast_v1\npaper_equivalent=0\nexit_status={overall}\n')
         finished = True
-        subprocess.run(['bash', str(ROOT/'plot_results.sh'), str(out.resolve())], check=True)
+        subprocess.run(['bash', str(ROOT/'plot_results.sh'), '--offline', str(out.resolve())], check=True)
         return overall
     finally:
         if not finished:

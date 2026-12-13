@@ -106,7 +106,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert p.returncode==0,(p.stderr,p.stdout)
     for d in ('forward','reverse'):
         folder=base/'request/trace-20ms'/d
-        ET.parse(folder/'trace-20ms.svg')
+        graph=ET.parse(folder/'trace-20ms.svg')
+        assert 'Matplotlib' in (folder/'trace-20ms.svg').read_text()
+        assert '100 µs median across trials' in ''.join(graph.getroot().itertext())
+        assert (folder/'trace-20ms.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         with (folder/'trace-trials.csv').open() as stream:
             trials=list(csv.DictReader(stream))
         assert len(trials)==10 and all(r['start_ok']==r['tail_ok']=='1' for r in trials)
@@ -117,7 +120,9 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     for rt in ('0','99'):
         name='dual-'+rt
         p=dual(name,rt,rt);assert p.returncode==0,p.stderr
-        ET.parse(base/name/'wait-5ms/reverse/latency.svg')
+        graph=ET.parse(base/name/'wait-5ms/reverse/latency.svg')
+        assert '99 / 100 accepted' in ''.join(graph.getroot().itertext())
+        assert (base/name/'wait-5ms/reverse/latency.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         assert ('rt_priority='+rt) in (base/name/'conditions.txt').read_text()
         assert 'rt_priority=0' in (base/name/'check-conditions.txt').read_text()
         assert 'median_shift_minus_1,100,99,' in (base/name/'wait-5ms/reverse/median-summary.csv').read_text()

@@ -489,16 +489,17 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 
 ## V-Bの自動作図
 
-通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` を保存する。固定対照と部分取得の結果は対象外。新しい[20 ms観測](EPYCHOST-20MS-ja.md)は専用の `trace-20ms.svg` を作る。
+通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。新しい[20 ms観測](EPYCHOST-20MS-ja.md)は専用の `trace-20ms.svg` と `trace-20ms.png` を作る。
 
-- 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvから `uv run --offline --no-project` でPython 3を実行する。標準ライブラリのみで、GUIやパッケージの取得は不要。自己テストにもuvを用意する。
+- 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvが、Python 3用のMatplotlib（3.7以上4未満）とNumPy（1.24以上3未満）を用意する。初回はパッケージ取得のためネットワークが必要。バージョンを表示し、画面を使わずにSVG・PNGを試し描きする。自己テストにも同じ環境を使う。
+- NumPyでヒストグラムと時系列の中央値を集計し、Matplotlibで描画する。測定後の自動作図はuvのキャッシュをオフラインで使う。ネットワークを使えない環境では、事前に同じユーザー、Python、uvキャッシュで準備し、`bash plot_results.sh --offline --check` を確認してから `export UV_OFFLINE=1` を設定する。
 - 横軸は書き込み後の検出遅延 short_us、縦軸は採用試行数。著者のshift(−1)フィルター（converted.csvのauthor_filter）を表示し、median-comparison.csvがあればauthor_shift_minus_1とmedian_shift_minus_1を並べる。ヒストグラムは左端を含み右端を含まない。幅は25 µsを基本に、範囲が広い場合は25 µsの整数倍にまとめて図に記載する。
 - 下段は保存されている正の検出時間を試行順に表示する。比較用データには棄却候補も含まれる。0に置換された値を遅延0として扱わない。採用0件では分布なしと表示し、測定の終了コードや元の集計は変えない。
 - 図の再生成は `bash plot_results.sh "$OUT"`。出力先から2階層下までを検索する。図だけの失敗では測定ログを保全し、復元状態と集計の確認後に再作図する。
 
 ## V-Bのヒストグラムを保存済み結果から作る
 
-`plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。描画用のPython環境にmatplotlibが必要。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
+`plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。任意のbin幅を指定する場合もuv経由でMatplotlibとNumPyを使う。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -510,10 +511,10 @@ for direction in down up; do
   else
     pair=1500000-to-2800000
   fi
-  uv run --no-project --with matplotlib python plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+  uv run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' python -I -B plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-paper-25us" --bin-us 25 \
     --zoom-max-us 100 --title "xeonhost $pair kHz"
-  uv run --no-project --with matplotlib python plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+  uv run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' python -I -B plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-detail-1us" --bin-us 1 \
     --zoom-max-us 100 --title "xeonhost $pair kHz"
 done

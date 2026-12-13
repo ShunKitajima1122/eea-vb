@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Offline SVG plots. No package download, GUI or hardware access."""
+"""Render V-B latency and request traces with Matplotlib and NumPy under uv."""
 import argparse
 import csv
 import math
-from collections import Counter, defaultdict
-from html import escape
+from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
@@ -28,26 +27,41 @@ def settings(folder):
     return dict(line.split('=', 1) for line in p.read_text().splitlines() if '=' in line) if p.exists() else {}
 
 
-class Figure:
-    def __init__(self, title, height):
-        self.items = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="{height}" '
-                      f'viewBox="0 0 1120 {height}" font-family="DejaVu Sans, sans-serif">',
-                      '<rect width="100%" height="100%" fill="white"/>']
-        self.text(38, 44, title, 25, INK)
+def plot_modules():
+    # The raw trace validator also runs independently of the drawing code.
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import numpy as np
 
-    def text(self, x, y, value, size=15, color=GREY, anchor='start'):
-        self.items.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" '
-                          f'text-anchor="{anchor}">{escape(str(value))}</text>')
+    plt.rcParams.update({
+        'svg.fonttype': 'none', 'font.family': 'DejaVu Sans', 'font.size': 10,
+        'text.color': INK, 'axes.labelcolor': INK, 'axes.titleweight': 'bold',
+        'axes.titlelocation': 'left', 'axes.titlepad': 12, 'axes.edgecolor': LIGHT,
+        'axes.spines.top': False, 'axes.spines.right': False, 'axes.spines.left': False,
+        'axes.axisbelow': True, 'axes.grid': True, 'axes.grid.axis': 'y',
+        'grid.color': LIGHT, 'grid.linewidth': .7, 'xtick.color': GREY,
+        'ytick.color': GREY, 'xtick.major.size': 0, 'ytick.major.size': 0,
+        'axes.formatter.useoffset': False, 'legend.frameon': False,
+        'text.parse_math': False,
+    })
+    return plt, np
 
-    def line(self, x1, y1, x2, y2, color=LIGHT):
-        self.items.append(f'<path stroke="{color}" d="M{x1},{y1} L{x2},{y2}"/>')
 
-    def dot(self, x, y, color, radius=2.2):
-        self.items.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{radius}" fill="{color}"/>')
+def save_figure(fig, folder, stem, plt):
+    try:
+        for ext in ('svg', 'png'):
+            path = folder / f'{stem}.{ext}'
+            fig.savefig(path, dpi=160, facecolor='white')
+            print('Graph', path)
+    finally:
+        plt.close(fig)
 
-    def save(self, path):
-        path.write_text('\n'.join(self.items + ['</svg>']), encoding='utf-8')
-        print('Graph', path)
+
+def message(ax, text):
+    ax.set_axis_off()
+    ax.text(.5, .5, text, ha='center', va='center', color=GREY,
+            transform=ax.transAxes, fontsize=13)
 
 
 def latency(folder):
@@ -61,68 +75,63 @@ def latency(folder):
     if dual:
         series.append(('Median', 'median_shift_minus_1', ORANGE))
     info = settings(folder)
-    title = f'{folder.parent.name} / {folder.name}' if folder.name in ('forward', 'reverse') else folder.name
+    title = folder.name
+    if 'strategy' in info:
+        title = f"{info['strategy']} / {folder.name}"
+    if len(title) > 30:
+        title = title[:27] + '…'
     if 'start_khz' in info:
         title += f"    {int(info['start_khz'])/1000:g} → {int(info['target_khz'])/1000:g} MHz"
-    fig = Figure('Transition latency    |    ' + title, 660)
-    fig.text(38, 78, 'short_us   ·   shift(−1) filter   ·   grouped counts per bin   ·   intervals include the left endpoint')
-    candidates = []
-    groups = [[] for _ in series]
-    for i, row in enumerate(rows):
-        value = float(row['short_us'])
-        if int(row['trial']) != i or not math.isfinite(value) or value < 0:
-            raise ValueError(f'{folder}: invalid trial {i}')
-        if value > 0:
-            candidates.append((i, value))
-        for group, (_, key, _) in zip(groups, series):
-            if row[key] not in ('0', '1') or (row[key] == '1' and not value):
-                raise ValueError(f'{folder}: inconsistent {key}')
-            if row[key] == '1':
-                group.append(value)
-    for i, ((name, _, color), group) in enumerate(zip(series, groups)):
-        desc = f'{name}   {len(group):,} / {len(rows):,} accepted'
-        if group:
-            desc += f'    median {median(group):,.2f} µs    range {min(group):,.2f} – {max(group):,.2f} µs'
-        fig.text(38, 112 + i * 26, desc, 17, color)
+    plt, np = plot_modules()
+    from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
-    values = [v for group in groups for v in group]
-    if values:
-        width = 25 * max(1, math.ceil((max(values) - min(values)) / (25 * 80)))
-        left = int(min(values) // width)
-        n = max(5, int(max(values) // width) - left + 1)
-        counts = [Counter(int(v // width) - left for v in group) for group in groups]
-        unit = max(1, math.ceil(max(max(c.values(), default=0) for c in counts) / 4))
-        fig.text(38, 176, f'Accepted trials   /   {width:,} µs bin', 16, INK)
-        for j in range(5):
-            y = 376 - 45 * j
-            fig.line(100, y, 1050, y)
-            fig.text(89, y+5, f'{unit*j:,}', anchor='end')
-        for j in range(0, n+1, math.ceil(n/7)):
-            fig.text(100 + j*950/n, 398, f'{(left+j)*width:,}', anchor='middle')
-        for k, (count, (_, _, color)) in enumerate(zip(counts, series)):
-            bar = 950 / n / (len(series)+0.5)
-            for b, num in count.items():
-                x, h = 100 + b*950/n + (k+.25)*bar, 45*num/unit
-                fig.items.append(f'<rect x="{x}" y="{376-h}" width="{bar}" height="{h}" fill="{color}"/>')
-        fig.text(575, 423, 'Detection delay (µs)', anchor='middle')
+    delays = np.array([float(row['short_us']) for row in rows])
+    for i, row in enumerate(rows):
+        if int(row['trial']) != i or not np.isfinite(delays[i]) or delays[i] < 0:
+            raise ValueError(f'{folder}: invalid trial {i}')
+        for _, key, _ in series:
+            if row[key] not in ('0', '1') or (row[key] == '1' and not delays[i]):
+                raise ValueError(f'{folder}: inconsistent {key}')
+    groups = [delays[[r[key] == '1' for r in rows]] for _, key, _ in series]
+    fig, (hist, scatter) = plt.subplots(2, 1, figsize=(11, 7), height_ratios=[1.6, 1])
+    fig.subplots_adjust(left=.10, right=.965, top=.75, bottom=.095, hspace=.76)
+    fig.text(.055, .933, 'Transition latency    |    ' + title, size=17, weight='bold')
+    for i, ((name, _, color), group) in enumerate(zip(series, groups)):
+        desc = f'{name}   {group.size:,} / {len(rows):,} accepted'
+        if group.size:
+            desc += (f'     median {np.median(group):,.2f} µs'
+                     f'     range {group.min():,.2f} – {group.max():,.2f} µs')
+        fig.text(.055, .879 - i*.036, desc, size=11, color=color)
+
+    values = np.concatenate(groups)
+    if values.size:
+        width = 25 * max(1, math.ceil(np.ptp(values) / (25 * 80)))
+        left = int(values.min() // width)
+        n = max(5, int(values.max() // width) - left + 1)
+        # Always end strictly above max, including a maximum on a bin edge.
+        edges = (left + np.arange(n + 1, dtype=float)) * width
+        bar = width * .84 / len(groups)
+        for k, (group, (_, _, color)) in enumerate(zip(groups, series)):
+            counts, _ = np.histogram(group, bins=edges)
+            hist.bar(edges[:-1] + .08*width + k*bar, counts, width=bar, align='edge', color=color)
+        hist.set_title(f'Accepted trials   ·   shift(−1) filter   ·   {width:,} µs bins')
+        hist.set(xlabel='Detection delay (µs)', ylabel='Trials', xlim=(edges[0], edges[-1]))
+        hist.set_xticks(edges[::math.ceil(n/9)])
+        hist.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
+        hist.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
     else:
-        fig.text(560, 285, 'No accepted trials   ·   no latency distribution', 23, ORANGE, 'middle')
-    fig.text(38, 462, 'Recorded positive delays (µs)   ·   includes excluded trials where available', 16, INK)
-    if candidates:
-        low, high = min(v for _, v in candidates), max(v for _, v in candidates)
-        if low == high:
-            low, high = max(0, low-1), high+1
-        for j in range(3):
-            fig.line(106, 588-50*j, 1050, 588-50*j)
-            fig.text(99, 593-50*j, f'{low+(high-low)*j/2:,.2f}', 13, anchor='end')
-        for i, value in candidates:
-            fig.dot(106 + i*944/max(1,len(rows)-1), 588-100*(value-low)/(high-low), GREY, 1.8)
-        fig.text(106, 614, '0')
-        fig.text(1050, 614, len(rows)-1, anchor='end')
-        fig.text(578, 635, 'Trial index', anchor='middle')
+        message(hist, 'No accepted trials   ·   no latency distribution')
+
+    positive = np.flatnonzero(delays > 0)
+    scatter.set_title('Recorded positive delays   ·   includes excluded trials where available')
+    if positive.size:
+        scatter.scatter(positive, delays[positive], s=13, color=GREY, linewidths=0)
+        scatter.set(xlabel='Trial index', ylabel='Delay (µs)', xlim=(-.5, len(rows)-.5))
+        scatter.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
+        scatter.yaxis.set_major_locator(MaxNLocator(nbins=4))
     else:
-        fig.text(560, 553, 'No positive times retained', anchor='middle')
-    fig.save(folder / 'latency.svg')
+        message(scatter, 'No positive times retained')
+    save_figure(fig, folder, 'latency', plt)
 
 
 def read_trace(folder):
@@ -168,6 +177,7 @@ def read_trace(folder):
 def trace(folder):
     s = settings(folder)
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
+    plt, np = plot_modules()
     blocks = read_trace(folder)
     write_csv(folder / 'trace-blocks.csv', blocks)
     metrics = [('gadd_s','ADD throughput (GADD/s, including loop overhead)'),
@@ -199,48 +209,47 @@ def trace(folder):
         groups = bins[b]
         point = dict(begin_us=b*100, end_us=(b+1)*100, trials=len(groups))
         for key, _ in metrics:
-            point[key] = median(median(r[key] for r in g) for g in groups.values()) if groups else ''
+            per_trial = [np.median([r[key] for r in g]) for g in groups.values()]
+            point[key] = float(np.median(per_trial)) if per_trial else ''
         aggregate.append(point)
     write_csv(folder / 'trace-100us.csv', aggregate)
-    fig = Figure(f'Request response    |    {start:g} → {target:g} MHz    ·    CPU 2', 1000)
-    fig.text(38, 77, 'Grey   valid blocks, all trials         Orange   trial 0         Blue   100 µs window median across trials (n ≥ 5)')
-    fig.text(38, 104, 'Start within 5%   {}/10       Final 2 ms within 5%   {}/10       Minimum valid coverage   {:.1%}'.format(
-        sum(r['start_ok'] for r in summaries), sum(r['tail_ok'] for r in summaries),
-        min(r['valid_coverage'] for r in summaries)), 16, INK)
-    if not any(r['valid'] and r['block'] >= 0 for r in blocks):
-        fig.text(560, 133, 'No valid post-request blocks', 16, ORANGE, 'middle')
-    for i, (key,label) in enumerate(metrics):
-        top = 168 + 272*i
-        fig.text(38, top-22, label, 17, INK)
-        points = [((r['begin_us']+r['end_us'])/2000, r[key], r['trial']) for r in blocks if r['valid']]
-        values = [v for x,v,t in points if x >= -0.5]
+    fig, axes = plt.subplots(3, 1, figsize=(11, 9), sharex=True)
+    fig.subplots_adjust(left=.095, right=.96, top=.795, bottom=.09, hspace=.44)
+    fig.text(.055, .945, f'Request response    |    {start:g} → {target:g} MHz    ·    CPU 2',
+             size=17, weight='bold')
+    fig.text(.055, .902,
+             'Start within 5%   {}/10       Final 2 ms within 5%   {}/10       Minimum valid coverage   {:.1%}'.format(
+                 sum(r['start_ok'] for r in summaries), sum(r['tail_ok'] for r in summaries),
+                 min(r['valid_coverage'] for r in summaries)), size=11)
+    mid_ms = np.array([(r['begin_us']+r['end_us'])/2000 for r in blocks])
+    valid = np.array([bool(r['valid']) for r in blocks]) & (mid_ms >= -.5)
+    first = valid & np.array([r['trial'] == 0 for r in blocks])
+    supported = [p for p in aggregate if p['trials'] >= 5]
+    centers = [(p['begin_us']+50)/1000 for p in supported]
+    for ax, (key, label) in zip(axes, metrics):
+        values = np.array([r[key] for r in blocks])
+        ax.set_title(label)
+        ax.axvspan(-.5, 0, color='#f1f4f8')
+        ax.axvline(0, color=GREY, lw=1)
         if key == 'cycles_per_thread_us':
-            values.extend([start,target])
-        if not values:
-            fig.text(560, top+95, 'No valid blocks', anchor='middle')
-            continue
-        pad = max((max(values)-min(values))*.07, max(values)*.01, 1e-6)
-        low, high = min(values)-pad, max(values)+pad
-        def X(x):
-            return 108+(x+.5)*46
-        def Y(y):
-            return top+190*(high-y)/(high-low)
-        for j in range(5):
-            y = low+(high-low)*j/4
-            fig.line(X(-.5), Y(y), X(20), Y(y))
-            fig.text(100, Y(y)+5, f'{y:,.3f}' if i == 0 else f'{y:,.0f}', 14, anchor='end')
-        for x in range(0,21,2):
-            fig.line(X(x), top, X(x), top+190, GREY if not x else LIGHT)
-            fig.text(X(x), top+213, x, anchor='middle')
-        for x,y,t in sorted(points, key=lambda p: p[2], reverse=True):
-            if x >= -.5:
-                fig.dot(X(x), Y(y), LIGHT if t else ORANGE, 1.9 if t else 2.7)
-        for p in aggregate:
-            if p['trials'] >= 5:
-                fig.dot(X((p['begin_us']+50)/1000), Y(p[key]), BLUE, 2.3)
-    fig.text(575, 957, 'Time from request write completion (ms)   ·   negative times show the baseline', 17, INK, 'middle')
-    fig.text(575, 982, 'Block midpoint   ·   100 measurements per block   ·   missing windows are not interpolated', 14, GREY, 'middle')
-    fig.save(folder / 'trace-20ms.svg')
+            for level in (start, target):
+                ax.axhline(level, color=GREY, linestyle='--', lw=.8)
+        ax.scatter(mid_ms[valid], values[valid], s=10, color='#bdcbd6', linewidths=0,
+                   label='Valid blocks')
+        ax.scatter(mid_ms[first], values[first], s=14, color=ORANGE, linewidths=0,
+                   label='Trial 0')
+        ax.scatter(centers, [p[key] for p in supported], s=13, color=BLUE, linewidths=0,
+                   label='100 µs median across trials (n ≥ 5)')
+        if not np.any(valid & (mid_ms >= 0)):
+            ax.text(.5, .5, 'No valid post-request blocks', ha='center', va='center',
+                    transform=ax.transAxes, color=ORANGE)
+        ax.grid(axis='x', color='#ecf0f4', linewidth=.6)
+        ax.margins(y=.12)
+    axes[-1].set_xticks(np.arange(0, 21, 2))
+    axes[-1].set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
+    fig.legend(*axes[0].get_legend_handles_labels(), loc='upper left', ncols=3,
+               bbox_to_anchor=(.04, .89), markerscale=1.8, handletextpad=.3)
+    save_figure(fig, folder, 'trace-20ms', plt)
 
 
 def main():
@@ -250,6 +259,15 @@ def main():
     parser.add_argument('directory', type=Path, nargs='?')
     args = parser.parse_args()
     if args.check:
+        from io import BytesIO
+        import matplotlib
+        plt, np = plot_modules()
+        fig, ax = plt.subplots(figsize=(2, 1))
+        ax.plot(np.arange(2))
+        for fmt in ('svg', 'png'):
+            fig.savefig(BytesIO(), format=fmt)
+        plt.close(fig)
+        print(f'Plot check OK (Matplotlib {matplotlib.__version__}, NumPy {np.__version__})')
         return
     root = args.directory
     if not root or not root.is_dir():

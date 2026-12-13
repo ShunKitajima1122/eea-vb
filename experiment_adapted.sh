@@ -122,7 +122,7 @@ for strategy in "${methods[@]}";do
   if ((TRACE));then
    cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"
    grep -qx "TRACE_COMPLETE trials=10 start_khz=$start target_khz=$target duration_us=20000" "$dir/helper.log" || die 'Incomplete request trace'
-   bash "$ROOT/plot_results.sh" --validate "$dir"
+   bash "$ROOT/plot_results.sh" --offline --validate "$dir"
    printf 'state=complete\nmethod=request_trace_v1\npaper_equivalent=0\n' > "$dir/measurement-status.txt"
    printf '%s,%s,complete\n' "$strategy" "$direction" >> "$OUT/comparison.csv"
    active_dir=''
@@ -151,6 +151,6 @@ bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after"
 state=complete;((overall==0)) || state=no_samples
 printf 'state=%s\nmethod=%s\npaper_equivalent=0\nexit_status=%s\n' "$state" "$method" "$overall" > "$OUT/comparison-status.txt"
 finalized=1
-bash "$ROOT/plot_results.sh" "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
+bash "$ROOT/plot_results.sh" --offline "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
 echo "Comparison finished: $state. Review each condition's acceptance and restoration logs."
 exit "$overall"

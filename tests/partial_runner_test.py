@@ -8,6 +8,7 @@ runner=(root/'run_ftalat.sh').read_text();function='run_pair(){'+runner.split('r
 with tempfile.TemporaryDirectory(prefix='ftalat-partial-runner-') as td:
  base=Path(td);(base/'results').mkdir()
  for file in ('plot_results.sh','plot_results.py'):(base/file).write_bytes((root/file).read_bytes())
+ subprocess.run(['bash',str(base/'plot_results.sh'),'--check'],check=True,timeout=90)
  (base/'analyze_ftalat.sh').write_text((root/'analyze_ftalat.sh').read_text())
  (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir -- "$2";fi;shift;done\n')
  prefix=r'''

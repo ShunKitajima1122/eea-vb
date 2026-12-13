@@ -6,7 +6,7 @@
 
 ## 1. 版、CPU構成と作図環境を確認する
 
-[更新手順](GIT-SERVER-ja.md)に従ってmainを取得する。GitHubに直接接続できない場合は同資料のbundle転送を使う。以下の各節は同じ一般ユーザーのBashで順に実行し、エラーが出たら停止する。手順1ではCPU設定に書き込まない。uvはPATHか `~/.local/bin/uv` に必要。作図は既設のPython 3と標準ライブラリだけを使う。
+[更新手順](GIT-SERVER-ja.md)に従ってmainを取得する。GitHubに直接接続できない場合は同資料のbundle転送を使う。以下の各節は同じ一般ユーザーのBashで順に実行し、エラーが出たら停止する。手順1ではCPU設定に書き込まない。uvはPATHか `~/.local/bin/uv` に必要。初回はネットワークに接続して、uvで既設のPython 3用のMatplotlibとNumPyを取得する。測定後の作図はキャッシュを使いオフラインで行う。
 
 ```bash
 cd ~/eea/v-b/eea-vb
@@ -24,6 +24,7 @@ printf 'OUT=%s\n' "$OUT"
   sha256sum --quiet -c SHA256SUMS
   grep -q -- '--trace-20ms' experiment_adapted.sh
   bash plot_results.sh --check
+  bash plot_results.sh --offline --check
   bash run_ftalat.sh --cpu 2 --out "$OUT/pre"
   taskset -pc $$
   cat "$OUT/pre/cpufreq.txt"
@@ -108,6 +109,7 @@ bash run_ftalat.sh --install-helper &&
     grep -E 'MEASUREMENT|TRACE_COMPLETE|RESTORATION' "$d/helper.log"
     diff -u "$OUT/response/before/cpufreq.txt" "$d/after/cpufreq.txt"
     test -s "$d/trace-20ms.svg"
+    test -s "$d/trace-20ms.png"
     echo "$d/trace-20ms.svg"
     cat "$d/trace-trials.csv"
   done
@@ -119,7 +121,7 @@ bash run_ftalat.sh --install-helper &&
 
 ## 4. 図とCSVを読む
 
-各方向の `trace-20ms.svg` をブラウザで開く。横軸の0はCPUFreqの目標値書き込み完了直後のCLOCK_MONOTONIC_RAW。負の時刻は要求前で、図は−0.5 msから表示する。書き込み中は観測できない。各点はブロックの中点。灰色は全試行、橙は試行0、青は100 µs区間に5試行以上ある場合の中央値。
+各方向の `trace-20ms.svg` または `trace-20ms.png` を開く。横軸の0はCPUFreqの目標値書き込み完了直後のCLOCK_MONOTONIC_RAW。負の時刻は要求前で、図は−0.5 msから表示する。書き込み中は観測できない。各点はブロックの中点。灰色は全試行、橙は試行0、青は100 µs区間に5試行以上ある場合の中央値。
 
 - 上段はブロックの102,400加算を壁時計の経過nsで割った実行性能（GADD/s）。計時命令等を含む。
 - 中段はコアサイクル数をスレッドCPU時間（µs）で割った実効MHzの近似。読出し時刻のずれを含む。下段は1命令列当たりのΔTSCの中央値。42 tick刻みが残る場合は、平均や中段にも同時に変化が出るか確認する。
@@ -140,4 +142,4 @@ validはスレッドCPU時間/壁時計時間が0.90〜1.05、cyclesが正、ブ
 bash plot_results.sh "$OUT/response"
 ```
 
-同じ引数にV-B遅延実験の出力先や方向別ディレクトリを渡すと、`latency.svg` を再生成できる。元の生データは変更せず、図と20 ms用の派生CSVを更新する。作図だけが失敗した場合はuvと保存先を確認して再作図する。測定のやり直しは不要。
+同じ引数にV-B遅延実験の出力先や方向別ディレクトリを渡すと、`latency.svg` と `latency.png` を再生成できる。元の生データは変更せず、図と20 ms用の派生CSVを更新する。作図だけが失敗した場合はuvと保存先を確認して再作図する。測定のやり直しは不要。

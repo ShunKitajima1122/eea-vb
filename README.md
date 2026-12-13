@@ -16,7 +16,7 @@
 
 ## 遷移遅延の自動作図
 
-V-B遅延測定と自己テストにはPython 3とuv（PATHまたは `~/.local/bin/uv`）を使います。事前確認は `bash plot_results.sh --check` です。測定と復元の後、条件ごとに `latency.svg` を保存します。再作図は `bash plot_results.sh 結果ディレクトリ` です。[採用基準とグラフの見方](OPERATIONS-ja.md#v-bの自動作図)も確認してください。
+V-B遅延測定と自己テストにはPython 3とuv（PATHまたは `~/.local/bin/uv`）を使います。初回はネットワークに接続して `bash plot_results.sh --check` を実行します。uvがMatplotlibとNumPyを用意し、描画を確認します。測定と復元の後、条件ごとに `latency.svg` と `latency.png` を保存します。再作図は `bash plot_results.sh 結果ディレクトリ` です。[採用基準とグラフの見方](OPERATIONS-ja.md#v-bの自動作図)も確認してください。
 
 ## 高頻度要求の入口
 

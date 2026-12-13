@@ -5,7 +5,6 @@
 import argparse
 import csv
 import math
-from collections import Counter
 from pathlib import Path
 
 
@@ -58,16 +57,23 @@ def main():
     args = parser.parse_args()
     try:
         samples, total = read_samples(args.input, args.filter, args.metric)
-        bins = Counter(math.floor(value / args.bin_us) for value in samples)
     except (OSError, ValueError, OverflowError) as error:
         parser.error(str(error))
     try:
+        import numpy as np
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib.ticker import MaxNLocator
     except ImportError:
-        parser.error("matplotlib required: python3 -m pip install matplotlib")
+        parser.error("Run with uv run --no-project --with matplotlib --with numpy python plot_ftalat.py")
+    # Keep sparse bins even when a long tail spans millions of intervals.
+    with np.errstate(over='raise'):
+        try:
+            indices, counts = np.unique(np.floor(np.asarray(samples) / args.bin_us), return_counts=True)
+        except FloatingPointError:
+            parser.error("latency/bin width exceeds the numeric range")
+    bins = dict(zip(map(int, indices), map(int, counts)))
     args.out.mkdir(parents=True, exist_ok=False)
     minimum, maximum = min(samples), max(samples)
     with (args.out / "histogram.csv").open("w", newline="", encoding="utf-8") as stream:

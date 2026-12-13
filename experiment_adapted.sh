@@ -20,8 +20,8 @@ if [[ ${1:-} == --background-khz ]];then
  [[ $# -ge 2 && ( $2 == 1500000 || $2 == 2800000 ) ]] || { echo 'ERROR: background must be 1500000 or 2800000 kHz' >&2;exit 2; }
  BACKGROUND=$2;shift 2
 fi
-[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms ) ]] || {
- echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
+[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms ) ]] || {
+ echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--trace-20ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
 }
 if ((POST));then
  [[ $RT == 0 && $BACKGROUND == 1500000 && $1 == --wait-5ms && $(hostname -s) == epychost ]] ||
@@ -29,6 +29,17 @@ if ((POST));then
 fi
 ((EUID!=0)) || die 'Run without sudo; only guardian is privileged.'
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
+TRACE=0
+method=adapted_v9
+if [[ $1 == --trace-20ms ]];then
+ [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 && $(hostname -s) == epychost ]] ||
+  die '--trace-20ms requires epychost, normal scheduling, background 1500000 and no detector options'
+ [[ $(cat /sys/devices/system/cpu/online) == 0-15 ]] || die 'Expected all 16 CPUs online'
+ python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)' ||
+  die 'CPU2 and a separate control CPU must be available'
+ TRACE=1;methods=(trace-20ms);method=request_trace_v1
+fi
+bash "$ROOT/plot_results.sh" --check
 grep -q '^model name.*AMD EPYC 9175F' /proc/cpuinfo || die 'EPYC 9175F required'
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus freqdomain_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
@@ -53,8 +64,8 @@ bash "$ROOT/build_adapted_ftalat.sh"
 mkdir -m 0700 -- "$3";OUT=$(cd -- "$3" && pwd -P)
 finalized=0;active_dir=''
 on_exit(){ local rc=$?;if ((!finalized));then
- printf 'state=failed\nmethod=adapted_v9\npaper_equivalent=0\nexit_status=%s\n' "$rc" > "$OUT/comparison-status.txt"
- if [[ -n $active_dir ]];then printf 'state=failed\nmethod=adapted_v9\npaper_equivalent=0\n' > "$active_dir/measurement-status.txt";fi
+ printf 'state=failed\nmethod=%s\npaper_equivalent=0\nexit_status=%s\n' "$method" "$rc" > "$OUT/comparison-status.txt"
+ if [[ -n $active_dir ]];then printf 'state=failed\nmethod=%s\npaper_equivalent=0\n' "$method" > "$active_dir/measurement-status.txt";fi
 fi; }
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
@@ -72,11 +83,16 @@ if command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/a
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
 "$OUT/tsc_calibrate" 2 > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
 ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks ]] || die 'TSC calibration failed'
-printf 'version=9\nmethod=adapted_v9\npaper_equivalent=0\ntrials_per_condition=100\nmethods=%s\n' "${methods[*]}" > "$OUT/settings.txt"
-printf 'background_khz=%s\nrt_priority=%s\ncompare_median=%s\n' "$BACKGROUND" "$RT" "${#median_args[@]}" >> "$OUT/settings.txt"
-printf 'calibration_warmup_us=200000\ncalibration_blocks=100\ncalibration_block_samples=100\nreturn_deadline_us=100000\nguard_consecutive_blocks=3\nguard_gap_us=100\nfixed_wait_us=5000\nrandom_wait_us=[0,10000)\nbaseline_is_observational=1\n' >> "$OUT/settings.txt"
-if ((RT));then printf 'rt_runtime_us=%s\nrt_period_us=%s\n' "$runtime" "$period" >> "$OUT/settings.txt";fi
-if ((POST));then echo 'post_detection_us=5000' >> "$OUT/settings.txt";fi
+if ((TRACE));then
+ printf 'method=request_trace_v1\npaper_equivalent=0\ntrials_per_condition=10\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=30000\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\ntrace_us=20000\n' > "$OUT/settings.txt"
+ cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" && cmp "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" || die 'Static check restoration or CPU configuration mismatch'
+else
+ printf 'version=9\nmethod=%s\npaper_equivalent=0\ntrials_per_condition=100\nmethods=%s\n' "$method" "${methods[*]}" > "$OUT/settings.txt"
+ printf 'background_khz=%s\nrt_priority=%s\ncompare_median=%s\n' "$BACKGROUND" "$RT" "${#median_args[@]}" >> "$OUT/settings.txt"
+ printf 'calibration_warmup_us=200000\ncalibration_blocks=100\ncalibration_block_samples=100\nreturn_deadline_us=100000\nguard_consecutive_blocks=3\nguard_gap_us=100\nfixed_wait_us=5000\nrandom_wait_us=[0,10000)\nbaseline_is_observational=1\n' >> "$OUT/settings.txt"
+ if ((RT));then printf 'rt_runtime_us=%s\nrt_period_us=%s\n' "$runtime" "$period" >> "$OUT/settings.txt";fi
+ if ((POST));then echo 'post_detection_us=5000' >> "$OUT/settings.txt";fi
+fi
 printf 'strategy,direction,state\n' > "$OUT/comparison.csv"
 sudo -v
 overall=0
@@ -85,21 +101,33 @@ for strategy in "${methods[@]}";do
  for direction in forward reverse;do
   start=2800000;target=1500000;[[ $direction != reverse ]] || { start=1500000;target=2800000; }
   dir=$OUT/$strategy/$direction;mkdir -- "$dir";active_dir=$dir
-  printf 'method=adapted_v9\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$strategy" "$start" "$target" > "$dir/settings.txt"
-  child_args=("${median_args[@]}")
+  printf 'method=%s\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$method" "$strategy" "$start" "$target" > "$dir/settings.txt"
+  child_args=("$strategy" "$start" "$target")
+  if ((!TRACE));then
+   child_args+=("$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" "${median_args[@]}")
+  fi
   if ((POST));then child_args+=("$dir/post.csv");fi
   rc=0
   sudo -n -- "$HELPER" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
    --background-khz "$BACKGROUND" --rt-priority "$RT" --boost-off-all --watch-pid "$$" -- \
-   "$OUT/adapted_ftalat" "$strategy" "$start" "$target" "$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" "${child_args[@]}" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
+   "$OUT/adapted_ftalat" "${child_args[@]}" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
-  grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" && grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison'
+  grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" && grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison. See helper.log for Recovery needed and --recover PID'
   ((rc==0)) || die 'Measurement child failed; stop comparison'
   grep -qx "SCHEDULING requested_rt_priority=$RT" "$dir/helper.log" &&
    grep -Eq "^MEASUREMENT uid=[1-9][0-9]* euid=[1-9][0-9]* cpu=2 scheduler=$((RT>0)) priority=$RT " "$dir/helper.log" ||
    die 'Requested and observed scheduling do not match'
+  if ((TRACE));then
+   cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"
+   grep -qx "TRACE_COMPLETE trials=10 start_khz=$start target_khz=$target duration_us=20000" "$dir/helper.log" || die 'Incomplete request trace'
+   bash "$ROOT/plot_results.sh" --validate "$dir"
+   printf 'state=complete\nmethod=request_trace_v1\npaper_equivalent=0\n' > "$dir/measurement-status.txt"
+   printf '%s,%s,complete\n' "$strategy" "$direction" >> "$OUT/comparison.csv"
+   active_dir=''
+   continue
+  fi
   grep -qx "ADAPTED_COMPLETE trials=100 strategy=$strategy paper_equivalent=0 probe_rows=566" "$dir/helper.log" || die 'Incomplete pilot'
   grep -qx "ADAPTED_MODE version=9 strategy=$strategy start_khz=$start target_khz=$target trials=100 paper_equivalent=0" "$dir/helper.log" || die 'Wrong pilot mode'
   analysis_rc=0
@@ -114,14 +142,15 @@ for strategy in "${methods[@]}";do
    python3 -I -B "$ROOT/analyze_post.py" "$dir" || die 'Invalid post-detection trace; stop pilot'
   fi
   state=complete;if ((analysis_rc==2));then state=no_samples;overall=2;fi
-  printf 'state=%s\nmethod=adapted_v9\npaper_equivalent=0\n' "$state" > "$dir/measurement-status.txt"
+  printf 'state=%s\nmethod=%s\npaper_equivalent=0\n' "$state" "$method" > "$dir/measurement-status.txt"
   printf '%s,%s,%s\n' "$strategy" "$direction" "$state" >> "$OUT/comparison.csv"
   active_dir=''
  done
 done
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after"
 state=complete;((overall==0)) || state=no_samples
-printf 'state=%s\nmethod=adapted_v9\npaper_equivalent=0\nexit_status=%s\n' "$state" "$overall" > "$OUT/comparison-status.txt"
+printf 'state=%s\nmethod=%s\npaper_equivalent=0\nexit_status=%s\n' "$state" "$method" "$overall" > "$OUT/comparison-status.txt"
 finalized=1
+bash "$ROOT/plot_results.sh" "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
 echo "Comparison finished: $state. Review each condition's acceptance and restoration logs."
 exit "$overall"

@@ -153,6 +153,7 @@ trusted_path
 [[ -x $HELPER && ! -L $HELPER && $(stat -c %u "$HELPER") == 0 ]]||die 'Install the reviewed guardian using --install-helper'
 mode=$(stat -c %a "$HELPER");(( (8#$mode&06022)==0 ))||die 'Helper permissions are unsafe'
 [[ $("$HELPER" --version) == ftalat-privsep-3-background* ]]||die 'Wrong installed helper version; run --install-helper'
+if ((!FIXED_CONTROL));then bash "$ROOT/plot_results.sh" --check;fi
 build
 cmp -s -- "$ROOT/build/ftalat_cpufreq_helper" "$HELPER"||die 'Installed helper differs from this build; run --install-helper again'
 OUT=${OUT:-ftalat-results-$(date +%Y%m%d-%H%M%S)}
@@ -247,6 +248,7 @@ run_pair(){
  if ! bash "$ROOT/analyze_ftalat.sh" "$dir/raw.txt" "$ticks" "$dir";then
   printf 'state=failed\nchild_status=0\nfailure_phase=analysis\nplanned_trials=%s\nno_successful_latency_distribution=1\n' "$SAMPLES" > "$dir/measurement-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after-analysis-failure" || printf 'Could not save after-analysis-failure snapshot.\n' >&2
+  if [[ -s $dir/converted.csv ]];then bash "$ROOT/plot_results.sh" "$dir" || echo 'Plot failed' >&2;fi
   die "No usable complete rows; inspect rejection diagnostics and $dir/raw.txt"
  fi
  printf 'state=complete\nplanned_trials=%s\n' "$SAMPLES" > "$dir/measurement-status.txt"
@@ -255,4 +257,7 @@ if ((ALL));then
  for start in "${FREQS[@]}";do for target in "${FREQS[@]}";do [[ $start == "$target" ]]||run_pair "$start" "$target";done;done
 else run_pair "$FROM" "$TO";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu "$CPU" --out "$OUT/after"
+if ((!FIXED_CONTROL));then
+ bash "$ROOT/plot_results.sh" "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
+fi
 printf 'Complete. Compare %s/before/cpufreq.txt and %s/after/cpufreq.txt before returning the service to traffic.\n' "$OUT" "$OUT"

@@ -24,6 +24,7 @@ static uint64_t cycles_read(void){return test_case==9?0:fake_ns*(fake_khz?fake_k
 #define sync_rdtsc2(v) sync_rdtsc1(v)
 static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
+ if(test_case==14 && !(requests%2) && fake_ns-last_request<12000000)return 300-base;
  if(requests>=8){
   int target_phase=!((requests-8)%2);
   if(test_case==13 && target_phase && calls>1 && calls<=400)return base+20;
@@ -169,6 +170,32 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     assert [r['count'] for r in parse(p.directory/'median-summary.csv')[:4]]==['0','100','0','99']
     no_samples=run(2);assert analyze(no_samples).returncode==2
     shutil.copytree(no_samples.directory,fixture_dir/'no-samples')
+    # A delayed change in ADD timing, with independent fake PMU reads.
+    plot=runpy.run_path(str(root/'plot_results.py'))
+    plot['latency'](no_samples.directory)
+    assert 'No accepted trials' in (no_samples.directory/'latency.svg').read_text()
+    for start,target,direction in [('2800000','1500000','forward'),('1500000','2800000','reverse')]:
+        directory=fixture_dir/('trace-20ms-'+direction)
+        directory.mkdir()
+        proc=subprocess.run([str(binary),'trace-20ms',start,target],
+            env=dict(os.environ,ADAPTED_TEST_CASE='14',TEST_BACKGROUND='1500000'),
+            capture_output=True,text=True,timeout=10,check=True)
+        assert 'TEST_REQUESTS=20' in proc.stderr and 'TRACE_COMPLETE trials=10' in proc.stderr
+        raw=directory/'probe.csv'
+        raw.write_text(proc.stdout)
+        blocks=plot['read_trace'](directory)
+        for trial in range(10):
+            run=[r for r in blocks if r['trial']==trial]
+            assert run[0]['block']==-5 and run[4]['end_us']<=-2
+            assert run[5]['write_us']==3 and 0<=run[5]['begin_us']<5
+            assert run[-2]['end_us']<20000<=run[-1]['end_us']
+            assert run[0]['median_ticks']==run[5]['median_ticks']!=run[-1]['median_ticks']
+        for bad in ('\n'.join(proc.stdout.splitlines()[:-1]),proc.stdout.replace('\n0,0,','\n0,1,',1)):
+            raw.write_text(bad)
+            try:plot['read_trace'](directory)
+            except ValueError:pass
+            else:raise AssertionError('bad trace accepted')
+        raw.write_text(proc.stdout)
     # Integration uses this module's temporary fixture directory below.
     runpy.run_path(str(root/'tests/adapted_wrapper_test.py'))['check'](root,fixture_dir,base/'wrapper')
 

@@ -225,7 +225,80 @@ static void run_pilot(void) {
         t->wait_us=random_wait();active_us(t->wait_us);
     }
 }
+/* Continuous observation, independent of the v9 hit/return detector.
+ * Keep the original ADD loop and collect_samples counter boundaries. */
+#define TRACE_PRE 5
+#define TRACE_CAP 768
+#define TRACE_NS 20000000ULL
+struct trace_block {
+    struct row window;
+    unsigned long ticks[BLOCK_N];
+};
+struct request_trace {
+    uint64_t before,done;
+    int count;
+    struct trace_block blocks[TRACE_CAP];
+};
+
+static void trace_next(struct request_trace *t) {
+    if(t->count==TRACE_CAP)ftalat_abort("20 ms trace capacity exceeded");
+    struct trace_block *b=&t->blocks[t->count++];
+    b->window=(struct row){0};
+    collect_samples(&b->window,BLOCK_N,0,0);
+    memcpy(b->ticks,samples,sizeof(b->ticks));
+}
+
+static int trace_requests(unsigned start,unsigned target) {
+    if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
+        ftalat_abort("20 ms trace requires normal scheduling and frequency descriptor");
+    struct request_trace *data=malloc(TRIALS*sizeof(*data));
+    if(!data)ftalat_abort("cannot allocate 20 ms traces");
+    /* Touch all pages before the first request. */
+    for(size_t i=0;i<TRIALS*sizeof(*data);i+=4096)((volatile char *)data)[i]=0;
+    for(unsigned i=0;i<TRIALS;i++) {
+        struct request_trace *t=&data[i];
+        t->count=0;
+        request_frequency(start);waitCurFreq(cpu,start);active_us(30000);
+        verify_environment();
+        for(int j=0;j<TRACE_PRE;j++)trace_next(t);
+        t->before=now_ns(CLOCK_MONOTONIC_RAW);
+        t->done=request_frequency(target);
+        do {
+            trace_next(t);
+        } while(t->blocks[t->count-1].window.end_ns-t->done<TRACE_NS);
+        verify_environment();
+    }
+    closeFreqSetterFiles();
+    printf("trial,block,write_begin_ns,write_done_ns,begin_ns,end_ns,thread_ns,cycles");
+    for(unsigned k=0;k<BLOCK_N;k++)printf(",ticks_%u",k);
+    putchar('\n');
+    for(unsigned i=0;i<TRIALS;i++) {
+        const struct request_trace *t=&data[i];
+        for(int j=0;j<t->count;j++) {
+            const struct trace_block *b=&t->blocks[j];
+            const struct row *r=&b->window;
+            printf("%u,%d,%llu,%llu,%llu,%llu,%llu,%llu",i,j-TRACE_PRE,
+                   (unsigned long long)t->before,(unsigned long long)t->done,
+                   (unsigned long long)r->start_ns,(unsigned long long)r->end_ns,
+                   (unsigned long long)r->cpu_ns,(unsigned long long)r->cycles);
+            for(unsigned k=0;k<BLOCK_N;k++)printf(",%lu",b->ticks[k]);
+            putchar('\n');
+        }
+    }
+    free(data);
+    if(fflush(stdout) || ferror(stdout))ftalat_abort("20 ms trace output failed");
+    fprintf(stderr,"TRACE_COMPLETE trials=%u start_khz=%u target_khz=%u duration_us=20000\n",
+            TRIALS,start,target);
+    return 0;
+}
+
 int main(int argc,char **argv) {
+    if(argc==4 && !strcmp(argv[1],"trace-20ms") &&
+       ((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
+        (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
+        cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
+        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]));
+    }
     const char *post_path=NULL;
     if(argc==10 && !strcmp(argv[1],"wait-5ms") && !strcmp(argv[7],"1500000") &&
        !strcmp(argv[8],"--compare-median"))post_path=argv[--argc];

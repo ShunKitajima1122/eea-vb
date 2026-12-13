@@ -7,6 +7,7 @@ root=Path(__file__).resolve().parents[1]
 runner=(root/'run_ftalat.sh').read_text();function='run_pair(){'+runner.split('run_pair(){',1)[1].split('\nif ((ALL));then',1)[0]
 with tempfile.TemporaryDirectory(prefix='ftalat-partial-runner-') as td:
  base=Path(td);(base/'results').mkdir()
+ for file in ('plot_results.sh','plot_results.py'):(base/file).write_bytes((root/file).read_bytes())
  (base/'analyze_ftalat.sh').write_text((root/'analyze_ftalat.sh').read_text())
  (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir -- "$2";fi;shift;done\n')
  prefix=r'''
@@ -58,6 +59,7 @@ sudo(){
  assert 'state=failed' in status and 'child_status=0' in status and 'failure_phase=analysis' in status
  assert (base/'results-zeros/after-analysis-failure').is_dir()
  assert (pair/'trial-diagnostics.csv').read_text().splitlines()==['trial,accepted,reason_mask','0,0,4','1,0,4','2,0,4']
+ assert 'No accepted trials' in (pair/'latency.svg').read_text()
  assert 'raw_valid,3,0,' in (pair/'summary.csv').read_text()
  assert (pair/'calibration-samples.csv').read_text().splitlines()==[
   'phase,requested_khz,sample_index,ticks','target,1500000,0,2054','start,2800000,0,1101']

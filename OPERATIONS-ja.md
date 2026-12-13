@@ -487,26 +487,33 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 
 `static-status.txt`の`diagnostic_complete`は全6段階の採取・復元完了を示す。要求と実効周波数の一致を合格条件にしていないため、800 MHz要求で約1200 MHzでも診断を完了できる。`summary.csv`と各段階の`turbostat.txt`、`helper.log`、`windows.csv`を照合して判断する。復元未確認または途中失敗では後続段階を開始しない。Intel実機での動作は利用者の実行結果で確認する。
 
+## V-Bの自動作図
+
+通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` を保存する。固定対照と部分取得の結果は対象外。新しい[20 ms観測](EPYCHOST-20MS-ja.md)は専用の `trace-20ms.svg` を作る。
+
+- 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvから `uv run --offline --no-project` でPython 3を実行する。標準ライブラリのみで、GUIやパッケージの取得は不要。自己テストにもuvを用意する。
+- 横軸は書き込み後の検出遅延 short_us、縦軸は採用試行数。著者のshift(−1)フィルター（converted.csvのauthor_filter）を表示し、median-comparison.csvがあればauthor_shift_minus_1とmedian_shift_minus_1を並べる。ヒストグラムは左端を含み右端を含まない。幅は25 µsを基本に、範囲が広い場合は25 µsの整数倍にまとめて図に記載する。
+- 下段は保存されている正の検出時間を試行順に表示する。比較用データには棄却候補も含まれる。0に置換された値を遅延0として扱わない。採用0件では分布なしと表示し、測定の終了コードや元の集計は変えない。
+- 図の再生成は `bash plot_results.sh "$OUT"`。出力先から2階層下までを検索する。図だけの失敗では測定ログを保全し、復元状態と集計の確認後に再作図する。
+
 ## V-Bのヒストグラムを保存済み結果から作る
 
 `plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。描画用のPython環境にmatplotlibが必要。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
 
 ```bash
-python3 -m venv "$HOME/eea/v-b/plot-venv"
-"$HOME/eea/v-b/plot-venv/bin/python" -m pip install matplotlib
+export PATH="$HOME/.local/bin:$PATH"
 
 OUT=/home/user/eea/v-b/results/intel-ftalat-xeonhost.sOUzDD
-PLOT_PY="$HOME/eea/v-b/plot-venv/bin/python"
 for direction in down up; do
   if [ "$direction" = down ]; then
     pair=2800000-to-1500000
   else
     pair=1500000-to-2800000
   fi
-  "$PLOT_PY" plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+  uv run --no-project --with matplotlib python plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-paper-25us" --bin-us 25 \
     --zoom-max-us 100 --title "xeonhost $pair kHz"
-  "$PLOT_PY" plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
+  uv run --no-project --with matplotlib python plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-detail-1us" --bin-us 1 \
     --zoom-max-us 100 --title "xeonhost $pair kHz"
 done

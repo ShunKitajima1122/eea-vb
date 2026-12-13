@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Wrapper integration driven by actual fake-C output from adapted_test.py."""
 import hashlib
+import csv
+import xml.etree.ElementTree as ET
 import os
 import subprocess
 from pathlib import Path
@@ -11,6 +13,7 @@ def check(root, fixtures, base):
     (sysroot/'cpu2/topology').mkdir(parents=True);(sysroot/'cpu2/cpufreq').symlink_to(policy)
     for name in ('related_cpus','affected_cpus','freqdomain_cpus'):(policy/name).write_text('2\n')
     (sysroot/'cpu2/topology/thread_siblings_list').write_text('2\n')
+    (sysroot/'online').write_text('0-15\n')
     (base/'cpuinfo').write_text('model name : AMD EPYC 9175F 16-Core Processor\n')
     (base/'boot_id').write_text('fake-boot\n');(base/'build').mkdir();(base/'bin').mkdir()
     def executable(path,text):path.write_text(text);path.chmod(0o755)
@@ -44,13 +47,19 @@ exec "$@"
     executable(base/'bin/objdump','#!/usr/bin/env bash\necho fake-disassembly\n')
     (base/'run_ftalat.sh').write_text('[[ $1 == --build-only ]]\n')
     (base/'build_adapted_ftalat.sh').write_text('exit 0\n')
-    (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir "$2";break;fi;shift;done\n')
+    (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir "$2";touch "$2/cpufreq.txt";break;fi;shift;done\n')
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=4000 >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
-[[ $7 == ${TEST_BACKGROUND:-1500000} ]] || exit 93
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
+if [[ $1 == trace-20ms ]];then
+ [[ $# == 3 ]] || exit 94
+ cat "$source_dir/probe.csv"
+ echo "TRACE_COMPLETE trials=10 start_khz=$2 target_khz=$3 duration_us=20000" >&2
+ exit 0
+fi
+[[ $7 == ${TEST_BACKGROUND:-1500000} ]] || exit 93
 if [[ ${8:-} == --compare-median ]];then source_dir="$TEST_FIXTURES/dual-$direction";fi
 if [[ ${TEST_NO_SAMPLES:-0} == 1 && $1 == iqr-stable && $direction == forward ]];then source_dir="$TEST_FIXTURES/no-samples";fi
 cat "$source_dir/probe.csv"
@@ -62,7 +71,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -70,6 +79,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     text=text.replace('for directory in / /usr /usr/local /usr/local/libexec;do','for directory in "$ROOT";do')
     text=text.replace('/proc/sys/kernel/sched_rt_runtime_us',str(base/'budget'))
     text=text.replace('/proc/sys/kernel/sched_rt_period_us',str(base/'period'))
+    text=text.replace('a=os.sched_getaffinity(0)','a={0,2}')
     wrapper=base/'experiment_adapted.sh';wrapper.write_text(text)
     checkdir=base/'check';checkdir.mkdir()
     identity=subprocess.check_output(['uname','-r'],text=True)+'fake-boot\n'
@@ -85,9 +95,29 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     def dual(name,rt,observed):
         return subprocess.run(['bash',str(wrapper),'--rt-priority',rt,'--compare-median','--wait-5ms',str(checkdir),str(base/name)],
             env=dict(env,TEST_RT=rt,OBSERVED_RT=observed),capture_output=True,text=True,timeout=30)
+    for sub in ('before','after'):
+        (checkdir/sub).mkdir()
+        (checkdir/sub/'cpufreq.txt').touch()
+    (checkdir/'after/cpufreq.txt').write_text('unrestored')
+    p=run('reject-check','--trace-20ms')
+    assert p.returncode and not (base/'called').exists()
+    (checkdir/'after/cpufreq.txt').write_text('')
+    p=run('request','--trace-20ms')
+    assert p.returncode==0,(p.stderr,p.stdout)
+    for d in ('forward','reverse'):
+        folder=base/'request/trace-20ms'/d
+        ET.parse(folder/'trace-20ms.svg')
+        with (folder/'trace-trials.csv').open() as stream:
+            trials=list(csv.DictReader(stream))
+        assert len(trials)==10 and all(r['start_ok']==r['tail_ok']=='1' for r in trials)
+        assert len((folder/'trace-100us.csv').read_text().splitlines())==201
+    p=subprocess.run(['bash',str(wrapper),'--rt-priority','99','--trace-20ms',str(checkdir),str(base/'bad-rt')],
+                     env=env,capture_output=True,text=True)
+    assert p.returncode and not (base/'bad-rt').exists()
     for rt in ('0','99'):
         name='dual-'+rt
         p=dual(name,rt,rt);assert p.returncode==0,p.stderr
+        ET.parse(base/name/'wait-5ms/reverse/latency.svg')
         assert ('rt_priority='+rt) in (base/name/'conditions.txt').read_text()
         assert 'rt_priority=0' in (base/name/'check-conditions.txt').read_text()
         assert 'median_shift_minus_1,100,99,' in (base/name/'wait-5ms/reverse/median-summary.csv').read_text()
@@ -109,6 +139,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert 'state=complete' in (base/'complete/comparison-status.txt').read_text()
     p=run('no-samples',TEST_NO_SAMPLES='1');assert p.returncode==2,(p.stdout,p.stderr)
     assert len((base/'no-samples/comparison.csv').read_text().splitlines())==5
+    ET.parse(base/'no-samples/iqr-stable/forward/latency.svg')
     assert 'state=no_samples' in (base/'no-samples/comparison-status.txt').read_text()
     for name,extra in (('restore-failed',{'TEST_RESTORE_FAIL':'1'}),('child-failed',{'TEST_CHILD_FAIL':'1'}),('corrupt',{'TEST_CORRUPT':'1'})):
         calls=(base/'called').read_text().count('called')

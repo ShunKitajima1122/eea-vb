@@ -149,6 +149,7 @@ else
 fi
 for f in "$FROM" "$TO";do [[ -z $f ]] || ((f>=LOW && f<=HIGH)) || die "Frequency $f is outside current policy bounds";done
 [[ -z $FROM || $FROM != "$TO" ]]||die 'Need different frequencies'
+python3 -I -B "$ROOT/cpu_identity.py" x86 "$CPU"
 trusted_path
 [[ -x $HELPER && ! -L $HELPER && $(stat -c %u "$HELPER") == 0 ]]||die 'Install the reviewed guardian using --install-helper'
 mode=$(stat -c %a "$HELPER");(( (8#$mode&06022)==0 ))||die 'Helper permissions are unsafe'

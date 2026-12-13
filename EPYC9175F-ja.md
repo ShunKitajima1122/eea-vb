@@ -1,4 +1,4 @@
-# epychost｜EPYC 9175F の優先度比較実験
+# EPYC 9175F の優先度比較実験
 
 ## 目的と範囲
 
@@ -17,7 +17,7 @@
 
 ## 1. 使用版の準備
 
-epychostで一般ユーザーのBashから実行する。以下の各節は同じシェルを使う。既存の作業に変更があれば更新前に停止する。ローカル結果はGitに追加しない。
+EPYC 9175Fで一般ユーザーのBashから実行する。以下の各節は同じシェルを使う。既存の作業に変更があれば更新前に停止する。ローカル結果はGitに追加しない。
 
 ```bash
 cd ~/eea/v-b/eea-vb
@@ -30,10 +30,10 @@ git remote get-url origin
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
   test "$(git branch --show-current)" = main
   test -z "$(git status --porcelain)"
   git pull --ff-only origin main
+  python3 -I -B cpu_identity.py epyc9175f 2
   git rev-parse HEAD
   sha256sum --quiet -c SHA256SUMS
   bash -n experiment_adapted.sh
@@ -47,12 +47,12 @@ git remote get-url origin
 
 ```bash
 mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/epychost-scheduling.XXXXXXXX")
+OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc9175f-scheduling.XXXXXXXX")
 printf 'OUT=%s\n' "$OUT"
 (
   set -eu
   test -n "$OUT" && test -d "$OUT"
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   git rev-parse HEAD > "$OUT/git-commit.txt"
   bash run_ftalat.sh --cpu 2 --out "$OUT/pre"
   cat "$OUT/pre/cpufreq.txt"
@@ -79,7 +79,7 @@ for i in range(16):
         assert str(f) in (p/'scaling_available_frequencies').read_text().split()
         assert int((p/'scaling_min_freq').read_text()) <= f <= int((p/'scaling_max_freq').read_text())
     assert Path(f'/dev/cpu/{i}/msr').is_char_device()
-print('epychost topology and frequencies OK')
+print('EPYC 9175F topology and frequencies OK')
 PY
   cat /proc/sys/kernel/sched_rt_{runtime,period}_us
   bash run_ftalat.sh --self-test
@@ -112,7 +112,7 @@ bash run_ftalat.sh --install-helper &&
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
   bash experiment_background_low.sh --check "$OUT/check"
   grep -E 'STATIC_STAGE|STATIC_CHECK|RESTORATION' "$OUT/check/helper.log"
@@ -126,9 +126,9 @@ bash run_ftalat.sh --install-helper &&
 ## 5. 通常優先度の予備測定
 
 ```bash
-run_epychost_pilot() (
+run_epyc9175f_pilot() (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
   local rt=$1 dest="$OUT/rt$1" rc=0
   bash experiment_adapted.sh --rt-priority "$rt" --compare-median --wait-5ms \
@@ -142,7 +142,7 @@ run_epychost_pilot() (
     cat "$d/median-summary.csv"
   done
 )
-run_epychost_pilot 0
+run_epyc9175f_pilot 0
 ```
 
 両方向で `scheduler=0 priority=0`、`BOOST_RESTORATION errors=0`、`HELPER_RESTORATION errors=0 child_status=0` と設定差分なしを確認する。終了値2で `state=no_samples` はCI方式のフィルタ後の採用が0件の条件があることを表す。中央値方式の件数を別に見る。
@@ -152,7 +152,7 @@ run_epychost_pilot 0
 前節の正常終了・復元と、CPU2でのFIFO 99使用許可を確認後に実行する。RT帯域を拡大しない。定常確認はRT0のまま共用し、測定だけを変更する。
 
 ```bash
-run_epychost_pilot 99
+run_epyc9175f_pilot 99
 ```
 
 両方向で `scheduler=1 priority=99` と復元成功を確認する。ログが一致しない場合はスクリプトが停止する。出力先の再使用は不可。

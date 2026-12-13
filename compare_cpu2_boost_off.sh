@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Controlled comparison for epychost CPU2 only. Run as the experiment user.
+# Controlled comparison for EPYC 9175F CPU2 only. Run as the experiment user.
 set -Eeuo pipefail
 export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -12,6 +12,7 @@ run_pid='' changed=0
 fail(){ printf 'ERROR: %s\n' "$*" >&2;exit 1; }
 ((EUID!=0)) || fail 'Run without sudo. Only writes to the CPU2 boost attribute use sudo.'
 [[ $# -le 1 ]] || fail 'Usage: bash compare_cpu2_boost_off.sh [NEW_RESULT_DIRECTORY]'
+python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
 [[ -f $ROOT/run_ftalat.sh ]] || fail 'Place this script beside the v4 run_ftalat.sh.'
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == "$POLICY" ]] || fail 'CPU2 does not map to policy2.'
 [[ $(cat "$POLICY/scaling_driver") == acpi-cpufreq ]] || fail 'Expected acpi-cpufreq.'

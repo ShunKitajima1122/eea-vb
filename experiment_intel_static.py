@@ -6,6 +6,7 @@ import csv
 import math
 import os
 from pathlib import Path
+import runpy
 import shutil
 import statistics
 import subprocess
@@ -107,10 +108,13 @@ def main():
     args = parser.parse_args()
     if os.getuid() == 0:
         parser.error('run as the regular experiment user')
+    try:
+        print(runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](2, 'e2136'))
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    if not {0, 2}.issubset(os.sched_getaffinity(0)):
+        parser.error('requires CPU0 and CPU2 allowed')
     build()
-    vendor = Path('/proc/cpuinfo').read_text()
-    if 'GenuineIntel' not in vendor or not {0, 2}.issubset(os.sched_getaffinity(0)):
-        parser.error('requires Intel host with CPU0 and CPU2 allowed')
     policy = Path('/sys/devices/system/cpu/cpu2/cpufreq')
     if read(policy/'scaling_driver') not in ('intel_cpufreq', 'acpi-cpufreq'):
         parser.error('requires a userspace-capable Intel CPUFreq driver')
@@ -137,7 +141,7 @@ def main():
             raise RuntimeError('install the current guardian: bash run_ftalat.sh --install-helper')
         subprocess.run(['sudo', '-v'], check=True)
         with (out/'environment.txt').open('w') as stream:
-            subprocess.run(['uname', '-a'], stdout=stream, check=True)
+            subprocess.run(['uname', '-srm'], stdout=stream, check=True)
             subprocess.run(['lscpu'], stdout=stream, check=True)
         for name in ('status', 'no_turbo', 'min_perf_pct', 'max_perf_pct'):
             path = Path('/sys/devices/system/cpu/intel_pstate')/name

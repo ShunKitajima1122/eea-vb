@@ -14,10 +14,10 @@ def check(root, fixtures, base):
     for name in ('related_cpus','affected_cpus','freqdomain_cpus'):(policy/name).write_text('2\n')
     (sysroot/'cpu2/topology/thread_siblings_list').write_text('2\n')
     (sysroot/'online').write_text('0-15\n')
-    (base/'cpuinfo').write_text('model name : AMD EPYC 9175F 16-Core Processor\n')
+    (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\nmodel name : AMD EPYC 9175F 16-Core Processor\n')
+    (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo',str(base/'cpuinfo')))
     (base/'boot_id').write_text('fake-boot\n');(base/'build').mkdir();(base/'bin').mkdir()
     def executable(path,text):path.write_text(text);path.chmod(0o755)
-    executable(base/'bin/hostname','#!/bin/bash\necho epychost\n')
     (base/'budget').write_text('950000\n')
     (base/'period').write_text('1000000\n')
     helper=base/'helper'
@@ -48,13 +48,18 @@ exec "$@"
     (base/'run_ftalat.sh').write_text('[[ $1 == --build-only ]]\n')
     (base/'build_adapted_ftalat.sh').write_text('exit 0\n')
     (base/'production_cpu_preflight.sh').write_text('while (($#));do if [[ $1 == --out ]];then mkdir "$2";touch "$2/cpufreq.txt";break;fi;shift;done\n')
-    executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=4000 >&2\n')
+    executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
-if [[ $1 == trace-20ms ]];then
- [[ $# == 3 ]] || exit 94
+if [[ $1 == trace-20ms || $1 == grid-latency ]];then
+ if [[ $1 == grid-latency ]];then
+  [[ $# == 4 ]] || exit 94
+  cp "$source_dir/grid-control.csv" "$4" || exit 95
+ else
+  [[ $# == 3 ]] || exit 94
+ fi
  cat "$source_dir/probe.csv"
  echo "TRACE_COMPLETE trials=10 start_khz=$2 target_khz=$3 duration_us=20000" >&2
  exit 0
@@ -71,7 +76,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -102,6 +107,24 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     p=run('reject-check','--trace-20ms')
     assert p.returncode and not (base/'called').exists()
     (checkdir/'after/cpufreq.txt').write_text('')
+    assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
+    assert not (base/'called').exists()
+    p=run('grid','--grid-latency')
+    assert p.returncode==0,(p.stderr,p.stdout)
+    for d in ('forward','reverse'):
+        folder=base/'grid/grid-latency'/d
+        ET.parse(folder/'grid-latency.svg')
+        with (folder/'grid-trials.csv').open() as stream:
+            trials=list(csv.DictReader(stream))
+        assert len(trials)==10 and all(t['accepted']=='1' and 11900<float(t['arrival_us'])<12200
+            and float(t['confirmed_us'])<float(t['validation_end_us']) for t in trials)
+        with (folder/'trace-blocks.csv').open() as stream:
+            first=next(csv.DictReader(stream))
+            assert float(first['execution_ns'])==float(first['mean_ticks'])/4.2
+    cpuinfo=(base/'cpuinfo').read_text()
+    (base/'cpuinfo').write_text(cpuinfo.replace('model : 2','model : 3'))
+    assert run('bad-model','--grid-latency').returncode and not (base/'bad-model').exists()
+    (base/'cpuinfo').write_text(cpuinfo)
     p=run('request','--trace-20ms')
     assert p.returncode==0,(p.stderr,p.stdout)
     for d in ('forward','reverse'):

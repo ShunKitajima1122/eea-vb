@@ -1,6 +1,6 @@
 # 実行と復元の手順
 
-対象：epychost / EPYC 9175F、CPU2、acpi-cpufreq、SMTをUEFIで無効にした構成。ヘルパーの先頭行は`ftalat-privsep-3-background`。既存のv3ヘルパーが今回のビルドと一致すれば、v9での再インストールは不要。
+対象：EPYC 9175F、CPU2、acpi-cpufreq、SMTをUEFIで無効にした構成。ヘルパーの先頭行は`ftalat-privsep-3-background`。既存のv3ヘルパーが今回のビルドと一致すれば、v9での再インストールは不要。
 
 ## 1. 実験時間と初期状態
 
@@ -342,11 +342,12 @@ bash experiment_background_low.sh --diagnose \
 
 `--calibration-warmup-us N` は各周波数の校正で `waitCurFreq()` が戻った直後に、著者の測定ループを指定時間だけ回す。単位はµs、既定は0、範囲は0～1000000。ウォームアップの値は校正に含めず、その後の連続10,000サンプルを従来の式で集計する。本試行の計時、100サンプルの検証、試行間のランダム待機は従来どおり。
 
-`wcx31` のCPU2で、実験枠内に背景1.5 GHz要求、RT0、下降100試行を比較する。例では各条件を3回ずつ、順序を変えて実行する。既存の通常ヘルパーがビルドと一致している場合、再設置は不要。
+`Xeon Gold 6326` のCPU2で、実験枠内に背景1.5 GHz要求、RT0、下降100試行を比較する。例では各条件を3回ずつ、順序を変えて実行する。既存の通常ヘルパーがビルドと一致している場合、再設置は不要。
 
 ```bash
 mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-cal-warmup.XXXXXX")
+python3 -I -B cpu_identity.py gold6326 2 || exit 1
+OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-cal-warmup.XXXXXX")
 printf 'OUT=%s\n' "$OUT"
 git rev-parse HEAD > "$OUT/git-commit.txt"
 i=0
@@ -376,7 +377,7 @@ done
 
 採用0件による解析失敗でも、子プロセスと復元が正常なら比較を続ける。その他の失敗では停止する。各条件の `calibration-samples.csv` は目標側・開始側各10,000行の取得順データ（`sample_index` は0始まり）。失敗時は取得済みの分だけ残る場合がある。`trial-diagnostics.csv` と突き合わせ、校正の冒頭と後半の分布、校正信頼区間、到達後のブロック平均、棄却数を比較する。採用率が安定した条件では `summary.csv` と `converted.csv` で遅延分布も確認する。ウォームアップありの結果には校正手順の変更を明記する。
 
-### wcx31の固定1.5 GHz対照
+### Xeon Gold 6326の固定1.5 GHz対照
 
 背景1.5 GHz要求、CPU2、RT0で、測定側も1.5 GHzを一度だけ要求する。
 `--from-khz 2800000` は既存ヘルパーと共通の入力検査用で、2.8 GHzを要求する処理には使わない。
@@ -388,7 +389,8 @@ cd "$HOME/eea/v-b/eea-vb"
 git pull --ff-only
 bash ./run_ftalat.sh --self-test
 mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-fixed1500.XXXXXX")
+python3 -I -B cpu_identity.py gold6326 2 || exit 1
+OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-fixed1500.XXXXXX")
 printf 'OUT=%s\n' "$OUT"
 git rev-parse HEAD > "$OUT/git-commit.txt"
 
@@ -415,7 +417,7 @@ done
 各回の `fixed-reference.csv` に校正CIと採取区間全体のサイクル／スレッドCPU時間、`fixed-blocks.csv` に検証ブロックのCIと重なり、`fixed-samples.csv` に両段階の生値を保存する。
 時刻ありでは大きな値の行間で `tsc_after` の差を取り、`tsc.txt` の `tsc_ticks_per_us` で割って間隔をµsに換算する。ブロックの重なりが0件でも診断は完了であり、遷移遅延は出力しない。
 
-### wcx31で著者式と中央値方式を同じ遷移試行で比較
+### Xeon Gold 6326で著者式と中央値方式を同じ遷移試行で比較
 
 `--compare-median` は2〜100,000試行に対応する。計時、周波数要求、最初の到達検出、復帰待ちを共通にし、到達後と復帰後に取得した各100サンプルから試行終了後に採否を比較する。測定中はΔTSCを原則16ビットで保持し、65,535 ticksを超える値を含むブロックは元の精度で保存する。測定後に各ブロックの中央2値を求め、両ブロックの中央2値、時刻差、著者判定の棄却理由を1試行1行で記録する。詳細な試行診断CSVは先頭256件で、比較CSVと判定別集計は全件を対象とする。
 
@@ -426,7 +428,8 @@ cd "$HOME/eea/v-b/eea-vb"
 git pull --ff-only
 bash ./run_ftalat.sh --self-test
 mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/wcx31-median-pilot.XXXXXX")
+python3 -I -B cpu_identity.py gold6326 2 || exit 1
+OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-median-pilot.XXXXXX")
 git rev-parse HEAD > "$OUT/git-commit.txt"
 printf 'OUT=%s\n' "$OUT"
 
@@ -468,7 +471,7 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 
 ## Intelの800 MHz要求を固定負荷で診断する
 
-`experiment_intel_static.py`はxeonhostのCPU2で、3300→800→1000→1200→1500→3300 MHzを各段階の固定要求として調べる。背景の全active policyは800 MHz要求、測定スレッドはFIFO99。SMT相方も背景policyに含む。各段階は既存の通常ヘルパーが設定を保存・復元する。全サーバーの実験時間を確保し、他の測定を終了してから実行する。Turbo/HWP/RT帯域制限は事前の値を使い、Boost用のAMD MSRにはアクセスしない。
+`experiment_intel_static.py`はXeon E-2136のCPU2で、3300→800→1000→1200→1500→3300 MHzを各段階の固定要求として調べる。背景の全active policyは800 MHz要求、測定スレッドはFIFO99。SMT相方も背景policyに含む。各段階は既存の通常ヘルパーが設定を保存・復元する。全サーバーの実験時間を確保し、他の測定を終了してから実行する。Turbo/HWP/RT帯域制限は事前の値を使い、Boost用のAMD MSRにはアクセスしない。
 
 ```bash
 bash run_ftalat.sh --install-helper
@@ -487,9 +490,13 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 
 `static-status.txt`の`diagnostic_complete`は全6段階の採取・復元完了を示す。要求と実効周波数の一致を合格条件にしていないため、800 MHz要求で約1200 MHzでも診断を完了できる。`summary.csv`と各段階の`turbostat.txt`、`helper.log`、`windows.csv`を照合して判断する。復元未確認または途中失敗では後続段階を開始しない。Intel実機での動作は利用者の実行結果で確認する。
 
+## 100 MHz刻みの仮説を検証する
+
+[EPYC 9175F向けの追加実験](EPYC9175F-GRID-ja.md)では、固定対照と20 ms時系列を同じ命令列で採取する。`--grid-latency` で初回到達、連続確認、後続検証を分けて保存する。従来のV-Bの採用条件は変えない。
+
 ## V-Bの自動作図
 
-通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。新しい[20 ms観測](EPYCHOST-20MS-ja.md)は専用の `trace-20ms.svg` と `trace-20ms.png` を作る。
+通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。新しい[20 ms観測](EPYC9175F-20MS-ja.md)は専用の `trace-20ms.svg` と `trace-20ms.png` を作る。
 
 - 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvが、Python 3用のMatplotlib（3.7以上4未満）とNumPy（1.24以上3未満）を用意する。初回はパッケージ取得のためネットワークが必要。バージョンを表示し、画面を使わずにSVG・PNGを試し描きする。自己テストにも同じ環境を使う。
 - NumPyでヒストグラムと時系列の中央値を集計し、Matplotlibで描画する。測定後の自動作図はuvのキャッシュをオフラインで使う。ネットワークを使えない環境では、事前に同じユーザー、Python、uvキャッシュで準備し、`bash plot_results.sh --offline --check` を確認してから `export UV_OFFLINE=1` を設定する。
@@ -504,7 +511,7 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 
-OUT=/home/user/eea/v-b/results/intel-ftalat-xeonhost.sOUzDD
+OUT="$HOME/eea/v-b/results/intel-ftalat-e2136.XXXXXX"  # 実際の出力先に合わせる
 for direction in down up; do
   if [ "$direction" = down ]; then
     pair=2800000-to-1500000
@@ -513,10 +520,10 @@ for direction in down up; do
   fi
   uv run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' python -I -B plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-paper-25us" --bin-us 25 \
-    --zoom-max-us 100 --title "xeonhost $pair kHz"
+    --zoom-max-us 100 --title "Xeon E-2136 $pair kHz"
   uv run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' python -I -B plot_ftalat.py "$OUT/$direction/$pair/converted.csv" \
     --out "$OUT/$direction/$pair/plot-detail-1us" --bin-us 1 \
-    --zoom-max-us 100 --title "xeonhost $pair kHz"
+    --zoom-max-us 100 --title "Xeon E-2136 $pair kHz"
 done
 ```
 

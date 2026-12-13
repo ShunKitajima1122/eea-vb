@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Match the selected logical CPU against recorded CPU signatures on Linux."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+MODELS = {
+    'epyc9175f': ('AuthenticAMD', 26, 2, r'AMD EPYC 9175F'),
+    'e2136': ('GenuineIntel', 6, 158, r'Intel\(R\) Xeon\(R\) E-2136'),
+    'gold6326': ('GenuineIntel', 6, 106, r'Intel\(R\) Xeon\(R\) Gold 6326'),
+}
+PROFILES = {'intel-periodic': ('e2136', 'gold6326'), **{k: (k,) for k in MODELS}}
+
+
+def identify(cpu, profile, text=None):
+    if text is None:
+        text = Path('/proc/cpuinfo').read_text()
+    rows = []
+    for block in re.split(r'\n\s*\n', text.strip()):
+        fields = {k.strip(): v.strip() for k, sep, v in
+                  (line.partition(':') for line in block.splitlines()) if sep}
+        if fields.get('processor') == str(cpu):
+            rows.append(fields)
+    if len(rows) != 1:
+        raise ValueError(f'CPU{cpu}: missing or duplicate processor record')
+    fields = rows[0]
+    name = ' '.join(fields.get('model name', '').split())
+    vendor = fields.get('vendor_id')
+    signature = (vendor, int(fields.get('cpu family', '-1')), int(fields.get('model', '-1')))
+    if not name or vendor not in ('AuthenticAMD', 'GenuineIntel') or min(signature[1:]) < 0:
+        raise ValueError(f'CPU{cpu}: missing/unsupported CPU signature')
+    # The portable V-B runner also supports unlisted x86 models.
+    if profile != 'x86' and not any(signature == MODELS[key][:3] and
+            re.match(MODELS[key][3]+r'(?:\s|$)', name) for key in PROFILES[profile]):
+        raise ValueError(f'CPU{cpu}: {signature} {name} does not match {profile}')
+    return dict(vendor=vendor, family=signature[1], model=signature[2],
+                stepping=fields.get('stepping'), brand=name)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('profile', choices=['x86', *PROFILES])
+    parser.add_argument('cpu', type=int)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(identify(args.cpu, args.profile), sort_keys=True))
+    except (ValueError, OSError) as error:
+        parser.error(str(error))

@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory(prefix="settling-wrapper-") as td:
     for name in ("related_cpus", "affected_cpus", "freqdomain_cpus"):
         (policy / name).write_text("2\n")
     (sysroot / "cpu2/topology/thread_siblings_list").write_text("2\n")
-    (base / "cpuinfo").write_text("model name : AMD EPYC 9175F 16-Core Processor\n")
+    (base / "cpuinfo").write_text("processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\nmodel name : AMD EPYC 9175F 16-Core Processor\n")
+    (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo',str(base/'cpuinfo')))
     (base / "boot_id").write_text("fake-boot\n")
     (base / "build").mkdir()
     def executable(path, text):

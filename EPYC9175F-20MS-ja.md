@@ -1,4 +1,4 @@
-# epychostで周波数要求直後から20 msの実行性能を記録する
+# EPYC 9175Fで周波数要求直後から20 msの実行性能を記録する
 
 対象はAMD EPYC 9175FのCPU2。通常優先度で2.8 → 1.5 GHz（forward）、1.5 → 2.8 GHz（reverse）の順に各10試行を行う。開始周波数を要求して30 ms負荷をかけ、要求前5ブロックと目標周波数の書き込み完了から20 msを観測する。最初の到達判定や5 ms待機を挟まない。1ブロックは1024回の依存加算を100回測ったもの。
 
@@ -13,12 +13,12 @@ cd ~/eea/v-b/eea-vb
 git status -sb
 git log -1 --oneline
 mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/epychost-response.XXXXXXXX")
+OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc9175f-response.XXXXXXXX")
 printf 'OUT=%s\n' "$OUT"
 (
   set -eu
   test -d "$OUT"
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test -z "$(git status --porcelain)"
   git rev-parse HEAD > "$OUT/git-commit.txt"
   sha256sum --quiet -c SHA256SUMS
@@ -50,7 +50,7 @@ for i in range(16):
         assert str(f) in (p/'scaling_available_frequencies').read_text().split()
         assert int((p/'scaling_min_freq').read_text()) <= f <= int((p/'scaling_max_freq').read_text())
     assert Path(f'/dev/cpu/{i}/msr').is_char_device()
-print('epychost topology and frequencies OK')
+print('EPYC 9175F topology and frequencies OK')
 PY
   bash run_ftalat.sh --self-test
   bash build_adapted_ftalat.sh
@@ -60,14 +60,14 @@ PY
 
 ## 1a. 既設ヘルパーと一致しない場合
 
-手順1の最後の `cmp` だけが失敗した場合も手順2には進まない。2026-12-13のepychostで、同一ソースでも既設版はGCC `13.3.0-6ubuntu2~24.04.1`、再ビルド版は `13.3.0-6ubuntu2~24.04.2` で、ビルドIDとコンパイラ情報の計21バイトが異なることを確認した。バージョン表示だけで判断せず、完全一致を維持する。
+手順1の最後の `cmp` だけが失敗した場合も手順2には進まない。2026-12-13のEPYC 9175Fで、同一ソースでも既設版はGCC `13.3.0-6ubuntu2~24.04.1`、再ビルド版は `13.3.0-6ubuntu2~24.04.2` で、ビルドIDとコンパイラ情報の計21バイトが異なることを確認した。バージョン表示だけで判断せず、完全一致を維持する。
 
 ```bash
 sha256sum build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
 readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
 ```
 
-[既設ヘルパーの確認と更新](EPYCHOST-ja.md#3-ヘルパーの一致確認)に従い、管理者が更新を許可し、利用中の実験と未復元の状態がなく、旧版とハッシュを保管済みの場合だけ以下を実行する。この更新は共有ファイルに残る。必要時は管理者が保管した旧版を戻し、ハッシュを照合する。
+[既設ヘルパーの確認と更新](EPYC9175F-ja.md#3-ヘルパーの一致確認)に従い、管理者が更新を許可し、利用中の実験と未復元の状態がなく、旧版とハッシュを保管済みの場合だけ以下を実行する。この更新は共有ファイルに残る。必要時は管理者が保管した旧版を戻し、ハッシュを照合する。
 
 ```bash
 bash run_ftalat.sh --install-helper &&
@@ -83,7 +83,7 @@ bash run_ftalat.sh --install-helper &&
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
   bash experiment_background_low.sh --check "$OUT/check"
   grep -E 'STATIC_STAGE|STATIC_CHECK|RESTORATION' "$OUT/check/helper.log"
@@ -101,7 +101,7 @@ bash run_ftalat.sh --install-helper &&
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
   bash experiment_adapted.sh --trace-20ms "$OUT/check" "$OUT/response"
   grep -qx 'state=complete' "$OUT/response/comparison-status.txt"
@@ -121,16 +121,16 @@ bash run_ftalat.sh --install-helper &&
 
 ## 4. 図とCSVを読む
 
-各方向の `trace-20ms.svg` または `trace-20ms.png` を開く。横軸の0はCPUFreqの目標値書き込み完了直後のCLOCK_MONOTONIC_RAW。負の時刻は要求前で、図は−0.5 msから表示する。書き込み中は観測できない。各点はブロックの中点。灰色は全試行、橙は試行0、青は100 µs区間に5試行以上ある場合の中央値。
+各方向の `trace-20ms.svg` または `trace-20ms.png` を開く。横軸の主目盛は1 ms、副目盛は0.25 ms。通常の遷移幅では、中段を100 MHz、下段を42 tickの副目盛で読む。表示範囲が大きく異なる場合は自動調整する。横軸の0はCPUFreqの目標値書き込み完了直後のCLOCK_MONOTONIC_RAW。負の時刻は要求前で、図は−0.5 msから表示する。書き込み中は観測できない。各点はブロックの中点。灰色は全試行、橙は試行0、青は100 µs区間に5試行以上ある場合の中央値。
 
-- 上段はブロックの102,400加算を壁時計の経過nsで割った実行性能（GADD/s）。計時命令等を含む。
+- 上段は1024回の依存加算1組当たりの推定実行時間。各ブロックの100標本の平均ΔTSCを4.2 tick/nsで割る。TSCの増加率を4.2 GHzとし、周波数要求にかかわらず同じ係数を使う。例として1680 tickは400 ns、1638 tickは390 ns。短いほど高速。計時命令等の影響も含む。実測のTSC増加率が4200 tick/µsの±0.5%を外れると測定を開始しない。
 - 中段はコアサイクル数をスレッドCPU時間（µs）で割った実効MHzの近似。読出し時刻のずれを含む。下段は1命令列当たりのΔTSCの中央値。42 tick刻みが残る場合は、平均や中段にも同時に変化が出るか確認する。
 - 単一試行で変化が始まる時刻と、終盤で目標性能を維持するかを分けて読む。試行間の時刻差は青い点の変化を緩やかに見せ得る。物理的なPLLの切替時間や厳密な到達時刻は確定できない。
 
 | ファイル | 内容 |
 |---|---|
 | probe.csv | 要求開始・完了、各ブロックの開始・終了（絶対ns）、スレッドCPU時間差、cycles、100個の生ΔTSC。block −5〜−1は要求前、0以降は要求後 |
-| trace-blocks.csv | 要求完了からの相対µs、隙間、実行性能、実効MHz、ΔTSC平均・中央値、1638/1680の出現数とvalid |
+| trace-blocks.csv | 要求完了からの相対µs、隙間、平均実行時間 execution_ns と中央実行時間 median_execution_ns、実効MHz、ΔTSC平均・中央値、1638/1680の出現数とvalid |
 | trace-trials.csv | 各試行の書き込み時間、最初の観測までの時間、最終時刻、最大の隙間、有効時間の割合、開始時・終盤の実効MHz中央値 |
 | trace-100us.csv | [0,100), …, [19900,20000) µsの200区間。中点で分類し、各試行内の中央値を取ってから試行間の中央値を計算。欠測は空欄 |
 
@@ -142,4 +142,4 @@ validはスレッドCPU時間/壁時計時間が0.90〜1.05、cyclesが正、ブ
 bash plot_results.sh "$OUT/response"
 ```
 
-同じ引数にV-B遅延実験の出力先や方向別ディレクトリを渡すと、`latency.svg` と `latency.png` を再生成できる。元の生データは変更せず、図と20 ms用の派生CSVを更新する。作図だけが失敗した場合はuvと保存先を確認して再作図する。測定のやり直しは不要。
+同じ引数にV-B遅延実験の出力先や方向別ディレクトリを渡すと、`latency.svg` と `latency.png` を再生成できる。旧版の20 ms記録もprobe.csvから再集計できる。元の生データは変更せず、図と20 ms用の派生CSVを更新する。作図だけが失敗した場合はuvと保存先を確認して再作図する。測定のやり直しは不要。

@@ -20,7 +20,7 @@ int main(void){
  for(unsigned i=0;i<100;i++)samples[i]=((unsigned long)(100-i)<<32)+i;
  interQuartileRange(100,samples,&low,&high);
  assert(low==((26UL<<32)+74) && high==((76UL<<32)+24));
- /* Reproduce the negative lower bound and overlapping ranges seen on epychost.
+ /* Reproduce the negative lower bound and overlapping ranges seen on EPYC 9175F.
     Standard deviations here reproduce the reported rounded bounds, not raw samples. */
  unsigned long target_low,target_high;
  confidenceInterval(10000,2711.16,168100.0,&low,&high);

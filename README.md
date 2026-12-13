@@ -9,10 +9,15 @@
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
 | Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |
-| epychostで周波数要求から20 ms間の実行性能を追う | [CPU2の両方向の測定とグラフ](EPYCHOST-20MS-ja.md) |
-| epychostで目標到達後の5 msを記録し、42 tick刻みの原因を調べる | [到達後の時系列とTSCの診断手順](EPYCHOST-POST-ja.md) |
-| EPYC 9175Fで適応版を測る | [epychostで通常優先度とFIFO 99・CIと中央値を比較する手順](EPYCHOST-ja.md) |
+| EPYC 9175Fで100 MHz刻みを仮定し、ΔTSCの最小単位を使って遅延を測る | [判定条件・実験手順・結果の読み方](EPYC9175F-GRID-ja.md) |
+| EPYC 9175Fで周波数要求から20 ms間の実行性能を追う | [CPU2の両方向の測定とグラフ](EPYC9175F-20MS-ja.md) |
+| EPYC 9175Fで目標到達後の5 msを記録し、42 tick刻みの原因を調べる | [到達後の時系列とTSCの診断手順](EPYC9175F-POST-ja.md) |
+| EPYC 9175Fで適応版を測る | [EPYC 9175Fで通常優先度とFIFO 99・CIと中央値を比較する手順](EPYC9175F-ja.md) |
 | EPYC 9175Fで定常性・周波数応答・非対象CPUの影響を診断する | `experiment_settling.sh`、`experiment_frequency_response.sh`、`experiment_offline_contrast.sh`、`experiment_background_dependency.sh` |
+
+## 測定対象の確認
+
+`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 
@@ -28,6 +33,6 @@ V-B遅延測定と自己テストにはPython 3とuv（PATHまたは `~/.local/b
 - [準備、実行、復元](OPERATIONS-ja.md) · [測定方法と出力](METHODS-ja.md) · [トラブル時の確認](TROUBLESHOOTING-ja.md)
 - [変更履歴・実機結果](CHANGELOG-ja.md) · [既存の検証記録](VALIDATION.txt)
 
-対象ホストと変更範囲を確認してから実行します。共有サーバーでは対象CPUと制御CPUの使用枠を確保します。全policy、Boost、アイドル状態、CPUのオンライン状態を変更するEPYC向けの条件では、その影響範囲を含む実験枠が必要です。測定後は実行ログの復元結果を確認してください。
+対象CPUの機種と変更範囲を確認してから実行します。共有サーバーでは対象CPUと制御CPUの使用枠を確保します。全policy、Boost、アイドル状態、CPUのオンライン状態を変更するEPYC向けの条件では、その影響範囲を含む実験枠が必要です。測定後は実行ログの復元結果を確認してください。
 
 `upstream/` は[著者原本](UPSTREAM.txt)、`patched/` は[移植版](CHANGES.patch)です。周波数設定の監督と復元には `ftalat_cpufreq_helper.c` を使います。既存テストの入口は `bash run_ftalat.sh --self-test` です。ライセンスは[GPL-3.0-or-later](LICENSE)です。

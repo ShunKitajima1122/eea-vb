@@ -64,7 +64,7 @@ def main():
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        from matplotlib.ticker import MaxNLocator
+        from matplotlib.ticker import MaxNLocator, AutoMinorLocator
     except ImportError:
         parser.error("Run with uv run --no-project --with matplotlib --with numpy python plot_ftalat.py")
     # Keep sparse bins even when a long tail spans millions of intervals.
@@ -100,6 +100,10 @@ def main():
         ax.set_xlim(0, upper)
         ax.set_ylim(bottom=0)
         ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=12))
+        ax.xaxis.set_minor_locator(AutoMinorLocator(5))
+        ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+        ax.grid(which="minor", alpha=.12)
         ax.set_xlabel("Transition latency [µs]")
         ax.set_ylabel("Sample count")
         ax.set_title(args.title + (" — full range" if limit is None else " — zoom"))

@@ -11,7 +11,7 @@ die(){ printf 'ERROR: %s\n' "$*" >&2;exit 1; }
 }
 ((EUID!=0)) || die 'Run without sudo; only the guardian is privileged.'
 mode=all;[[ $1 != --control ]] || mode=control;[[ $1 != --settling ]] || mode=settling
-grep -q '^model name.*AMD EPYC 9175F' /proc/cpuinfo || die 'This companion is scoped to EPYC 9175F.'
+python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus freqdomain_cpus;do
  [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die "Unexpected target $attr"

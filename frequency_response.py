@@ -218,6 +218,7 @@ def main():
         print(json.dumps(plan(args), indent=2));return 0
     try:
         if args.check:
+            runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](2, 'epyc9175f')
             subprocess.run(['bash', str(ROOT/'build_frequency_response.sh')], check=True)
             print(check_rdpru(ROOT/'build/frequency_response'), end='');return 0
         return run(args.run.resolve(), plan(args))

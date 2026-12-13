@@ -24,7 +24,7 @@ OUT=$(cd -- "$OUT" && pwd -P)
 {
     printf 'captured_utc=%s\n' "$(date -u +%FT%TZ)"
     printf 'uid=%s\ngid=%s\nselected_cpu=%s\nallowed_cpus=%s\n' "$(id -u)" "$(id -g)" "$CPU" "$allowed"
-    uname -a
+    uname -srm
     lscpu
     printf '\n=== CPU topology ===\n'
     lscpu -e=CPU,CORE,SOCKET,ONLINE

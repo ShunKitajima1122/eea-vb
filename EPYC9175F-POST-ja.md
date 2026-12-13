@@ -1,4 +1,4 @@
-# epychost｜初回検出後の5 msとTSCの42 tick刻み
+# EPYC 9175F｜初回検出後の5 msとTSCの42 tick刻み
 
 対象はAMD EPYC 9175Fの論理CPU2。1.5 → 2.8 GHzで最初に1638 tickが出た後、1680 tick付近にとどまる期間を調べる。下降も同じ方法で測る。併せて、42 tickの刻みがTSCの読み出し、命令列、集計のどこで生じるかを切り分ける。
 
@@ -6,19 +6,19 @@
 
 ## 1. 使用版と測定前の確認
 
-epychostで一般ユーザーのBashから実行し、各節で同一シェルの変数を引き継ぐ。各コマンドが失敗したら停止する。旧版の手順5で使ったOUTや定常確認は再利用しない。
+EPYC 9175Fで一般ユーザーのBashから実行し、各節で同一シェルの変数を引き継ぐ。各コマンドが失敗したら停止する。旧版の手順5で使ったOUTや定常確認は再利用しない。
 
 ```bash
 cd ~/eea/v-b/eea-vb
 git status -sb
 git log -1 --oneline
 mkdir -p "$HOME/eea/v-b/results"
-POST_OUT=$(mktemp -d "$HOME/eea/v-b/results/epychost-post.XXXXXXXX")
+POST_OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc9175f-post.XXXXXXXX")
 printf 'POST_OUT=%s\n' "$POST_OUT"
 (
   set -eu
   test -d "$POST_OUT"
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test -z "$(git status --porcelain)"
   git rev-parse HEAD > "$POST_OUT/git-commit.txt"
   sha256sum --quiet -c SHA256SUMS
@@ -48,7 +48,7 @@ for i in range(16):
         assert str(f) in (p/'scaling_available_frequencies').read_text().split()
         assert int((p/'scaling_min_freq').read_text()) <= f <= int((p/'scaling_max_freq').read_text())
     assert Path(f'/dev/cpu/{i}/msr').is_char_device()
-print('epychost topology and frequencies OK')
+print('EPYC 9175F topology and frequencies OK')
 PY
 )
 ```
@@ -60,7 +60,7 @@ PY
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   grep -qw rdtscp /proc/cpuinfo
   gcc -O2 -Wall -Wextra -Werror tsc_grid.c -o "$POST_OUT/grid"
   timeout 4 taskset -c 2 "$POST_OUT/grid" > "$POST_OUT/grid.csv"
@@ -70,7 +70,7 @@ PY
 
 - `absolute_mod42` は生の読出し値の剰余別件数。差分が42刻みなら、開始位置に一定のオフセットがあっても剰余は1種類になる。
 - `delta_gcd` は隣接差の最大公約数。差が0だった件数と、42で割り切れなかった差の件数も別に確認する。最頻の差は読出し処理の時間に左右される。
-- epychostのCPU2で実施した初回確認では両命令とも全4,096件の剰余が0で、隣接差の最大公約数は42だった。42 tickの差そのものも観測した。既存の加算列やCSVからの周波数換算を外しても刻みが残る。
+- EPYC 9175FのCPU2で実施した初回確認では両命令とも全4,096件の剰余が0で、隣接差の最大公約数は42だった。42 tickの差そのものも観測した。既存の加算列やCSVからの周波数換算を外しても刻みが残る。
 
 ## 3. ビルドと定常確認
 
@@ -79,7 +79,7 @@ PY
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$POST_OUT/git-commit.txt")"
   bash run_ftalat.sh --self-test
   bash build_adapted_ftalat.sh
@@ -87,14 +87,14 @@ PY
 )
 ```
 
-不一致なら[既設ヘルパーの確認手順](EPYCHOST-ja.md)に従って停止する。この変更によるヘルパーの更新はない。
+不一致なら[既設ヘルパーの確認手順](EPYC9175F-ja.md)に従って停止する。この変更によるヘルパーの更新はない。
 
 次の `--check` は実負荷を伴う。2.8 → 1.5 → 2.8 GHzの各段で1秒待機後に300 ms窓を10個測る。負荷上限25秒。MSR監視20秒。
 
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$POST_OUT/git-commit.txt")"
   bash experiment_background_low.sh --check "$POST_OUT/check"
   grep -E 'STATIC_STAGE|STATIC_CHECK|RESTORATION' "$POST_OUT/check/helper.log"
@@ -112,7 +112,7 @@ PY
 ```bash
 (
   set -eu
-  test "$(hostname -s)" = epychost
+  python3 -I -B cpu_identity.py epyc9175f 2
   test "$(git rev-parse HEAD)" = "$(cat "$POST_OUT/git-commit.txt")"
   dest="$POST_OUT/trace"
   rc=0
@@ -176,7 +176,7 @@ PY
 
 1. 同じCPUで手順2を繰り返し、RDTSCとRDTSCPの絶対値の剰余と差分の最大公約数を比較する。両方が同じ剰余なら加算命令列や引き算を原因から外せる。異なるCPUで比べる際は許可されたCPUだけを使い、コアごとのオフセットを混ぜない。
 2. 保存済みの1.5 GHzと2.8 GHzの校正データでΔTSCの剰余を別々に確認する。丸めた周波数、平均値、偶数個の中央値は生のΔTSCと区別する。例えば1596と1638の中点は1617になる。
-3. 追加実験では約100 MHzの仮説を検証するため、TSCレートの異なる別機種でも手順2の読出しを行い、差の最大公約数をその機種のTSCレートで割って時間に直す。共通に約10 nsなら共通時間単位の仮説を支持する。異なる実装の可能性を残す。epychostのclocksourceはtscなので、CLOCK_MONOTONIC_RAWとの一致だけでは独立した時間基準による裏付けにならない。
+3. 追加実験では約100 MHzの仮説を検証するため、TSCレートの異なる別機種でも手順2の読出しを行い、差の最大公約数をその機種のTSCレートで割って時間に直す。共通に約10 nsなら共通時間単位の仮説を支持する。異なる実装の可能性を残す。EPYC 9175Fのclocksourceはtscなので、CLOCK_MONOTONIC_RAWとの一致だけでは独立した時間基準による裏付けにならない。
 4. 周波数推定への影響は同じ固定周波数で依存ADD列を1倍、2倍、4倍に延ばし、1組の開始・終了読出しで全体を挟んで比較する。各長さで再校正し、相対的な1段の幅が縮むかを見る。複数の短い測定の単純な合計とは分ける。長い命令列は時間分解能が下がる。今回の時系列では元の命令列を維持した。
 
-命令の仕様は [AMD64 Architecture Programmer’s Manual, Vol. 3](https://www.scs.stanford.edu/~zyedidia/docs/x86/amd-manual-v3.pdf) のRDTSC・RDTSCPを参照。42 tickという値は今回のepychostでの観測値である。
+命令の仕様は [AMD64 Architecture Programmer’s Manual, Vol. 3](https://www.scs.stanford.edu/~zyedidia/docs/x86/amd-manual-v3.pdf) のRDTSC・RDTSCPを参照。42 tickという値は今回のEPYC 9175Fでの観測値である。

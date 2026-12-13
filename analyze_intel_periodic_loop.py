@@ -17,7 +17,7 @@ from experiment_intel_periodic import (
     DURATION_NS, FIXED, HIGH, LOW, MID, distribution, in_band, read_records,
 )
 
-SETTINGS = ('hostname', 'kernel_release', 'cpu', 'controller_cpu', 'siblings', 'policy', 'driver',
+SETTINGS = ('cpu_identity', 'boot_id', 'kernel_release', 'cpu', 'controller_cpu', 'siblings', 'policy', 'driver',
             'background_scope', 'background_requested_khz', 'background_policies',
             'rt_priority', 'git_commit', 'binary_sha256')
 HIGH_BAND_LIMIT_KHZ = HIGH * 1.05
@@ -38,6 +38,8 @@ def load_run(path, observer, mode=None, expected_settings=None):
         raise ValueError(f'{root}: expected {observer} {mode or "capture"}')
     if 'HELPER_RESTORATION errors=0 child_status=0' not in (root / 'helper.log').read_text().splitlines():
         raise ValueError(f'{root}: completed acquisition and restoration required')
+    if not recorded.get('cpu_identity') or not recorded.get('boot_id'):
+        raise ValueError(f'{root}: CPU signature and boot ID required; repeat controls and capture')
     settings = {key: recorded[key] for key in SETTINGS}
     if expected_settings is not None and settings != expected_settings:
         raise ValueError(f'{root}: settings or measurement binary differ from calibration')
@@ -201,7 +203,7 @@ def plot_comparison(path, groups):
             used += amount
         body.append(text(left + width + 9, y + 14, f'n={total}'))
     ticks_y = 72 + len(groups) * 28
-    for n in (0, 25, 50, 75, 100):
+    for n in range(0, 101, 10):
         body.append(text(left + width * n / 100, ticks_y - 10, f'{n}%', 'middle'))
     for i, (_, label, color) in enumerate(CATEGORIES):
         x = 26 + i % 3 * 286
@@ -225,6 +227,8 @@ def plot_trace(path, requests, observations, slot, period):
 
     body = [text(18, 26, f'{period} µs, slot {slot}: request {khz / 1e6:g} GHz'),
             text(8, 72, 'GHz')]
+    for f in range(1400000, 3000001, 100000):
+        body.append(line(78, y(f), 798, y(f), '#edf1f5'))
     for f in (LOW, MID, HIGH):
         body.extend((line(78, y(f), 798, y(f), '#c8d1d8'), text(67, y(f) + 4, f'{f / 1e6:g}', 'end')))
     events = [requests[slot]] + ([next_request] if next_request else [])
@@ -250,8 +254,8 @@ def plot_trace(path, requests, observations, slot, period):
             color = '#d38038' if a < returned or b > next_begin else '#3674a4'
             body.append(line(left, y(f), right, y(f), color, 2))
     body.append(line(78, 283, 798, 283, '#899aa4'))
-    for i in range(6):
-        tick = start + (finish - start) * i / 5
+    for i in range(11):
+        tick = start + (finish - start) * i / 10
         body.append(text(x(tick), 301, f'{(tick - returned) / 1000:.1f}', 'middle'))
     body.extend((text(438, 326, 'µs from current write return', 'middle'),
                  text(78, 349, 'Blue: inside request interval. Orange: other intervals. Gray: unusable sample.'),

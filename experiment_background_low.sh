@@ -16,7 +16,7 @@ fi
  echo '       bash experiment_background_low.sh --measure|--diagnose PASSED_CHECK_DIRECTORY NEW_DIRECTORY' >&2;exit 2;
 }
 ((EUID!=0)) || die 'Run without sudo. This experiment changes ALL online policies.'
-grep -q '^model name.*AMD EPYC 9175F' /proc/cpuinfo || die 'This pilot is scoped to EPYC 9175F.'
+python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
 [[ $("$HELPER" --version) == ftalat-privsep-3-background* ]] || die 'Install helper v3: bash run_ftalat.sh --install-helper'
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus freqdomain_cpus;do

@@ -38,8 +38,7 @@ def initial_topology():
         raise ValueError('This contrast requires all 16 CPUs initially online; do not manually offline first')
     if not {0, 2}.issubset(os.sched_getaffinity(0)):
         raise ValueError('Caller must be allowed to run on CPU0 and CPU2')
-    if 'AMD EPYC 9175F' not in Path('/proc/cpuinfo').read_text():
-        raise ValueError('EPYC 9175F required')
+    runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](2, 'epyc9175f')
     for cpu in range(16):
         if (base/f'cpu{cpu}/topology/thread_siblings_list').read_text().strip() != str(cpu):
             raise ValueError('SMT must already be disabled')

@@ -20,32 +20,33 @@ if [[ ${1:-} == --background-khz ]];then
  [[ $# -ge 2 && ( $2 == 1500000 || $2 == 2800000 ) ]] || { echo 'ERROR: background must be 1500000 or 2800000 kHz' >&2;exit 2; }
  BACKGROUND=$2;shift 2
 fi
-[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms ) ]] || {
- echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--trace-20ms PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
+[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms || $1 == --grid-latency ) ]] || {
+ echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--trace-20ms|--grid-latency PASSED_CHECK NEW_DIRECTORY' >&2;exit 2;
 }
 if ((POST));then
- [[ $RT == 0 && $BACKGROUND == 1500000 && $1 == --wait-5ms && $(hostname -s) == epychost ]] ||
-  die '--post-5ms requires epychost, RT0, background 1500000 and --wait-5ms'
+ [[ $RT == 0 && $BACKGROUND == 1500000 && $1 == --wait-5ms ]] ||
+  die '--post-5ms requires EPYC 9175F, RT0, background 1500000 and --wait-5ms'
 fi
 ((EUID!=0)) || die 'Run without sudo; only guardian is privileged.'
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
-TRACE=0
+TRACE=0;GRID=0
 method=adapted_v9
-if [[ $1 == --trace-20ms ]];then
- [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 && $(hostname -s) == epychost ]] ||
-  die '--trace-20ms requires epychost, normal scheduling, background 1500000 and no detector options'
+if [[ $1 == --trace-20ms || $1 == --grid-latency ]];then
+ [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
+  die 'Trace experiments require EPYC 9175F, normal scheduling, background 1500000 and no detector options'
  [[ $(cat /sys/devices/system/cpu/online) == 0-15 ]] || die 'Expected all 16 CPUs online'
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)' ||
   die 'CPU2 and a separate control CPU must be available'
- TRACE=1;methods=(trace-20ms);method=request_trace_v1
+ TRACE=1;methods=("${1#--}");method=request_trace_v1
+ if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
 fi
+python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
 bash "$ROOT/plot_results.sh" --check
-grep -q '^model name.*AMD EPYC 9175F' /proc/cpuinfo || die 'EPYC 9175F required'
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus freqdomain_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
 [[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == 2 ]] || die 'SMT topology changed'
 if ((RT));then
- [[ $(hostname -s) == epychost && $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires epychost with 1.5 GHz background'
+ [[ $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires EPYC 9175F with 1.5 GHz background'
  runtime=$(cat /proc/sys/kernel/sched_rt_runtime_us)
  period=$(cat /proc/sys/kernel/sched_rt_period_us)
  [[ $runtime =~ ^[1-9][0-9]*$ && $period =~ ^[1-9][0-9]*$ ]] && ((runtime<period)) ||
@@ -84,7 +85,12 @@ bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
 "$OUT/tsc_calibrate" 2 > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
 ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks ]] || die 'TSC calibration failed'
 if ((TRACE));then
- printf 'method=request_trace_v1\npaper_equivalent=0\ntrials_per_condition=10\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=30000\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\ntrace_us=20000\n' > "$OUT/settings.txt"
+ awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
+ printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=10\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=30000\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\ntrace_us=20000\ntsc_ticks_per_ns=4.2\n' "$method" > "$OUT/settings.txt"
+ if ((GRID));then
+  cp -- "$ROOT/grid_latency.py" "$ROOT/plot_results.py" "$ROOT/EPYC9175F-GRID-ja.md" "$OUT/"
+  printf 'step_mhz=100\ncalibration_warmup_us=200000\nfixed_blocks_per_frequency=100\nextra_wait_us=[0,1000)\n' >> "$OUT/settings.txt"
+ fi
  cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" && cmp "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" || die 'Static check restoration or CPU configuration mismatch'
 else
  printf 'version=9\nmethod=%s\npaper_equivalent=0\ntrials_per_condition=100\nmethods=%s\n' "$method" "${methods[*]}" > "$OUT/settings.txt"
@@ -103,6 +109,7 @@ for strategy in "${methods[@]}";do
   dir=$OUT/$strategy/$direction;mkdir -- "$dir";active_dir=$dir
   printf 'method=%s\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$method" "$strategy" "$start" "$target" > "$dir/settings.txt"
   child_args=("$strategy" "$start" "$target")
+  if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((!TRACE));then
    child_args+=("$dir/calibration-samples.csv" "$dir/raw.txt" "$dir/trials.csv" "$BACKGROUND" "${median_args[@]}")
   fi
@@ -122,9 +129,17 @@ for strategy in "${methods[@]}";do
   if ((TRACE));then
    cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"
    grep -qx "TRACE_COMPLETE trials=10 start_khz=$start target_khz=$target duration_us=20000" "$dir/helper.log" || die 'Incomplete request trace'
-   bash "$ROOT/plot_results.sh" --offline --validate "$dir"
-   printf 'state=complete\nmethod=request_trace_v1\npaper_equivalent=0\n' > "$dir/measurement-status.txt"
-   printf '%s,%s,complete\n' "$strategy" "$direction" >> "$OUT/comparison.csv"
+   state=complete
+   if ((GRID));then
+    analysis_rc=0
+    python3 -I -B "$ROOT/grid_latency.py" "$dir" || analysis_rc=$?
+    if ((analysis_rc==2));then state=no_samples;overall=2
+    elif ((analysis_rc));then die 'Invalid controls or request trace; stop comparison';fi
+   else
+    bash "$ROOT/plot_results.sh" --offline --validate "$dir"
+   fi
+   printf 'state=%s\nmethod=%s\npaper_equivalent=0\n' "$state" "$method" > "$dir/measurement-status.txt"
+   printf '%s,%s,%s\n' "$strategy" "$direction" "$state" >> "$OUT/comparison.csv"
    active_dir=''
    continue
   fi

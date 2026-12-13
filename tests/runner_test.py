@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix="ftalat-runner-") as td:
     policy.mkdir()
     runner = (root / "run_ftalat.sh").read_text()
     runner = runner.replace('POLICY=$(readlink -f "/sys/devices/system/cpu/cpu$CPU/cpufreq")', f"POLICY='{policy}'")
-    start = runner.index('trusted_path\n[[ -x $HELPER')
+    start = runner.index('python3 -I -B "$ROOT/cpu_identity.py" x86 "$CPU"\ntrusted_path\n[[ -x $HELPER')
     runner = runner[:start] + 'printf "PREFLIGHT_OK from=%s to=%s entries=%s\\n" "$FROM" "$TO" "${#FREQS[@]}"\n'
     script = base / "runner.sh"
     script.write_text(runner)

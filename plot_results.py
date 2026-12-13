@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
+TSC_TICKS_PER_NS = 4.2  # EPYC 9175F request traces only, independent of requested MHz.
 BLUE = '#006d87'
 ORANGE = '#bb501b'
 INK = '#193246'
@@ -49,6 +50,15 @@ def plot_modules():
 
 
 def save_figure(fig, folder, stem, plt):
+    from matplotlib.ticker import AutoMinorLocator
+    for ax in fig.axes:
+        if not ax.axison:
+            continue
+        if ax.yaxis.isDefault_minloc:
+            ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+        ax.xaxis.set_minor_locator(AutoMinorLocator(4))
+        ax.tick_params(which='minor', length=2, color=GREY)
+        ax.grid(which='minor', axis='both', color='#edf1f5', linewidth=.45)
     try:
         for ext in ('svg', 'png'):
             path = folder / f'{stem}.{ext}'
@@ -118,7 +128,7 @@ def latency(folder):
         hist.set(xlabel='Detection delay (µs)', ylabel='Trials', xlim=(edges[0], edges[-1]))
         hist.set_xticks(edges[::math.ceil(n/9)])
         hist.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
-        hist.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+        hist.yaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
     else:
         message(hist, 'No accepted trials   ·   no latency distribution')
 
@@ -128,7 +138,7 @@ def latency(folder):
         scatter.scatter(positive, delays[positive], s=13, color=GREY, linewidths=0)
         scatter.set(xlabel='Trial index', ylabel='Delay (µs)', xlim=(-.5, len(rows)-.5))
         scatter.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
-        scatter.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        scatter.yaxis.set_major_locator(MaxNLocator(nbins=6))
     else:
         message(scatter, 'No positive times retained')
     save_figure(fig, folder, 'latency', plt)
@@ -161,8 +171,10 @@ def read_trace(folder):
             blocks.append(dict(trial=t, block=b, write_us=(done-before)/1000,
                                begin_us=begin_us, end_us=end_us, gap_us=gap,
                                thread_fraction=fraction, valid=int(valid),
-                               gadd_s=102400/(end-start), cycles_per_thread_us=cycles*1000/cpu if cpu else 0,
-                               mean_ticks=sum(ticks)/100, median_ticks=median(ticks),
+                               execution_ns=(sum(ticks)/100)/TSC_TICKS_PER_NS,
+                               median_execution_ns=median(ticks)/TSC_TICKS_PER_NS,
+                               cycles_per_thread_us=cycles*1000/cpu if cpu else 0,
+                               ticks_gcd=math.gcd(*ticks), mean_ticks=sum(ticks)/100, median_ticks=median(ticks),
                                ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680)))
             last_end = end
             block += 1
@@ -174,13 +186,14 @@ def read_trace(folder):
     return blocks
 
 
-def trace(folder):
+def trace(folder, dest=None):
+    dest = dest or folder
     s = settings(folder)
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
     plt, np = plot_modules()
     blocks = read_trace(folder)
-    write_csv(folder / 'trace-blocks.csv', blocks)
-    metrics = [('gadd_s','ADD throughput (GADD/s, including loop overhead)'),
+    write_csv(dest / 'trace-blocks.csv', blocks)
+    metrics = [('execution_ns','Mean execution time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
                ('cycles_per_thread_us','Core cycles / thread µs (approx. MHz)'),
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
     bins = defaultdict(lambda: defaultdict(list))
@@ -203,7 +216,7 @@ def trace(folder):
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)/start-1)<=.05),
                               tail_ok=int(len(tail)>=10 and abs(median(tail)/target-1)<=.05)))
-    write_csv(folder / 'trace-trials.csv', summaries)
+    write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
     for b in range(200):
         groups = bins[b]
@@ -212,7 +225,7 @@ def trace(folder):
             per_trial = [np.median([r[key] for r in g]) for g in groups.values()]
             point[key] = float(np.median(per_trial)) if per_trial else ''
         aggregate.append(point)
-    write_csv(folder / 'trace-100us.csv', aggregate)
+    write_csv(dest / 'trace-100us.csv', aggregate)
     fig, axes = plt.subplots(3, 1, figsize=(11, 9), sharex=True)
     fig.subplots_adjust(left=.095, right=.96, top=.795, bottom=.09, hspace=.44)
     fig.text(.055, .945, f'Request response    |    {start:g} → {target:g} MHz    ·    CPU 2',
@@ -226,8 +239,17 @@ def trace(folder):
     first = valid & np.array([r['trial'] == 0 for r in blocks])
     supported = [p for p in aggregate if p['trials'] >= 5]
     centers = [(p['begin_us']+50)/1000 for p in supported]
+    from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
     for ax, (key, label) in zip(axes, metrics):
         values = np.array([r[key] for r in blocks])
+        # Fall back to automatic intervals for a very wide range or test fixtures.
+        span = np.ptp(values[valid]) if valid.any() else 0
+        unit = {'cycles_per_thread_us': 200, 'median_ticks': 210}.get(key)
+        if unit and 3*unit < span < 10*unit:
+            ax.yaxis.set_major_locator(MultipleLocator(unit))
+            ax.yaxis.set_minor_locator(AutoMinorLocator(5 if key == 'median_ticks' else 2))
+        else:
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=8))
         ax.set_title(label)
         ax.axvspan(-.5, 0, color='#f1f4f8')
         ax.axvline(0, color=GREY, lw=1)
@@ -245,16 +267,54 @@ def trace(folder):
                     transform=ax.transAxes, color=ORANGE)
         ax.grid(axis='x', color='#ecf0f4', linewidth=.6)
         ax.margins(y=.12)
-    axes[-1].set_xticks(np.arange(0, 21, 2))
+    axes[-1].set_xticks(np.arange(0, 21, 1))
     axes[-1].set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
     fig.legend(*axes[0].get_legend_handles_labels(), loc='upper left', ncols=3,
                bbox_to_anchor=(.04, .89), markerscale=1.8, handletextpad=.3)
-    save_figure(fig, folder, 'trace-20ms', plt)
+    save_figure(fig, dest, 'trace-20ms', plt)
+
+
+def grid_plot(folder, dest=None, trials=None):
+    import runpy
+    replay = trials is not None
+    if not replay:
+        trials = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['analyze'](folder)
+    label = 'Baseline replay (exploratory)' if replay else 'Grid latency'
+    plt, np = plot_modules()
+    s = settings(folder)
+    fig, (ax, lag) = plt.subplots(2, 1, figsize=(11, 7), layout='constrained')
+    fig.suptitle(f"{label}    |    {int(s['start_khz'])/1000:g} → {int(s['target_khz'])/1000:g} MHz",
+                 fontsize=16, weight='bold')
+    kept = [r['arrival_us'] for r in trials if r['accepted']]
+    title = f'{len(kept)} / {len(trials)} accepted'
+    title += f'   ·   median arrival {np.median(kept):,.1f} µs' if kept else '   ·   no latency distribution'
+    ax.set_title(title)
+    for key, color, symbol, label in [
+            ('tick_only_end_us', GREY, 'x', 'First median in tick band'),
+            ('arrival_us', BLUE, 'o', 'Accepted arrival'),
+            ('confirmed_us', ORANGE, '^', 'Confirmed (3rd block)')]:
+        group = [r for r in trials if r[key] != '' and (key == 'tick_only_end_us' or r['accepted'])]
+        ax.scatter([r['trial'] for r in group], [r[key]/1000 for r in group],
+                   color=color, marker=symbol, label=label, s=36)
+    ax.set(ylabel='Time after request (ms)', xticks=range(10), xlim=(-.5,9.5))
+    ax.legend(loc='upper center', bbox_to_anchor=(.5, -.08), ncols=3)
+    lag.set_title('Delay from first in-band median to accepted arrival')
+    if kept and all(t['arrival_us']==t['tick_only_end_us'] for t in trials if t['accepted']):
+        message(lag, 'No additional delay for any accepted trial')
+    elif kept:
+        lag.bar([r['trial'] for r in trials if r['accepted']],
+                [r['arrival_us']-r['tick_only_end_us'] for r in trials if r['accepted']], color=BLUE)
+    else:
+        message(lag, 'No accepted trials')
+    lag.set(xlabel='Trial index', ylabel='Delay (µs)', xticks=range(10), xlim=(-.5,9.5))
+    save_figure(fig, dest or folder, 'replay-latency' if replay else 'grid-latency', plt)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--replay', type=Path, metavar='NEW_DIRECTORY',
+                        help='analyze paired legacy traces with held-out pre-request controls')
     parser.add_argument('--validate', action='store_true')
     parser.add_argument('directory', type=Path, nargs='?')
     args = parser.parse_args()
@@ -272,6 +332,10 @@ def main():
     root = args.directory
     if not root or not root.is_dir():
         parser.error('expected an existing result directory')
+    if args.replay:
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['replay'](root, args.replay)
+        return
     if args.validate:
         read_trace(root)
         return
@@ -284,8 +348,10 @@ def main():
             if 'fixed-path' not in folder.name:
                 latency(folder)
                 count += 1
-        elif settings(folder).get('method') == 'request_trace_v1' and (folder / 'probe.csv').exists():
+        elif (folder / 'probe.csv').exists() and settings(folder).get('method') in ('request_trace_v1', 'grid_latency_v1'):
             trace(folder)
+            if settings(folder)['method'] == 'grid_latency_v1':
+                grid_plot(folder)
             count += 1
     if not count:
         parser.error(f'no latency or 20 ms data under {root}')

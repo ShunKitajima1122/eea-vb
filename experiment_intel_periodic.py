@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import stat
 import statistics
 import subprocess
@@ -197,10 +198,7 @@ def background_policies(target, shared_core, scope, khz):
 def preflight(cpu, background_scope, background_khz):
     if sys.platform != 'linux' or os.geteuid() == 0:
         raise ValueError('run on Linux as a regular user')
-    cpuinfo = Path('/proc/cpuinfo').read_text()
-    supported_models = ('Xeon(R) E-2136', 'Xeon(R) Gold 6326')
-    if 'GenuineIntel' not in cpuinfo or not any(model in cpuinfo for model in supported_models):
-        raise ValueError('this experiment supports Intel Xeon E-2136 and Xeon Gold 6326')
+    identity = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](cpu, 'intel-periodic')
     if cpu not in os.sched_getaffinity(0) or cpu >= 1024:
         raise ValueError('target CPU outside supported affinity')
     cpu_dir = SYS_CPU / f'cpu{cpu}'
@@ -219,7 +217,8 @@ def preflight(cpu, background_scope, background_khz):
         raise ValueError('userspace governor is unavailable')
     if int(read('scaling_min_freq')) > LOW or int(read('scaling_max_freq')) < HIGH:
         raise ValueError('requested frequencies exceed the existing policy limits')
-    return {'cpu': cpu, 'controller_cpu': min(controllers), 'siblings': siblings,
+    return {'cpu_identity': identity, 'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+            'cpu': cpu, 'controller_cpu': min(controllers), 'siblings': siblings,
             'policy': str(policy), 'driver': read('scaling_driver'),
             'original_governor': read('scaling_governor'),
             'background_scope': background_scope,
@@ -278,8 +277,7 @@ def main():
                           if line.startswith('flags')), [])
             if not {'rdtscp', 'constant_tsc'} <= set(flags):
                 raise ValueError('the loop observer requires RDTSCP and a constant-rate TSC')
-        host = os.uname()
-        settings.update(observer=args.observer, hostname=host.nodename, kernel_release=host.release)
+        settings.update(observer=args.observer, kernel_release=os.uname().release)
         if args.check:
             print(json.dumps(settings, indent=2))
             return 0

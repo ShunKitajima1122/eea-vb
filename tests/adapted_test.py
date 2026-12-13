@@ -212,21 +212,21 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
             capture_output=True,text=True,timeout=10,check=True)
         assert 'TEST_REQUESTS=22' in proc.stderr
         (grid/'probe.csv').write_text(proc.stdout)
-    # Last production batch uses the next 100 entries in the dephasing sequence.
+    # A full direction acquires and analyzes 100 trials.
     test_env=dict(os.environ,ADAPTED_TEST_CASE='16',TEST_BACKGROUND='1500000')
-    last=base/'last';last.mkdir()
-    (last/'settings.txt').write_text('strategy=grid-sweep\nstart_khz=1500000\ntarget_khz=4200000\nbatch=9\ntrials=100\n')
-    with (last/'probe.csv').open('w') as raw:
-        p=subprocess.run([str(binary),'grid-sweep','1500000','4200000',str(last/'grid-control.csv'),'9'],
+    full=base/'full';full.mkdir()
+    (full/'settings.txt').write_text('strategy=grid-sweep\nstart_khz=1500000\ntarget_khz=4200000\nbatch=0\ntrials=100\n')
+    with (full/'probe.csv').open('w') as raw:
+        p=subprocess.run([str(binary),'grid-sweep','1500000','4200000',str(full/'grid-control.csv'),'0'],
                          env=test_env,stdout=raw,stderr=subprocess.PIPE,text=True,timeout=15,check=True)
     assert 'TEST_REQUESTS=202' in p.stderr and 'duration_us=40000' in p.stderr
     sweep=runpy.run_path(str(root/'grid_sweep.py'))
-    assert sweep['analyze_batch'](last)==100
-    rows=parse(last/'grid-trials.csv')
-    assert rows[0]['trial']=='900' and rows[-1]['trial']=='999'
+    assert sweep['analyze_batch'](full)==100
+    rows=parse(full/'grid-trials.csv')
+    assert rows[0]['trial']=='0' and rows[-1]['trial']=='99'
     assert all(27000<float(r['arrival_us'])<27200 for r in rows)
-    for freq,batch in [('4100000','0'),('4200000','10'),('1500000','0')]:
-        assert subprocess.run([str(binary),'grid-sweep','1500000',freq,str(last/'blocked'),batch],
+    for freq,batch in [('4100000','0'),('4200000','1'),('1500000','0')]:
+        assert subprocess.run([str(binary),'grid-sweep','1500000',freq,str(full/'blocked'),batch],
                               env=test_env,timeout=3).returncode==2
     # Integration uses this module's temporary fixture directory below.
     runpy.run_path(str(root/'tests/adapted_wrapper_test.py'))['check'](root,fixture_dir,base/'wrapper')

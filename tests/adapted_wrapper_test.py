@@ -144,6 +144,8 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         return subprocess.run(['bash',str(wrapper),'--grid-sweep',str(checkdir),str(base/name),str(pilot)],
                               env=dict(env,TEST_RESTORE_FAIL='1'),capture_output=True,text=True,timeout=30)
     assert full_run('failed-restore').returncode
+    assert 'trials_per_condition=100' in (base/'failed-restore/settings.txt').read_text().splitlines()
+    assert len((base/'failed-restore/plan.txt').read_text().splitlines())==6
     assert (base/'called').read_text().count('called')==7
     (pilot/'difference-summary.csv').write_text('bad\n')
     assert full_run('missing-data').returncode and (base/'called').read_text().count('called')==7

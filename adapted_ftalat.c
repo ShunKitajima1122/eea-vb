@@ -272,12 +272,10 @@ static void write_controls(FILE *f,const struct request_trace *controls,const un
 }
 
 static int trace_requests(unsigned start,unsigned target,const char *control_path,
-                          unsigned n,unsigned offset,int sweep) {
+                          unsigned n,int sweep) {
     const unsigned freq[]={start<target?start:target,start<target?target:start};
     const unsigned duration_us=sweep?40000U:20000U;
     const int cap=sweep?SWEEP_CAP:TRACE_CAP;
-    /* Reproduce a single dephasing sequence across batches. */
-    for(unsigned i=0;i<offset;i++)(void)random_wait();
     if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
         ftalat_abort("request trace requires normal scheduling and frequency descriptor");
     FILE *fixed=control_path?fopen(control_path,"wx"):NULL;
@@ -356,17 +354,16 @@ int main(int argc,char **argv) {
     if(argc==6 && (!strcmp(argv[1],"grid-sweep") || !strcmp(argv[1],"grid-sweep-pilot"))) {
         unsigned start=sweep_khz(argv[2]),target=sweep_khz(argv[3]);
         int pilot=!strcmp(argv[1],"grid-sweep-pilot");
-        if(!start || !target || start==target || strlen(argv[5])!=1 ||
-           argv[5][0]<'0' || argv[5][0]>(pilot?'0':'9'))return 2;
+        if(!start || !target || start==target || strcmp(argv[5],"0"))return 2;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
-        return trace_requests(start,target,argv[4],pilot?10U:100U,100U*(argv[5][0]-'0'),1);
+        return trace_requests(start,target,argv[4],pilot?10U:100U,1);
     }
     if(((argc==4 && !strcmp(argv[1],"trace-20ms")) ||
         (argc==5 && !strcmp(argv[1],"grid-latency"))) &&
        ((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
         (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
-        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argc==5?argv[4]:NULL,TRIALS,0,0);
+        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argc==5?argv[4]:NULL,TRIALS,0);
     }
     const char *post_path=NULL;
     if(argc==10 && !strcmp(argv[1],"wait-5ms") && !strcmp(argv[7],"1500000") &&

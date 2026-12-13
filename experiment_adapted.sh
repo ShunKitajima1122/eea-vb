@@ -102,7 +102,7 @@ if ((TRACE));then
   duration=40000;warmup=40000
   cp -- "$ROOT/grid_sweep.py" "$ROOT/EPYC9175F-SWEEP-ja.md" "$OUT/"
   if [[ $1 == --grid-sweep ]];then
-   total=1000
+   total=100
    cmp -s "$OUT/identity.txt" "$pilot/identity.txt" &&
     cmp -s "$OUT/before/cpufreq.txt" "$pilot/after/cpufreq.txt" &&
     python3 -I -B "$ROOT/grid_sweep.py" pilot "$pilot" ||

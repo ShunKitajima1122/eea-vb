@@ -58,13 +58,14 @@ def verify_pilot(root):
         raise ValueError('pilot requires at least 8/10 accepted trials for every direction')
 
 
-def plan(mode):
+def plan(mode, *, legacy=False):
     if mode not in ('grid-sweep-pilot', 'grid-sweep'):
         raise ValueError('unexpected sweep mode')
     n = 10 if mode == 'grid-sweep-pilot' else 100
     order = list(PAIRS)
     rng = random.Random(9175)
-    for batch in range(1 if n == 10 else 10):
+    batches = 10 if legacy and mode == 'grid-sweep' else 1
+    for batch in range(batches):
         rng.shuffle(order)
         for start, target in order:
             yield batch, start, target, n
@@ -82,7 +83,8 @@ def read_rows(file):
 def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
-    if (batch, start, target, n) not in plan(s['strategy']):
+    # Previously recorded sweeps can include batches 1 through 9.
+    if (batch, start, target, n) not in plan(s['strategy'], legacy=batch > 0):
         raise ValueError('unexpected condition')
     refs = grid['calibrate'](folder/'grid-control.csv', sorted((start, target)), strict=True)
     fit = grid['fit_ticks'](refs)
@@ -228,12 +230,14 @@ def relationship(root, summaries, plt, np):
 
 def report(root):
     plt, np = plot['plot_modules']()
-    mode = settings(root)['strategy']
+    info = settings(root)
+    mode = info['strategy']
+    tasks = list(plan(mode, legacy=info.get('trials_per_condition') == '1000'))
     summaries = []
     for start, target in PAIRS:
         dest = root/name(start, target)
         trials, batches = [], []
-        for batch, a, b, n in plan(mode):
+        for batch, a, b, n in tasks:
             if (a, b) != (start, target):
                 continue
             path = dest/f'batch-{batch}'

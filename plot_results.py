@@ -17,6 +17,19 @@ GREY = '#627488'
 LIGHT = '#d7e2ea'
 
 
+OUTLIER_FACTOR = 2  # A sample above twice the block median is treated as an interruption.
+
+
+def trimmed_mean(ticks):
+    """Mean without interruption samples, and the number of excluded samples.
+
+    Adjacent 100 MHz steps change ΔTSC by under 10%, so a factor of two never
+    removes samples of a frequency step within the block."""
+    limit = OUTLIER_FACTOR*median(ticks)
+    kept = [t for t in ticks if t <= limit]
+    return sum(kept)/len(kept), len(ticks)-len(kept)
+
+
 def write_csv(path, rows):
     with path.open('w', newline='') as stream:
         w = csv.DictWriter(stream, fieldnames=list(rows[0]))
@@ -177,6 +190,7 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768):
             valid = .90 <= fraction <= 1.05 and cycles > 0 and end-start <= 200000 and end_us <= duration_us
             center = median(ticks)
             mean = sum(ticks)/100
+            trimmed, outliers = trimmed_mean(ticks)
             yield dict(trial=t, block=b, write_us=(done-before)/1000,
                                begin_us=begin_us, end_us=end_us, gap_us=gap,
                                thread_fraction=fraction, valid=int(valid),
@@ -184,6 +198,7 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768):
                                median_execution_ns=center/TSC_TICKS_PER_NS,
                                cycles_per_thread_us=cycles*1000/cpu if cpu else 0,
                                ticks_gcd=math.gcd(*ticks), mean_ticks=mean, median_ticks=center,
+                               trimmed_mean_ticks=trimmed, outlier_samples=outliers,
                                ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680))
             last_end = end
             block += 1

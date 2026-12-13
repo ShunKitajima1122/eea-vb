@@ -1,3 +1,9 @@
+EPYC sweep model-band arrival criterion / 2026-12-13, WSL Ubuntu x86-64:
+PASS: full tests/test.sh, including the C fixture that acquires and analyzes 100 synthetic 1500 -> 4200 MHz sweep trials.
+PASS: unit tests for midpoint bands on D(f) = a + b/f (asymmetric w, w < q/2 at 4.2 GHz), mean-based arrival that rejects a 4.1 GHz plateau whose median lies in the old q band, the 80% fixed-control check, trimmed means (one interruption sample kept in band, more than 10 never in band) and trimmed calibration.
+PASS: re-analysis of a copy of epyc9175f-response.CIOiuggQ/sweep with interruption samples (> 2x block median) excluded from means: 599/600 accepted as before, 592 identical arrivals, 7 later by 32-147 us; all fixed control blocks inside the model bands.
+Plots were not regenerated in this check (matplotlib absent in the test environment). No CPU settings were changed.
+
 Separate RDPRU frequency response experiment / 2026-11-09, WSL Ubuntu x86-64:
 PASS: complete run_ftalat.sh --self-test including all existing regressions and the three new response acquisition/wrapper/environment test files.
 PASS: production C acquisition binary and unchanged dedicated helper compile with -O2 -Wall -Wextra -Werror.

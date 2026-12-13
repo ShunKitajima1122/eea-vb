@@ -80,16 +80,39 @@ def read_rows(file):
         return list(csv.DictReader(stream))
 
 
+def tick_bands(refs, fit, means):
+    """Model bands for block means at both endpoints, checked against the fixed controls.
+
+    Valid control blocks without a trimmed mean (too many interruptions) count as outside."""
+    bands = {}
+    for freq in sorted(refs):
+        band = grid['model_band'](fit, freq)
+        inside = sum(grid['in_band'](m, band) for m in means[freq])
+        total = refs[freq]['valid_blocks']
+        if inside*5 < 4*total:
+            raise ValueError(f'{freq}: fixed block means outside the model band')
+        band.update(fixed_inside_blocks=inside, fixed_valid_blocks=total)
+        bands[freq] = band
+    low, high = (bands[f] for f in sorted(bands))
+    if low['low_ticks'] <= high['high_ticks']:
+        raise ValueError('overlapping model bands')
+    return bands
+
+
 def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
     # Previously recorded sweeps can include batches 1 through 9.
     if (batch, start, target, n) not in plan(s['strategy'], legacy=batch > 0):
         raise ValueError('unexpected condition')
-    refs = grid['calibrate'](folder/'grid-control.csv', sorted((start, target)), strict=True)
+    means = {}
+    refs = grid['calibrate'](folder/'grid-control.csv', sorted((start, target)), strict=True,
+                             means=means, trimmed=True)
     fit = grid['fit_ticks'](refs)
+    bands = tick_bands(refs, fit, means)
     write_csv(folder/'grid-reference.csv', list(refs.values()))
     write_csv(folder/'tick-model.csv', [fit])
+    write_csv(folder/'tick-band.csv', list(bands.values()))
     blocks = plot['iter_trace'](folder, n, DURATION, 2048)
     trials = []
     with (folder/'trial-bins.csv').open('w', newline='') as stream:
@@ -100,7 +123,7 @@ def analyze_batch(folder):
             q = math.gcd(*(r['ticks_gcd'] for r in run))
             if q != grid['EXPECTED_Q']:
                 raise ValueError(f'{folder}: trial {i} observed gcd {q}')
-            trial = grid['evaluate'](run, refs, start, target, DURATION)
+            trial = grid['evaluate'](run, refs, start, target, DURATION, bands)
             trial.update(batch=batch, trial=batch*n+i, gcd_ticks=q, raw_samples=100*len(run),
                          write_us=run[0]['write_us'], max_gap_us=max(r['gap_us'] for r in run[5:]),
                          valid_blocks=sum(r['valid'] for r in run[5:]))
@@ -108,7 +131,9 @@ def analyze_batch(folder):
             bins = [[] for _ in range(DURATION//BIN)]
             for row in run[5:]:
                 if row['valid']:
-                    row['estimated_mhz'] = grid['estimate_mhz'](row['mean_ticks'], fit)
+                    # Same interruption-free mean as the calibration and the model bands.
+                    row['estimated_mhz'] = (grid['estimate_mhz'](row['trimmed_mean_ticks'], fit)
+                                            if row['outlier_samples'] <= grid['MAX_OUTLIERS'] else '')
                     bins[int((row['begin_us']+row['end_us'])//(2*BIN))].append(row)
             for j, rows in enumerate(bins):
                 values = [[r[key] for r in rows if r[key] != ''] for key in METRICS]
@@ -245,6 +270,9 @@ def report(root):
             if (s['strategy'] != mode or not completed(path/'measurement-status.txt')
                     or tuple(int(s[k]) for k in ('batch','start_khz','target_khz','trials')) != (batch,a,b,n)):
                 raise ValueError(f'incomplete condition {path}')
+            if not (path/'tick-band.csv').is_file():
+                # Batches analyzed with the earlier +/-q median band must not be mixed in.
+                raise ValueError(f'{path}: analyzed without model bands; rerun grid_sweep.py batch')
             rows = read_rows(path/'grid-trials.csv')
             if ([int(r['trial']) for r in rows] != list(range(batch*n, (batch+1)*n))
                     or any(r['accepted'] not in ('0','1') or (r['accepted']=='1'

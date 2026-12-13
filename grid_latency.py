@@ -12,6 +12,7 @@ plot = runpy.run_path(str(Path(__file__).with_name('plot_results.py')))
 FREQ = (1500000, 2800000)
 STEP_MHZ = 100
 MAX_GAP_US = 100
+MAX_OUTLIERS = 10  # Model bands accept a block mean only with at most 10% interruption samples.
 
 
 # The timebase hypothesis and the frequency step hypothesis are independent.
@@ -20,8 +21,12 @@ TIMEBASE_MHZ = 100
 EXPECTED_Q = NOMINAL_TSC_MHZ // TIMEBASE_MHZ
 
 
-def calibrate(path, frequencies=FREQ, strict=False):
-    """Estimate one common quantum from raw integers, never rounded block medians."""
+def calibrate(path, frequencies=FREQ, strict=False, means=None, trimmed=False):
+    """Estimate one common quantum from raw integers, never rounded block medians.
+
+    When given a dict, means receives the block means of the valid control blocks.
+    With trimmed, block means exclude interruption samples as in model bands,
+    and blocks with more than MAX_OUTLIERS such samples give no mean."""
     controls = {}
     with path.open() as stream:
         rows = csv.reader(stream)
@@ -30,7 +35,7 @@ def calibrate(path, frequencies=FREQ, strict=False):
             raise ValueError('invalid control header')
         for freq in frequencies:
             observed = set()
-            means = []
+            block_means = []
             q = 0
             valid = []
             for i in range(100):
@@ -42,14 +47,19 @@ def calibrate(path, frequencies=FREQ, strict=False):
                 q = math.gcd(q, *ticks)
                 if .90 <= cpu/wall <= 1.05 and wall <= 200000 and cycles:
                     valid.append((median(ticks), cycles*1000/cpu))
-                    means.append(sum(ticks)/len(ticks))
+                    if not trimmed:
+                        block_means.append(sum(ticks)/len(ticks))
+                    elif (value := plot['trimmed_mean'](ticks))[1] <= MAX_OUTLIERS:
+                        block_means.append(value[0])
             ordered = sorted(observed)
             gap = min((y-x for x,y in zip(ordered, ordered[1:])), default=0)
             if strict and (q != EXPECTED_Q or gap != EXPECTED_Q):
                 raise ValueError(f'{freq}: expected {EXPECTED_Q} ticks, gcd={q}, minimum spacing={gap}')
+            if means is not None:
+                means[freq] = block_means
             controls[freq] = reference(freq, valid, q, 90)
             controls[freq].update(expected_q=EXPECTED_Q, gcd_ticks=q, min_spacing_ticks=gap,
-                                  mean_center_ticks=median(means))
+                                  mean_center_ticks=median(block_means))
         if next(rows, None) is not None:
             raise ValueError('extra control rows')
     return check_pair(controls)
@@ -94,28 +104,54 @@ def fit_ticks(refs):
     return dict(a_ticks=x-b*1000/low, b_tick_mhz=b)
 
 
+def model_band(fit, khz, step_mhz=STEP_MHZ):
+    """Band of block-mean ticks bounded by the midpoints to both adjacent steps.
+
+    D(f) = a + b/f is convex, so the half-width w toward the slower step (more
+    ticks) exceeds that toward the faster step. The model gives these widths,
+    not the TSC quantum q, which only describes the observed tick spacing."""
+    mhz = khz/1000
+    if mhz <= step_mhz:
+        raise ValueError('no lower adjacent step')
+    ticks = {f: fit['a_ticks']+fit['b_tick_mhz']/f for f in (mhz-step_mhz, mhz, mhz+step_mhz)}
+    center = ticks[mhz]
+    w_low, w_high = (center-ticks[mhz+step_mhz])/2, (ticks[mhz-step_mhz]-center)/2
+    if not 0 < w_low < w_high or center-w_low <= 0:
+        raise ValueError(f'{khz}: invalid model band')
+    return dict(khz=khz, center_ticks=center, w_low_ticks=w_low, w_high_ticks=w_high,
+                low_ticks=center-w_low, high_ticks=center+w_high)
+
+
 def estimate_mhz(mean_ticks, fit):
     delta = mean_ticks-fit['a_ticks']
     return fit['b_tick_mhz']/delta if delta > 0 else ''
 
 
-def evaluate(blocks, refs, start, target, duration_us=20000):
-    """Keep timing of a first observation separate from that of subsequent checks."""
+def evaluate(blocks, refs, start, target, duration_us=20000, bands=None):
+    """Keep timing of a first observation separate from that of subsequent checks.
+
+    Without bands, block medians are compared with the +/-q band around the
+    fixed median (grid_latency_v1). With bands from model_band, block means
+    without interruption samples are compared with the model band, and a block
+    with more than MAX_OUTLIERS such samples is never in the band. The cycles
+    check applies to both."""
     low, high = sorted(refs)
     lo, hi = (refs[f]['cycles_per_thread_us'] for f in (low, high))
+    def in_ticks(row, freq):
+        if not bands:
+            return in_band(row['median_ticks'], refs[freq])
+        return row['outlier_samples'] <= MAX_OUTLIERS and in_band(row['trimmed_mean_ticks'], bands[freq])
     # Calibrate the cycles/thread-time proxy to both measured endpoints.
     def matches(row, freq):
         mhz = low/1000 + (row['cycles_per_thread_us']-lo)/(hi-lo)*((high-low)/1000)
-        return (row['valid'] and in_band(row['median_ticks'], refs[freq])
-                and abs(mhz-freq/1000) < STEP_MHZ/2)
+        return row['valid'] and in_ticks(row, freq) and abs(mhz-freq/1000) < STEP_MHZ/2
 
     pre, post = blocks[:5], blocks[5:]
     baseline = sum(matches(r, start) for r in pre)
     tail = [r for r in post if r['valid'] and r['begin_us'] >= duration_us-2000]
     tail_hits = sum(matches(r, target) for r in tail)
     hits = [matches(r, target) for r in post]
-    tick_end = next((r['end_us'] for r in post if r['valid'] and
-                     in_band(r['median_ticks'], refs[target])), '')
+    tick_end = next((r['end_us'] for r in post if r['valid'] and in_ticks(r, target)), '')
     # Do not skip over an invalid block, bridge a gap, or search again after
     # a failed validation. One first candidate per trial.
     first = next((i for i in range(len(post)-2) if all(hits[i:i+3])
@@ -137,7 +173,8 @@ def evaluate(blocks, refs, start, target, duration_us=20000):
             validation = after[-1]['end_us']
         if not validation or check_count < 4 or any(r['gap_us'] > MAX_GAP_US for r in after):
             problems.append('validation')
-    return dict(trial=blocks[0]['trial'], baseline_hits=baseline, tick_only_end_us=tick_end,
+    return dict(trial=blocks[0]['trial'], baseline_hits=baseline,
+                **{'band_only_end_us' if bands else 'tick_only_end_us': tick_end},
                 arrival_us=arrival, confirmed_us=confirm, validation_end_us=validation,
                 validation_hits=check_count, tail_hits=tail_hits, tail_valid=len(tail),
                 accepted=int(not problems), reason='|'.join(problems) or 'ok')

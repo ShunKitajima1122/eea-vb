@@ -70,6 +70,104 @@ class GridTest(unittest.TestCase):
         self.assertAlmostEqual(grid['estimate_mhz'](17+4500000/2800,model),2800)
         self.assertEqual(grid['estimate_mhz'](10,model),'')
 
+    def test_model_band_midpoints(self):
+        fit=dict(a_ticks=-7.0, b_tick_mhz=4566800.0)
+        D=lambda f: -7.0+4566800.0/f
+        for khz in (1500000, 2800000, 4200000):
+            band=grid['model_band'](fit, khz)
+            f=khz/1000
+            self.assertAlmostEqual(band['center_ticks'], D(f))
+            self.assertAlmostEqual(band['low_ticks'], (D(f)+D(f+100))/2)
+            self.assertAlmostEqual(band['high_ticks'], (D(f)+D(f-100))/2)
+            # Convex D: wider toward the slower neighbour.
+            self.assertLess(band['w_low_ticks'], band['w_high_ticks'])
+        band=grid['model_band'](fit, 4200000)
+        self.assertAlmostEqual(band['w_high_ticks'], 13.26, places=2)
+        # Narrower than the q=42 quantum, so a median band could not separate 4.1 GHz.
+        self.assertLess(band['w_high_ticks'], grid['EXPECTED_Q']/2)
+        with self.assertRaises(ValueError):
+            grid['model_band'](fit, 100000)
+        with self.assertRaises(ValueError):
+            grid['model_band'](dict(a_ticks=0, b_tick_mhz=-1), 1500000)
+
+    def test_mean_band_separates_adjacent_step(self):
+        fit=dict(a_ticks=-7.0, b_tick_mhz=4566800.0)
+        D=lambda f: -7.0+4566800.0/f
+        refs={1500000:dict(low_ticks=2982, high_ticks=3066, cycles_per_thread_us=1520),
+              4200000:dict(low_ticks=1050, high_ticks=1134, cycles_per_thread_us=4280)}
+        bands={k:grid['model_band'](fit,k) for k in refs}
+        def row(i):
+            mhz=1500 if i<0 else min(4200, 1500+100*(i//10))  # 100 MHz per ms
+            cycles=1520+(mhz-1500)*(4280-1520)/2700
+            return dict(trial=0, valid=1, gap_us=2, begin_us=i*100, end_us=i*100+98,
+                        mean_ticks=D(mhz), trimmed_mean_ticks=D(mhz), outlier_samples=0,
+                        median_ticks=1092 if mhz>=4100 else D(mhz), cycles_per_thread_us=cycles)
+        rows=[row(i) for i in range(-5, 400)]
+        result=grid['evaluate'](rows, refs, 1500000, 4200000, 40000, bands)
+        self.assertNotIn('tick_only_end_us', result)
+        # The 4.1 GHz plateau starts at 26 ms. Its median 1092 is in the q band, its mean is not.
+        self.assertEqual(result['band_only_end_us'], 27098)
+        self.assertEqual(result['arrival_us'], 27098)
+        self.assertEqual(result['accepted'], 1)
+        legacy=grid['evaluate'](rows, refs, 1500000, 4200000, 40000)
+        self.assertEqual(legacy['tick_only_end_us'], 26098)
+        # One interruption sample: the raw mean leaves the band, the trimmed mean does not.
+        for i in (1, 3):
+            rows[i]['mean_ticks']+=400
+            rows[i]['outlier_samples']=1
+        self.assertEqual(grid['evaluate'](rows, refs, 1500000, 4200000, 40000, bands)['baseline_hits'], 5)
+        # Too many interruption samples: the block is never in the band.
+        for i in (1, 3):
+            rows[i]['outlier_samples']=grid['MAX_OUTLIERS']+1
+        result=grid['evaluate'](rows, refs, 1500000, 4200000, 40000, bands)
+        self.assertEqual((result['baseline_hits'], result['reason']), (3, 'baseline'))
+
+    def test_trimmed_mean(self):
+        trimmed=grid['plot']['trimmed_mean']
+        self.assertEqual(trimmed([3024]*98+[3066, 40362]), ((3024*98+3066)/99, 1))
+        # A whole 100 MHz step is kept.
+        self.assertEqual(trimmed([3024]*50+[3255]*50), (3139.5, 0))
+        self.assertEqual(trimmed([1092]*60+[3024]*40), (1092, 40))
+
+    def test_sweep_bands_checked_against_controls(self):
+        sweep=runpy.run_path(str(ROOT/'grid_sweep.py'))
+        fit=dict(a_ticks=-7.0, b_tick_mhz=4566800.0)
+        D=lambda f: -7.0+4566800.0/f
+        refs={1500000:dict(valid_blocks=100), 4200000:dict(valid_blocks=100)}
+        means={1500000:[D(1500)]*100, 4200000:[D(4200)]*80+[D(4100)]*20}
+        bands=sweep['tick_bands'](refs, fit, means)
+        self.assertEqual(bands[4200000]['fixed_inside_blocks'], 80)
+        means[4200000][79]=D(4100)
+        with self.assertRaises(ValueError):
+            sweep['tick_bands'](refs, fit, means)
+        # Blocks without a trimmed mean count against the 80%.
+        means[4200000]=[D(4200)]*80
+        self.assertEqual(sweep['tick_bands'](refs, fit, means)[4200000]['fixed_valid_blocks'], 100)
+        means[4200000].pop()
+        with self.assertRaises(ValueError):
+            sweep['tick_bands'](refs, fit, means)
+
+    def test_trimmed_calibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'grid-control.csv'
+            with path.open('w',newline='') as stream:
+                w=csv.writer(stream)
+                w.writerow(['khz','block','wall_ns','thread_ns','cycles']+[f'ticks_{j}' for j in range(100)])
+                for freq,center in [(1500000,3024),(4200000,1092)]:
+                    for i in range(100):
+                        extra=[center*13] if i<30 else [center+42]
+                        many=[center*13]*11 if i==99 else [center]*11
+                        w.writerow([freq,i,50000,50000,freq//20]+[center]*88+many+extra)
+            raw, trimmed = {}, {}
+            refs=grid['calibrate'](path, (1500000,4200000), means=raw)
+            refs_t=grid['calibrate'](path, (1500000,4200000), means=trimmed, trimmed=True)
+            self.assertEqual(len(raw[4200000]), 100)
+            self.assertEqual(len(trimmed[4200000]), 99)
+            self.assertEqual(refs_t[4200000]['valid_blocks'], 100)
+            self.assertAlmostEqual(refs_t[4200000]['mean_center_ticks'], 1092+42/100)
+            self.assertGreater(max(raw[4200000]), 1092+100)
+            self.assertLess(max(trimmed[4200000]), 1092+1)
+
     def test_missing_and_rejections(self):
         for r in self.rows[135:]:
             r['cycles_per_thread_us']=2770  # exactly half a step: ambiguous

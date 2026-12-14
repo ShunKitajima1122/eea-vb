@@ -252,7 +252,14 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert p.returncode==0,(p.stdout,p.stderr)
     with (base/'short-full/difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
-    assert len(rows)==6 and all(r['accepted']=='100' for r in rows)
+    assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
+    for folder,n in [(short,10),(base/'short-full',1000)]:
+        assert f'trials_per_condition={n}' in (folder/'settings.txt').read_text().splitlines()
+        paths=list(folder.glob('*-to-*/batch-0/latency.csv'))
+        assert len(paths)==6
+        for path in paths:
+            assert len(path.read_text().splitlines())==n+1
+            ET.parse(path.parent.parent/'grid-histogram.svg')
     called=(base/'called').read_text().count('called')
     assert latency('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
     assert (base/'called').read_text().count('called')==called+1

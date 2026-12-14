@@ -5,7 +5,7 @@
 #define FTALAT_ONLINE_EXPECTED "0-15"
 #include "settling_probe.c"
 
-#define MAX_TRIALS 100
+#define MAX_TRIALS 1000
 #define LIMIT_NS 40000000ULL
 #define GAP_NS 100000ULL
 #define BLOCK_NS 200000ULL

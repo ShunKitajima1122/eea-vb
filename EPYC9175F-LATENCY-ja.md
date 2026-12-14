@@ -1,6 +1,6 @@
-# EPYC 9175Fで周波数遷移の到達遅延だけを測る
+# EPYC 9175Fで遷移遅延を測る
 
-実行入口は `bash experiment_adapted.sh` の `--latency-only-check`、`--latency-only-pilot`、`--latency-only`。測定方法の識別子は `latency_only_v1`。CPU2で1.5、2.8、4.2 GHzの全6方向を1巡する。予備は各10回、本測定は各100回。棄却分は補充しない。
+実行入口は `bash experiment_adapted.sh` の `--latency-only-check`、`--latency-only-pilot`、`--latency-only`。測定方法の識別子は `latency_only_v1`。CPU2で1.5、2.8、4.2 GHzの全6方向を1巡する。予備測定は各方向10回（計60回）、**本測定は各方向1,000回（計6,000回）**。棄却分は補充しない。
 
 [実験プログラムが行う操作](#4-実験プログラムが行う操作)では、CPU2への要求と計時の順序を1.5 → 4.2 GHzの例で示す。
 
@@ -57,6 +57,8 @@ printf 'OUT=%s\n' "$OUT"
 
 ## 3. 本測定
 
+各方向1,000試行を1バッチで実行する。従来の到達遅延と要求前の待機時間から見込んだ6方向の測定時間は約6分。校正、設定の確認・復元、集計・作図の時間は別にかかる。旧版の予備結果は使わず、この版で手順2を完了してから進む。
+
 ```bash
 (
   set -eu
@@ -65,6 +67,14 @@ printf 'OUT=%s\n' "$OUT"
   dest="$OUT/main"
   bash experiment_adapted.sh --latency-only "$OUT/pilot" "$dest"
   grep -qx 'state=complete' "$dest/comparison-status.txt"
+  grep -qx 'trials_per_condition=1000' "$dest/settings.txt"
+  python3 -I -B - "$dest/difference-summary.csv" <<'PY'
+import csv, sys
+with open(sys.argv[1]) as f:
+    rows = list(csv.DictReader(f))
+if len(rows) != 6 or any(int(row['attempted']) != 1000 for row in rows):
+    sys.exit("Expected 1,000 trials in each of six directions")
+PY
   diff -u "$dest/"{before,after}/cpufreq.txt
   for d in "$dest"/*-to-*/batch-0; do
     grep -qx 'BOOST_RESTORATION errors=0' "$d/helper.log"
@@ -131,17 +141,19 @@ t₀ → [ × × × ] → [ ○₁ ○₂ ○₃ ] → [ ○₄ ○₅ × ○₇
 
 ### 4.4 バッチの終了から集計まで
 
-1. 測定プロセスは予備10試行または本測定100試行の結果をメモリに保持し、全試行の終了後にまとめて `latency.csv` に出力する。途中で異常終了したバッチは結果が残らないことがある。
+1. 測定プロセスは予備10試行または本測定1,000試行の結果をメモリに保持し、全試行の終了後にまとめて `latency.csv` に出力する。途中で異常終了したバッチは結果が残らないことがある。
 2. 測定プロセスの終了後、ヘルパーが各policyのガバナー、元が `userspace` だった場合の要求値、続いてBoost設定を復元する。中断・異常時も復元を試みる。スクリプトは終了状態、復元ログ、設定の差分を確認し、異常があれば以降のバッチを開始しない。
 3. 6方向の終了後、開始前と終了後の設定をもう一度比較してから集計・作図する。周波数差の図では上昇と下降を分け、各方向の中央値と第5〜第95百分位を示す。上昇・下降それぞれ3点の中央値に直線を当てはめ、要求周波数差100 MHz当たりの遅延の変化量を求める。この傾きだけではCPU内部の遷移段数は特定できない。
 
 ## 5. 保存内容
 
-- 各方向の `batch-0/latency.csv` は1試行1行。試行番号、採否、到達遅延（µs）、理由、開始側・直後の一致数をバッチ終了後に出力。棄却時の遅延は空欄。理由は `baseline`（開始側不一致）、`timeout`（未確認）、`validation`（確認後の検証失敗・時間切れ・ブロック間隔超過）。
+- 各方向の `batch-0/latency.csv` は1試行1行。本測定ではヘッダーを除き1,000行（試行番号0〜999）。試行番号、採否、到達遅延（µs）、理由、開始側・直後の一致数をバッチ終了後に出力。棄却時の遅延は空欄。理由は `baseline`（開始側不一致）、`timeout`（未確認）、`validation`（確認後の検証失敗・時間切れ・ブロック間隔超過）。
 - 生ΔTSC、ブロック時系列、サイクル数、スレッドCPU時間は保存しない。校正の帯と一致数、実行条件、復元確認、再現に必要な版の情報は残す。
 - uvのNumPy・Matplotlibで測定後に集計し、方向別の試行順とヒストグラム、全体の周波数差と遅延の図をPNGとSVGで保存する。分布は採用試行のみ。再作図は `bash plot_results.sh --offline "$OUT/main"`。
 
 ## 6. 従来の結果との比較
+
+以下は過去の時系列データによる判定の検証結果である。今回の各方向1,000試行の集計には含めない。
 
 保存済みの40 ms測定2回分（6方向 × 100試行 × 2）に対し、記録されたブロック時刻とΔTSCで新しい判定を再現した。比較対象は両データとも従来のモデル帯方式（50e50ec）。新旧とも採用した1,199件中1,180件で到達時刻が一致し、19件では新方式が最大147.171 µs早かった。従来は38〜40 msに有効ブロックがなかった1件も、直後の検証に合格したため新方式では採用された。
 

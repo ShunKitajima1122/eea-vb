@@ -141,13 +141,14 @@ if ((TRACE));then
   cp -- "$ROOT/grid_sweep.py" "$OUT/"
   if ((!latency));then cp -- "$ROOT/EPYC9175F-SWEEP-ja.md" "$OUT/";fi
   if [[ $1 == --grid-sweep || $1 == --latency-only ]];then
-   total=100
    cmp -s "$OUT/identity.txt" "$pilot/identity.txt" &&
     cmp -s "$OUT/before/cpufreq.txt" "$pilot/after/cpufreq.txt" &&
     python3 -I -B "$ROOT/grid_sweep.py" pilot "$pilot" "$method" ||
      die 'Successful pilot from matching source, boot and CPU settings required'
   fi
   python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" > "$OUT/plan.txt"
+  # Plan column four gives the number of trials in each direction.
+  total=$(awk 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=6)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
   printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
  fi
  printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=4.2\n' "$method" "$total" "$warmup" "$window_key" "$duration" >> "$OUT/settings.txt"

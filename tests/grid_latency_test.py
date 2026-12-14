@@ -65,6 +65,10 @@ class GridTest(unittest.TestCase):
         self.assertEqual(len(tasks),6)
         self.assertEqual(set(tasks), {(0,x,y,100) for x,y in sweep['PAIRS']})
         self.assertEqual(len(list(sweep['plan']('grid-sweep', legacy=True))),60)
+        for mode, legacy, n in [('latency-only', False, 1000), ('latency-only', True, 100),
+                                ('latency-only-pilot', False, 10)]:
+            actual = list(sweep['plan'](mode, legacy=legacy))
+            self.assertEqual(actual, [(b,x,y,n) for b,x,y,_ in tasks])
         refs={k:dict(mean_center_ticks=17+4500000/(k/1000)) for k in (1500000,4200000)}
         model=grid['fit_ticks'](refs)
         self.assertAlmostEqual(grid['estimate_mhz'](17+4500000/2800,model),2800)

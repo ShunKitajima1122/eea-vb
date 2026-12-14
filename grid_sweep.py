@@ -74,11 +74,13 @@ def verify_pilot(root, method='grid_sweep_v1'):
 
 
 def plan(mode, *, legacy=False):
-    if mode in ('latency-only', 'latency-only-pilot'):
-        mode = mode.replace('latency-only', 'grid-sweep')
-    if mode not in ('grid-sweep-pilot', 'grid-sweep'):
+    # Legacy latency runs used one batch of 100 per direction. Historical
+    # 1,000-trial grid sweeps instead used ten batches of 100.
+    sizes = {'grid-sweep-pilot': 10, 'grid-sweep': 100,
+             'latency-only-pilot': 10, 'latency-only': 100 if legacy else 1000}
+    if mode not in sizes:
         raise ValueError('unexpected sweep mode')
-    n = 10 if mode == 'grid-sweep-pilot' else 100
+    n = sizes[mode]
     order = list(PAIRS)
     rng = random.Random(9175)
     batches = 10 if legacy and mode == 'grid-sweep' else 1
@@ -135,8 +137,8 @@ def latency_rows(folder, n):
 def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
-    # Previously recorded sweeps can include batches 1 through 9.
-    if (batch, start, target, n) not in plan(s['strategy'], legacy=batch > 0):
+    legacy = batch > 0 or (s['strategy'] == 'latency-only' and n == 100)
+    if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy):
         raise ValueError('unexpected condition')
     if s.get('method') == 'latency_only_v1':
         if batch or s['strategy'] not in ('latency-only-pilot', 'latency-only'):
@@ -300,7 +302,11 @@ def report(root):
     latency = info['method'] == 'latency_only_v1'
     if latency != (mode in ('latency-only', 'latency-only-pilot')):
         raise ValueError('measurement method and strategy disagree')
-    tasks = list(plan(mode, legacy=info.get('trials_per_condition') == '1000'))
+    total = int(info['trials_per_condition'])
+    legacy = (mode == 'grid-sweep' and total == 1000) or (mode == 'latency-only' and total == 100)
+    tasks = list(plan(mode, legacy=legacy))
+    if sum(n for _, _, _, n in tasks) != len(PAIRS) * total:
+        raise ValueError('unexpected trials per condition')
     summaries = []
     for start, target in PAIRS:
         dest = root/name(start, target)

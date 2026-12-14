@@ -64,7 +64,8 @@ def build_and_check(root, base):
         proc = run(case)
         assert proc.returncode == 0, proc.stderr
         rows = list(csv.DictReader(io.StringIO(proc.stdout)))
-        assert len(rows) == 100 and len(proc.stdout) < 5000
+        assert len(rows) == 1000 and len(proc.stdout) < 50000
+        assert [int(row['trial']) for row in rows] == list(range(1000))
         for r in rows:
             if expected:
                 assert r['accepted']=='1' and float(r['arrival_us']) == expected, (case, r)

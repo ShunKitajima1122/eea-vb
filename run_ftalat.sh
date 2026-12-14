@@ -95,6 +95,7 @@ build(){
   -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
  gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/ftalat_cpufreq_helper.c" -o "$ROOT/build/ftalat_cpufreq_helper"
  gcc -O2 -Wall -Wextra "$ROOT/tsc_calibrate.c" -o "$ROOT/build/tsc_calibrate"
+ gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_response.c" -o "$ROOT/build/intel_response"
  "$ROOT/build/ftalat_cpufreq_helper" --self-test
 }
 trusted_path(){

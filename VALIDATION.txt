@@ -1,3 +1,8 @@
+Intel single-request 2 ms response / 2026-12-14, WSL Ubuntu x86-64:
+PASS: bash run_ftalat.sh --self-test including 7 Intel response tests. Virtual clock/PMU acquisition through the C observer and CSV reader, synthetic 5 us data, invalid windows, pilot gate, restoration failure and plots.
+PASS: strict C11 builds of both Intel observers. Synthetic 10 us, 100 trials per direction + 12 fixed controls produced 28 figures using uv, NumPy and Matplotlib on Windows.
+No CPU settings changed. Real Intel PMU access, effective resolution and transitions remain to be measured.
+
 EPYC 9175F latency_only_v1 / 2026-12-14, WSL Ubuntu x86-64:
 PASS: bash run_ftalat.sh --self-test, including deterministic detector cases, synthetic 6 x 10 and 6 x 100 trials, plotting, pilot validation and stopping on restoration failure.
 PASS: production latency-only build. The linked probe uses CLOCK_MONOTONIC_RAW and has no cycles reader or frequency polling function.

@@ -6,6 +6,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 | 目的 | 入口・手順 |
 |---|---|
+| Intel 3機種で周波数要求直後の2 msに中間段があるか調べる | [実効周波数とΔTSCの同時観測、固定対照、方向別の図](INTEL-RESPONSE-ja.md) |
 | EPYC 9175Fで遷移遅延だけを測る（サイクルカウンタ・スレッドCPU時間・生ΔTSC保存なし） | [到達直後に検証を終える遅延専用測定とグラフ](EPYC9175F-LATENCY-ja.md) |
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
@@ -19,7 +20,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
-`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
+`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 

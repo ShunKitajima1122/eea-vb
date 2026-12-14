@@ -195,10 +195,10 @@ def background_policies(target, shared_core, scope, khz):
     return policies
 
 
-def preflight(cpu, background_scope, background_khz):
+def preflight(cpu, background_scope, background_khz, *, profile='intel-periodic', high=HIGH):
     if sys.platform != 'linux' or os.geteuid() == 0:
         raise ValueError('run on Linux as a regular user')
-    identity = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](cpu, 'intel-periodic')
+    identity = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](cpu, profile)
     if cpu not in os.sched_getaffinity(0) or cpu >= 1024:
         raise ValueError('target CPU outside supported affinity')
     cpu_dir = SYS_CPU / f'cpu{cpu}'
@@ -215,7 +215,7 @@ def preflight(cpu, background_scope, background_khz):
         raise ValueError('measurement requires intel_cpufreq')
     if 'userspace' not in read('scaling_available_governors').split():
         raise ValueError('userspace governor is unavailable')
-    if int(read('scaling_min_freq')) > LOW or int(read('scaling_max_freq')) < HIGH:
+    if int(read('scaling_min_freq')) > LOW or int(read('scaling_max_freq')) < high:
         raise ValueError('requested frequencies exceed the existing policy limits')
     return {'cpu_identity': identity, 'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
             'cpu': cpu, 'controller_cpu': min(controllers), 'siblings': siblings,

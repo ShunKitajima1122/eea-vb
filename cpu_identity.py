@@ -9,9 +9,11 @@ from pathlib import Path
 MODELS = {
     'epyc9175f': ('AuthenticAMD', 26, 2, r'AMD EPYC 9175F'),
     'e2136': ('GenuineIntel', 6, 158, r'Intel\(R\) Xeon\(R\) E-2136'),
+    'i56200u': ('GenuineIntel', 6, 78, r'Intel\(R\) Core\(TM\) i5-6200U'),
     'gold6326': ('GenuineIntel', 6, 106, r'Intel\(R\) Xeon\(R\) Gold 6326'),
 }
-PROFILES = {'intel-periodic': ('e2136', 'gold6326'), **{k: (k,) for k in MODELS}}
+PROFILES = {'intel-response': ('e2136', 'gold6326', 'i56200u'),
+            'intel-periodic': ('e2136', 'gold6326'), **{k: (k,) for k in MODELS}}
 
 
 def identify(cpu, profile, text=None):

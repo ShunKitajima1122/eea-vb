@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Intel single-write response with concurrent PMU and timed ADD observations."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent
+common = runpy.run_path(str(ROOT / 'experiment_intel_periodic.py'))
+HELPER = common['HELPER']
+BUILD = ROOT / 'build'
+BINARY = BUILD / 'intel_response'
+LOW = 1500000
+ANALYSIS = ROOT / 'analyze_intel_response.py'
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def save(path, obj):
+    path.write_text(json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + '\n')
+
+
+def snapshot(args):
+    cpu = args.cpu
+    if not 0 <= cpu < 1024:
+        raise ValueError('invalid target CPU')
+    identify = runpy.run_path(str(ROOT / 'cpu_identity.py'))['identify']
+    high = 2300000 if identify(cpu, 'intel-response')['model'] == 78 else 2800000
+    scope = 'sibling' if args.sibling_low else None
+    info = common['preflight'](cpu, scope, LOW if scope else None,
+                               profile='intel-response', high=high)
+    controls = [LOW, 2000000, 2100000, high] + ([2050000] if args.midpoint else [])
+    flags = set(Path('/proc/cpuinfo').read_text().split())
+    if not {'constant_tsc', 'nonstop_tsc', 'rdtscp'} <= flags:
+        raise ValueError('require constant_tsc, nonstop_tsc and rdtscp')
+    target = Path(info['policy'])
+    table = target/'scaling_available_frequencies'
+    if table.exists() and table.read_text().strip():
+        if not set(map(str, controls)) <= set(table.read_text().split()):
+            raise ValueError('control or endpoint absent from the frequency table')
+    policies = {}
+    for p in [target, *(target.parent/name for name in info['background_policies'])]:
+        cfg = {k: (p/k).read_text().strip() for k in (
+            'scaling_min_freq', 'scaling_max_freq', 'scaling_driver', 'scaling_governor',
+            'related_cpus', 'affected_cpus')}
+        if cfg['scaling_governor'] == 'userspace':
+            cfg['scaling_setspeed'] = int((p/'scaling_setspeed').read_text())
+        policies[p.name] = cfg
+    if len(policies) != 1 + int(args.sibling_low):
+        raise ValueError('unexpected number of policies')
+    info.update(protocol='intel-response-v1', high=high, controls=controls,
+                window_us=args.window_us, policies=policies,
+                online=(common['SYS_CPU']/'online').read_text().strip(),
+                source_sha256=digest(ROOT/'SHA256SUMS'))
+    return info
+
+
+def plotter():
+    uv = shutil.which('uv') or str(Path.home()/'.local/bin/uv')
+    return [uv, 'run', '--offline', '--no-project', '--python', sys.executable,
+            '--with', 'matplotlib>=3.7,<4', '--with', 'numpy>=1.24,<3',
+            'python', '-I', '-B', str(ANALYSIS)]
+
+
+def analyze(out, trial=0):
+    subprocess.run([*plotter(), str(out), str(trial)], check=True,
+                   env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1'))
+
+
+def verify_pilot(path, info):
+    meta = json.loads((path/'settings.json').read_text())
+    status = json.loads((path/'status.json').read_text())
+    summary = json.loads((path/'summary.json').read_text())
+    if (meta != dict(environment=info, trials=10) or not status.get('restored')
+            or not status.get('complete') or not summary['ready']
+            or status['capture_sha256'] != digest(path/'capture.csv')
+            or status['summary_sha256'] != digest(path/'summary.json')
+            or json.loads((path/'after.json').read_text()) != info
+            or 'HELPER_RESTORATION errors=0 child_status=0' not in (path/'helper.log').read_text().splitlines()):
+        raise ValueError('need a passing pilot with matching boot, settings, code and restoration')
+
+
+def command(info, n):
+    sibling = bool(info['background_policies'])
+    return ['timeout', '--foreground', '--signal=TERM', '50s', 'sudo', '-n', '--', str(HELPER),
+            '--cpu', str(info['cpu']), '--from-khz', str(LOW), '--to-khz', str(info['high']),
+            '--scope', 'core' if sibling else 'policy',
+            *(['--background-khz', str(LOW)] if sibling else []),
+            '--cycles-times', '--rt-priority', '0', '--watch-pid', str(os.getpid()), '--',
+            str(BINARY), str(info['cpu']), str(info['high']), str(info['window_us']),
+            str(n), str(int(2050000 in info['controls']))]
+
+
+def capture(args, out, info, n):
+    out.mkdir(mode=0o700)
+    save(out/'settings.json', dict(environment=info, trials=n))
+    state = dict(complete=False, restored=False)
+    save(out/'status.json', state)
+    with (out/'capture.csv').open('xb') as raw, (out/'helper.log').open('xb') as log:
+        proc = subprocess.run(command(info, n), stdout=raw, stderr=log)
+    lines = (out/'helper.log').read_text(errors='replace').splitlines()
+    try:
+        after = snapshot(args)
+        after.update(binary_sha256=digest(BINARY), helper_sha256=digest(HELPER))
+        save(out/'after.json', after)
+    except (ValueError, OSError) as e:
+        raise ValueError(f'restoration unconfirmed: see {out}/helper.log and settings.json') from e
+    state['restored'] = after == info and 'HELPER_RESTORATION errors=0 child_status=0' in lines
+    save(out/'status.json', state)
+    expected = 3*len(info['controls']) + 2*n
+    if (proc.returncode or not state['restored']
+            or f"CONTROLLER cpu={info['controller_cpu']}" not in lines
+            or f"RESPONSE_COMPLETE trials={expected} cpu={info['cpu']} window_us={info['window_us']}" not in lines
+            or not any(f"policies={len(info['policies'])} recovery=" in l for l in lines)):
+        raise ValueError(f'STOP: run or restoration unconfirmed. Inspect {out}/helper.log and settings.json')
+    state['capture_sha256'] = digest(out/'capture.csv')
+    save(out/'status.json', state)
+    analyze(out)
+    state.update(complete=True, summary_sha256=digest(out/'summary.json'))
+    save(out/'status.json', state)
+    summary = json.loads((out/'summary.json').read_text())
+    if not summary['controls_100mhz_resolved']:
+        print('WARNING: 2.0 and 2.1 GHz control distributions overlap. Avoid step-size claims.', file=sys.stderr)
+    if not summary['ready']:
+        raise ValueError('quality/control check failed; retain data, inspect summary.json, do not proceed')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    action = ap.add_mutually_exclusive_group(required=True)
+    action.add_argument('--check', action='store_true')
+    action.add_argument('--pilot', type=Path, metavar='NEW_DIRECTORY')
+    action.add_argument('--run', type=Path, nargs=2, metavar=('PILOT','NEW_DIRECTORY'))
+    action.add_argument('--plot', type=Path, metavar='RESULT')
+    ap.add_argument('--trial', type=int, default=0)
+    ap.add_argument('--cpu', type=int, default=2)
+    ap.add_argument('--window-us', type=int, choices=[5,10], default=5)
+    ap.add_argument('--sibling-low', action='store_true')
+    ap.add_argument('--midpoint', action='store_true')
+    args = ap.parse_args()
+    if os.geteuid() == 0:
+        ap.error('run as a regular user')
+    if args.plot:
+        return analyze(args.plot.resolve(), args.trial)
+    if args.trial:
+        ap.error('--trial requires --plot')
+    subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=ROOT,check=True)
+    info = snapshot(args)
+    if args.check:
+        print(json.dumps(info, indent=2))
+        return
+    common['verify_helper'](BUILD)
+    info.update(binary_sha256=digest(BINARY), helper_sha256=digest(HELPER))
+    if args.run:
+        verify_pilot(args.run[0], info)
+    subprocess.run([*plotter(), '--check'], check=True)
+    out = (args.run[1] if args.run else args.pilot).resolve()
+    if shutil.disk_usage(out.parent).free < 512*1024**2:
+        raise ValueError('need 512 MiB of free space')
+    capture(args, out, info, 100 if args.run else 10)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f'RESPONSE_ERROR: {error}')

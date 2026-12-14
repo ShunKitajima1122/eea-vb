@@ -51,3 +51,6 @@ python3 "$ROOT/tests/intel_static_test.py"
 python3 "$ROOT/tests/fixed_control_test.py"
 python3 -B "$ROOT/tests/intel_periodic_test.py"
 python3 -B "$ROOT/tests/intel_periodic_loop_test.py"
+uv=$(command -v uv || printf '%s/.local/bin/uv' "$HOME")
+"$uv" run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' \
+ python -I -B "$ROOT/tests/intel_response_test.py"

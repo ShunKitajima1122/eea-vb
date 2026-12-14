@@ -44,7 +44,9 @@ class ResponseTest(unittest.TestCase):
         self.path=Path(temp.name)
         self.env=dict(protocol='intel-response-v1',cpu=1,controller_cpu=0,high=2300000,
                       controls=[1500000,2000000,2100000,2300000,2050000], window_us=5,
-                      policies={'policy1':{}},background_policies=[])
+                      policies={f'policy{i}':{} for i in range(4)},
+                      background_scope='all',background_requested_khz=800000,
+                      background_policies=['policy0','policy2','policy3'])
 
     def test_c_acquisition_and_csv(self):
         # Exercise the actual capture loop with virtual time. No helper, sysfs or PMU.
@@ -104,14 +106,46 @@ int main(void) {
             with self.assertRaises(ValueError):
                 identify(cpu,profile,text)
 
-    def test_no_background_by_default(self):
-        cmd=runner.command(self.env,10)
-        self.assertEqual(cmd[cmd.index('--scope')+1],'policy')
-        self.assertNotIn('--background-khz',cmd)
-        self.assertIn('--cycles-times',cmd)
-        self.assertEqual(cmd[cmd.index('--rt-priority')+1],'0')
-        self.env['background_policies']=['policy3']
-        self.assertIn('core',runner.command(self.env,10))
+    def test_all_background(self):
+        for n in (10,100):
+            cmd=runner.command(self.env,n)
+            for opt,value in [('--scope','all'),('--background-khz','800000'),
+                              ('--from-khz','1500000'),('--to-khz','2300000'),
+                              ('--rt-priority','0')]:
+                self.assertEqual(cmd[cmd.index(opt)+1],value)
+            self.assertIn('--cycles-times',cmd)
+        lines=['HELPER pid=1 scope=all policies=4 recovery=/tmp/example',
+               'BACKGROUND requested_khz=800000 policies=3',
+               *[f'POLICY id={i} baseline=800000' for i in range(4)]]
+        self.assertTrue(runner.background_matches(self.env,lines))
+        for i in (0,1,2,4,5):
+            self.assertFalse(runner.background_matches(self.env,lines[:i]+lines[i+1:]))
+        lines[-1]='POLICY id=3 baseline=1500000'
+        self.assertFalse(runner.background_matches(self.env,lines))
+
+    def test_background_limits(self):
+        for i in (0,1,2,3):
+            p=self.path/f'policy{i}'
+            p.mkdir()
+            for attr,value in [('affected_cpus',str(i)),('scaling_available_governors','userspace'),
+                               ('scaling_min_freq','800000'),('scaling_max_freq','3000000')]:
+                (p/attr).write_text(value)
+        args=(self.path/'policy1',{1,3},'all',runner.BACKGROUND)
+        check=runner.common['background_policies']
+        self.assertEqual(check(*args),self.env['background_policies'])
+        (self.path/'policy0/scaling_min_freq').write_text('1000000')
+        with self.assertRaisesRegex(ValueError,'policy0'):
+            check(*args)
+
+    def test_requires_all_policy_permission(self):
+        with patch.object(sys,'argv',['runner','--pilot',str(self.path/'pilot')]), \
+             patch.object(runner.os,'geteuid',return_value=1000), \
+             patch.object(runner.subprocess,'run'), patch.object(runner,'snapshot',return_value=self.env), \
+             patch.object(runner,'capture') as capture, contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                runner.main()
+            self.assertIn('--allow-all-policies',err.getvalue())
+            capture.assert_not_called()
 
     def test_parser_timing(self):
         path=self.path/'capture.csv'

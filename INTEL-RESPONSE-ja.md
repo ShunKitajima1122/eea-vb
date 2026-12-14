@@ -2,9 +2,9 @@
 
 **目的**　到達までの途中に、複数の周波数で性能がしばらく一定になる区間があるかを調べる。1回の要求を別の物理コアから出し、対象CPUでPMUによる実効周波数と依存ADD命令列のΔTSCを同じ試行・同じ時間軸に記録する。CPU内部の倍率レジスタは読まない。
 
-- 版は `intel-response-v1`。入口は [experiment_intel_response.py](experiment_intel_response.py)、[観測処理](intel_response.c)、[集計・作図](analyze_intel_response.py)。手順1で使用コミットを記録する。
+- 版は `intel-response-v1`。入口は [experiment_intel_response.py](experiment_intel_response.py)、[観測処理](intel_response.c)、[集計・作図](analyze_intel_response.py)。手順1で使用コミットを確認し、手順2で記録する。
 - [高頻度交互要求](INTEL-PERIODIC-ja.md)とは別実験。書き込みの実行中も観測する。過去の同一スレッドからの単発要求とは、書き込み側CPU・優先度・背景・測定負荷が異なる。
-- 既定は対象の単一policyのみ。全体のBoost、周波数上下限、SMT、CPUのオンライン状態、カーネルやPMUの権限設定は変更しない。SCHED_OTHERで実行する。
+- **予備測定・本測定とも、対象以外の全オンラインCPUに800 MHzを要求する。** 制御CPUとSMT相方も含み、他の利用者の処理も遅くなり得る。全policyの変更が許可された時間帯に限り実行する。全体のBoost、周波数上下限、SMT、CPUのオンライン状態、カーネルやPMUの権限設定は変更しない。SCHED_OTHERで実行する。
 
 | CPU | 過去に測った対象 | 過去のSMT相方 | 低域 ↔ 高域 | 遷移図の上昇側フォルダ |
 |---|---|---|---|---|
@@ -40,7 +40,8 @@ OPT=(--cpu "$CPU" --window-us 5)
 - `--check` はCPU設定を書き換えずに、対象CPU、同一コアの論理CPU一覧（siblings）、別物理コアの制御CPU候補、対象policyの共有範囲・ドライバ・上下限と固定対照の要求値を表示する。対象は intel_cpufreq の userspace が利用できる単独policyに限る。実際の制御CPUは実行後の `CONTROLLER` とも照合する。
 - 初回の作図準備にはuv、NumPy、Matplotlibが必要。ビルドと自己テストはCPUFreq設定を書き換えない。通常の再ビルドだけなら `bash run_ftalat.sh --build-only` を使う。
 - 今回は権限分離ヘルパーの変更はない。`cmp` が一致すれば再設置不要。不一致・未設置なら停止し、[ヘルパー更新の条件](EPYC9175F-ja.md#3-ヘルパーの一致確認)を確認する。更新は利用中の実験や未復元状態がなく、管理者が許可し旧版とハッシュを保管した場合だけ `bash run_ftalat.sh --install-helper` を使い、再度照合する。設置の変更は永続する。戻す場合は管理者が保存した旧版を復元し、ハッシュを照合する。
-- **SMT相方への要求**　既定では変更しない。相方の負荷や要求によって低域を維持できない場合、同じ物理コアの両policyの使用許可がある場合に限り `OPT+=(--sibling-low)` で相方にも1.5 GHzを要求できる。相方がない機種では使用しない。変更後は `--check` からやり直し、新しい予備測定を行う。背景全体を1.5 GHzにした過去の実験とは条件が異なる。
+- `--check` で `background_scope=all`、`background_requested_khz=800000` と `background_policies` の一覧を確認する。非対象の全policyでuserspaceと800 MHzが利用可能かを上下限・周波数表（存在時）で検査する。未対応なら中止し、下限は変更しない。800 MHzは要求値で、SMT相方を含む各CPUの実効値は保証されない。
+- 旧版の `--sibling-low` は廃止した。旧版の予備測定は流用せず、下記の `--allow-all-policies` を付けて新規に測る。指定なしで測定を開始することはできない。
 
 ## 2. 予備測定
 
@@ -56,12 +57,13 @@ printf 'OUT=%s\n' "$OUT"
   test -z "$(git status --porcelain)"
   git rev-parse HEAD > "$OUT/git-commit.txt"
   sudo -v
-  python3 -I -B experiment_intel_response.py --pilot "$OUT/pilot" "${OPT[@]}"
+  python3 -I -B experiment_intel_response.py --allow-all-policies --pilot "$OUT/pilot" "${OPT[@]}"
   grep -Fx 'HELPER_RESTORATION errors=0 child_status=0' "$OUT/pilot/helper.log"
   cat "$OUT/pilot/status.json" "$OUT/pilot/summary.json"
 )
 ```
 
+- `helper.log` の `scope=all`、`BACKGROUND requested_khz=800000` のpolicy数と非対象の各 `baseline=800000` を確認する。制御CPUも低速になるため、`trials.csv` の `write_ns` と開始状態も確認する。
 - まず固定対照の `fixed-1500`、`fixed-2000`、`fixed-2100`、高域の図を見る。追加対照を選ぶと `fixed-2050` も生成する。各対照3試行、上昇・下降各10試行。各結果の `ready` と復元の `restored`・`complete` を確認する。
 - 開始状態と有効時間の基準に全固定試行と上下各8/10試行以上が合格し、固定対照の有効窓の95%以上が各要求値±5%なら `ready` が真。これは測定品質の条件である。2.0 GHzと2.1 GHzを区別できるかは別に `controls_100mhz_resolved` で示す。
 - 5 µs窓で欠測が多ければ、`OPT=(--cpu "$CPU" --window-us 10)` に変え、元の追加オプションがあれば再指定し、事前確認からやり直す。10 µs窓は細かい段差を平均化しやすい。周波数要求が範囲外のときに上下限を拡大したり、カウンタを開けないときにシステム全体の権限を緩和したりしない。
@@ -74,7 +76,7 @@ printf 'OUT=%s\n' "$OUT"
   test "$(cat "$OUT/git-commit.txt")" = "$(git rev-parse HEAD)"
   test -z "$(git status --porcelain)"
   sudo -v
-  python3 -I -B experiment_intel_response.py --run "$OUT/pilot" "$OUT/main" "${OPT[@]}"
+  python3 -I -B experiment_intel_response.py --allow-all-policies --run "$OUT/pilot" "$OUT/main" "${OPT[@]}"
   grep -Fx 'HELPER_RESTORATION errors=0 child_status=0' "$OUT/main/helper.log"
   cat "$OUT/main/status.json" "$OUT/main/summary.json"
 )
@@ -89,11 +91,11 @@ python3 -I -B experiment_intel_response.py --plot "$OUT/main" --trial 9
 
 ## 4. プログラムが行う操作
 
-1. ヘルパーが対象policyのガバナー、周波数上下限、元がuserspaceなら要求値を保存し、ガバナーをuserspaceにする。対象policyの `scaling_setspeed` をFD 3、測定スレッドのPMUコアサイクルイベントをFD 4として一般ユーザーの測定プロセスに渡す。制御スレッドは対象と別の物理コアでFD 3に書き込む。測定スレッドは対象CPUに固定される。
+1. ヘルパーが全オンラインpolicyのガバナー、周波数上下限、元がuserspaceなら要求値を保存し、ガバナーをuserspaceにする。非対象policyごとに800,000 kHzを1回書き込み、全試行が終わるまで維持する。対象policyの `scaling_setspeed` をFD 3、測定スレッドのPMUコアサイクルイベントをFD 4として一般ユーザーの測定プロセスに渡す。制御スレッドは対象と別の物理コアでFD 3に書き込む。測定スレッドは対象CPUに固定される。
 2. 低域、2.0 GHz、2.1 GHz、高域（任意で2.05 GHz）の順に同じ値を再要求する固定対照を3巡する。続いて低域から高域、高域から低域を交互に測る。各試行の先頭で開始周波数を要求し、約20 msに0〜999 µsのずれを加えた時間だけ待つ。
 3. 切り替え予定の約200 µs前に観測を始める。制御スレッドが目標値を1回だけ書き込む。開始・完了を記録し、書き込み完了を0 µsとして、2,000 µsをカバーするまで観測を続ける。書き込み中の変化も残る。予定時刻から完了まで1 msを超える等の異常時は停止する。
 4. 観測中は5 µs（指定時10 µs）ごとにPMUを読み、その間に同一レジスタへの依存ADD 1,024命令を繰り返す。1回ごとにRDTSCとRDTSCPの差、開始・終了の壁時計時刻を記録する。要求側・観測側の時刻は共通の CLOCK_MONOTONIC_RAW。実効周波数は `1,000 × Δコアサイクル数 / 実際の窓幅(ns)` MHzで、100 MHz刻みに丸めない。TSC増加率にEPYCの4.2 GHzを流用しない。
-5. 試行中はメモリに保持し、全試行後に一括出力する。測定終了後にガバナーと元のuserspace要求値を復元し、事前設定と照合してから解析する。途中で異常終了すると未出力の試行が失われる場合がある。
+5. 試行中はメモリに保持し、全試行後に一括出力する。測定終了後に全policyのガバナーと元のuserspace要求値を復元し、事前設定と照合してから解析する。途中で異常終了すると未出力の試行が失われる場合がある。
 
 ## 5. 有効窓と図の読み方
 

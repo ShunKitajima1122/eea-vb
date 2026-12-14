@@ -17,6 +17,7 @@ HELPER = common['HELPER']
 BUILD = ROOT / 'build'
 BINARY = BUILD / 'intel_response'
 LOW = 1500000
+BACKGROUND = 800000
 ANALYSIS = ROOT / 'analyze_intel_response.py'
 
 
@@ -34,8 +35,7 @@ def snapshot(args):
         raise ValueError('invalid target CPU')
     identify = runpy.run_path(str(ROOT / 'cpu_identity.py'))['identify']
     high = 2300000 if identify(cpu, 'intel-response')['model'] == 78 else 2800000
-    scope = 'sibling' if args.sibling_low else None
-    info = common['preflight'](cpu, scope, LOW if scope else None,
+    info = common['preflight'](cpu, 'all', BACKGROUND,
                                profile='intel-response', high=high)
     controls = [LOW, 2000000, 2100000, high] + ([2050000] if args.midpoint else [])
     flags = set(Path('/proc/cpuinfo').read_text().split())
@@ -54,11 +54,18 @@ def snapshot(args):
         if cfg['scaling_governor'] == 'userspace':
             cfg['scaling_setspeed'] = int((p/'scaling_setspeed').read_text())
         policies[p.name] = cfg
-    if len(policies) != 1 + int(args.sibling_low):
-        raise ValueError('unexpected number of policies')
+    online = (common['SYS_CPU']/'online').read_text().strip()
+    covered = set()
+    for name, cfg in policies.items():
+        affected = common['cpu_list'](cfg['affected_cpus'])
+        if covered & affected:
+            raise ValueError(f'{name}: overlapping CPU policies')
+        covered.update(affected)
+    if covered != common['cpu_list'](online):
+        raise ValueError('require policy coverage for every online CPU')
     info.update(protocol='intel-response-v1', high=high, controls=controls,
                 window_us=args.window_us, policies=policies,
-                online=(common['SYS_CPU']/'online').read_text().strip(),
+                online=online,
                 source_sha256=digest(ROOT/'SHA256SUMS'))
     return info
 
@@ -89,14 +96,21 @@ def verify_pilot(path, info):
 
 
 def command(info, n):
-    sibling = bool(info['background_policies'])
     return ['timeout', '--foreground', '--signal=TERM', '50s', 'sudo', '-n', '--', str(HELPER),
             '--cpu', str(info['cpu']), '--from-khz', str(LOW), '--to-khz', str(info['high']),
-            '--scope', 'core' if sibling else 'policy',
-            *(['--background-khz', str(LOW)] if sibling else []),
+            '--scope', 'all', '--background-khz', str(BACKGROUND),
             '--cycles-times', '--rt-priority', '0', '--watch-pid', str(os.getpid()), '--',
             str(BINARY), str(info['cpu']), str(info['high']), str(info['window_us']),
             str(n), str(int(2050000 in info['controls']))]
+
+
+def background_matches(info, lines):
+    expected = set(info['background_policies'])
+    applied = {f"policy{line.split()[1][3:]}" for line in lines
+               if line.startswith('POLICY id=') and line.endswith(f' baseline={BACKGROUND}')}
+    return (bool(expected) and expected <= applied
+            and f'BACKGROUND requested_khz={BACKGROUND} policies={len(expected)}' in lines
+            and any(f' scope=all policies={len(expected)+1} recovery=' in line for line in lines))
 
 
 def capture(args, out, info, n):
@@ -119,7 +133,7 @@ def capture(args, out, info, n):
     if (proc.returncode or not state['restored']
             or f"CONTROLLER cpu={info['controller_cpu']}" not in lines
             or f"RESPONSE_COMPLETE trials={expected} cpu={info['cpu']} window_us={info['window_us']}" not in lines
-            or not any(f"policies={len(info['policies'])} recovery=" in l for l in lines)):
+            or not background_matches(info, lines)):
         raise ValueError(f'STOP: run or restoration unconfirmed. Inspect {out}/helper.log and settings.json')
     state['capture_sha256'] = digest(out/'capture.csv')
     save(out/'status.json', state)
@@ -143,7 +157,8 @@ def main():
     ap.add_argument('--trial', type=int, default=0)
     ap.add_argument('--cpu', type=int, default=2)
     ap.add_argument('--window-us', type=int, choices=[5,10], default=5)
-    ap.add_argument('--sibling-low', action='store_true')
+    ap.add_argument('--allow-all-policies', action='store_true',
+                    help='authorize 800 MHz requests on all non-target policies including the controller')
     ap.add_argument('--midpoint', action='store_true')
     args = ap.parse_args()
     if os.geteuid() == 0:
@@ -157,6 +172,8 @@ def main():
     if args.check:
         print(json.dumps(info, indent=2))
         return
+    if not args.allow_all_policies:
+        ap.error('measurement requires --allow-all-policies (800 MHz on all non-target CPUs)')
     common['verify_helper'](BUILD)
     info.update(binary_sha256=digest(BINARY), helper_sha256=digest(HELPER))
     if args.run:

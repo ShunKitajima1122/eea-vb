@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Wrapper integration driven by actual fake-C output from adapted_test.py."""
 import hashlib
+import runpy
 import csv
 import xml.etree.ElementTree as ET
 import os
@@ -41,7 +42,9 @@ def check(root, fixtures, base):
 rt=${TEST_RT:-0}
 [[ " $* " == *" --rt-priority $rt "* ]] || exit 92
 echo "SCHEDULING requested_rt_priority=$rt" >&2
-echo "MEASUREMENT uid=1000 euid=1000 cpu=2 scheduler=$((rt>0)) priority=${OBSERVED_RT:-$rt} fd_frequency=3 fd_cycles=4" >&2
+fd=4
+if [[ " $* " == *' --no-cycles '* ]];then fd=none;fi
+echo "MEASUREMENT uid=1000 euid=1000 cpu=2 scheduler=$((rt>0)) priority=${OBSERVED_RT:-$rt} fd_frequency=3 fd_cycles=$fd" >&2
 echo called >> "$TEST_BASE/called"
 while [[ $1 != -- ]];do shift;done
 shift
@@ -94,7 +97,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -230,3 +233,30 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (checkdir/'identity.txt').write_text(identity)
     assert run('unsafe',TEST_PERMISSIONS='777').returncode!=0 and (base/'called').read_text()==called
     print('PASS: v9 wrapper four-condition comparison, continues only complete/no-sample restored runs, rejects stale/unsafe/corrupt/child/restoration failures')
+
+    runpy.run_path(str(root/'tests/latency_only_test.py'))['build_and_check'](root, base)
+    def latency(*args, **flags):
+        return subprocess.run(['bash', str(wrapper), *map(str,args)], env=dict(env,**flags),
+                              capture_output=True,text=True,timeout=120)
+    short=base/'short'
+    called=(base/'called').read_text()
+    assert latency('--latency-only-check').returncode==0
+    assert latency('--latency-only',pilot,base/'wrong-pilot').returncode
+    assert (base/'called').read_text()==called
+    p=latency('--latency-only-pilot',short)
+    assert p.returncode==0,(p.stdout,p.stderr)
+    assert len(list(short.rglob('latency.csv')))==6
+    assert not list(short.rglob('probe.csv')) and not list(short.rglob('trace-*.png'))
+    ET.parse(short/'difference-latency.svg')
+    p=latency('--latency-only',short,base/'short-full')
+    assert p.returncode==0,(p.stdout,p.stderr)
+    with (base/'short-full/difference-summary.csv').open() as stream:
+        rows=list(csv.DictReader(stream))
+    assert len(rows)==6 and all(r['accepted']=='100' for r in rows)
+    called=(base/'called').read_text().count('called')
+    assert latency('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
+    assert (base/'called').read_text().count('called')==called+1
+    (short/'1500-to-4200/batch-0/latency.csv').write_text('truncated')
+    assert latency('--latency-only',short,base/'truncated').returncode
+    assert (base/'called').read_text().count('called')==called+1
+    print('PASS: latency-only pilot, main, plots and restoration stop')

@@ -47,18 +47,35 @@ def completed(status):
     return [line for line in status.read_text().splitlines() if line.startswith('state=')] == ['state=complete']
 
 
-def verify_pilot(root):
+def verify_pilot(root, method='grid_sweep_v1'):
     s = settings(root)
     rows = read_rows(root/'difference-summary.csv')
-    if (s.get('method') != 'grid_sweep_v1' or s.get('strategy') != 'grid-sweep-pilot'
+    expected = {'grid_sweep_v1': 'grid-sweep-pilot', 'latency_only_v1': 'latency-only-pilot'}[method]
+    if (s.get('method') != method or s.get('strategy') != expected
             or not completed(root/'comparison-status.txt')
             or len(rows) != len(PAIRS)
             or {(int(r['start_mhz'])*1000,int(r['target_mhz'])*1000) for r in rows} != set(PAIRS)
             or any(int(r['attempted']) != 10 or not 8 <= int(r['accepted']) <= 10 for r in rows)):
         raise ValueError('pilot requires at least 8/10 accepted trials for every direction')
+    if method == 'latency_only_v1':
+        for row in rows:
+            start, target = (int(row[k])*1000 for k in ('start_mhz','target_mhz'))
+            folder = root/name(start, target)/'batch-0'
+            cfg = settings(folder)
+            log = (folder/'helper.log').read_text().splitlines()
+            if (cfg.get('method') != method or cfg.get('strategy') != expected
+                    or int(cfg['start_khz']) != start or int(cfg['target_khz']) != target
+                    or not completed(folder/'measurement-status.txt')
+                    or 'BOOST_RESTORATION errors=0' not in log
+                    or 'HELPER_RESTORATION errors=0 child_status=0' not in log
+                    or (root/'before/cpufreq.txt').read_bytes() != (folder/'after/cpufreq.txt').read_bytes()
+                    or int(row['accepted']) != sum(int(r['accepted']) for r in latency_rows(folder, 10))):
+                raise ValueError(f'inconsistent latency pilot: {folder}')
 
 
 def plan(mode, *, legacy=False):
+    if mode in ('latency-only', 'latency-only-pilot'):
+        mode = mode.replace('latency-only', 'grid-sweep')
     if mode not in ('grid-sweep-pilot', 'grid-sweep'):
         raise ValueError('unexpected sweep mode')
     n = 10 if mode == 'grid-sweep-pilot' else 100
@@ -99,12 +116,32 @@ def tick_bands(refs, fit, means):
     return bands
 
 
+def latency_rows(folder, n):
+    rows = read_rows(folder/'latency.csv')
+    if len(rows) != n or list(rows[0]) != ['trial','accepted','arrival_us','reason','baseline_hits','validation_hits']:
+        raise ValueError(f'{folder}: incomplete latency batch')
+    for i, row in enumerate(rows):
+        reason = row['reason']
+        base, checks = int(row['baseline_hits']), int(row['validation_hits'])
+        if (None in row or int(row['trial']) != i or row['accepted'] != str(int(reason == 'ok'))
+                or reason not in ('ok', 'baseline', 'timeout', 'validation')
+                or not 0 <= base <= 5 or not 0 <= checks <= 5 or (base < 4) != (reason == 'baseline')
+                or (reason == 'ok' and (checks < 4 or not 0 < float(row['arrival_us']) < DURATION))
+                or (reason != 'ok' and row['arrival_us'] != '')):
+            raise ValueError(f'{folder}: invalid latency trial {i}')
+    return rows
+
+
 def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
     # Previously recorded sweeps can include batches 1 through 9.
     if (batch, start, target, n) not in plan(s['strategy'], legacy=batch > 0):
         raise ValueError('unexpected condition')
+    if s.get('method') == 'latency_only_v1':
+        if batch or s['strategy'] not in ('latency-only-pilot', 'latency-only'):
+            raise ValueError('invalid latency-only settings')
+        return sum(int(r['accepted']) for r in latency_rows(folder, n))
     means = {}
     refs = grid['calibrate'](folder/'grid-control.csv', sorted((start, target)), strict=True,
                              means=means, trimmed=True)
@@ -186,10 +223,11 @@ def draw_series(dest, title, data, plt, np):
     write_csv(dest/'trace-100us.csv', points)
 
 
-def condition(dest, start, target, trials, plt, np):
+def condition(dest, start, target, trials, plt, np, *, latency=False):
     dest.mkdir(exist_ok=True)
     title = f'{start//1000} → {target//1000} MHz'
-    write_csv(dest/'grid-trials.csv', trials)
+    if not latency:
+        write_csv(dest/'grid-trials.csv', trials)
     kept = [t for t in trials if int(t['accepted'])]
     times = np.array([float(t['arrival_us']) for t in kept])
     diff = abs(target-start)//1000
@@ -198,7 +236,9 @@ def condition(dest, start, target, trials, plt, np):
                    steps=diff//grid['STEP_MHZ'], attempted=len(trials), accepted=len(kept))
     for key, p in [('min', 0), ('p05', 5), ('median', 50), ('p95', 95), ('p99', 99), ('max', 100)]:
         summary[key+'_us'] = np.percentile(times, p) if kept else ''
-    for reason in ('baseline', 'no_confirmation', 'validation', 'tail'):
+    reasons = (('baseline', 'timeout', 'validation') if latency
+               else ('baseline', 'no_confirmation', 'validation', 'tail'))
+    for reason in reasons:
         summary[reason+'_failures'] = sum(reason in t['reason'].split('|') for t in trials)
     fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
     ax.set_title(f'{title}    |    {len(kept):,} / {len(trials):,} accepted')
@@ -257,6 +297,9 @@ def report(root):
     plt, np = plot['plot_modules']()
     info = settings(root)
     mode = info['strategy']
+    latency = info['method'] == 'latency_only_v1'
+    if latency != (mode in ('latency-only', 'latency-only-pilot')):
+        raise ValueError('measurement method and strategy disagree')
     tasks = list(plan(mode, legacy=info.get('trials_per_condition') == '1000'))
     summaries = []
     for start, target in PAIRS:
@@ -270,6 +313,11 @@ def report(root):
             if (s['strategy'] != mode or not completed(path/'measurement-status.txt')
                     or tuple(int(s[k]) for k in ('batch','start_khz','target_khz','trials')) != (batch,a,b,n)):
                 raise ValueError(f'incomplete condition {path}')
+            if latency:
+                if s['method'] != info['method'] or batch:
+                    raise ValueError('unexpected latency batch')
+                trials.extend(latency_rows(path, n))
+                continue
             if not (path/'tick-band.csv').is_file():
                 # Batches analyzed with the earlier +/-q median band must not be mixed in.
                 raise ValueError(f'{path}: analyzed without model bands; rerun grid_sweep.py batch')
@@ -280,18 +328,21 @@ def report(root):
                 raise ValueError(f'invalid trials {path}')
             trials.extend(rows)
             batches.append(load_bins(path, n, batch, np))
-        summaries.append(condition(dest, start, target, trials, plt, np))
-        draw_series(dest, f'{start//1000} → {target//1000} MHz', np.concatenate(batches), plt, np)
+        summaries.append(condition(dest, start, target, trials, plt, np, latency=latency))
+        if not latency:
+            draw_series(dest, f'{start//1000} → {target//1000} MHz', np.concatenate(batches), plt, np)
     write_csv(root/'difference-summary.csv', summaries)
     relationship(root, summaries, plt, np)
 
 
 if __name__ == '__main__':
-    action, arg = sys.argv[1:]
+    action, arg, *options = sys.argv[1:]
+    if options and (action != 'pilot' or len(options) != 1):
+        sys.exit('Only pilot accepts an optional method')
     if action == 'preflight':
         preflight(Path(arg))
     elif action == 'pilot':
-        verify_pilot(Path(arg))
+        verify_pilot(Path(arg), *options)
     elif action == 'plan':
         for row in plan(arg):
             print(*row)

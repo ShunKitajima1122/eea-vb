@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * EPYC latency-only experiment. No trace buffer, PMU or thread CPU clock.
+ * Reuse the ADD loop, request writer, wall clock and environment checks. */
+#define FTALAT_COMPANION_NO_MAIN
+#define FTALAT_ONLINE_EXPECTED "0-15"
+#include "settling_probe.c"
+
+#define MAX_TRIALS 100
+#define LIMIT_NS 40000000ULL
+#define GAP_NS 100000ULL
+#define BLOCK_NS 200000ULL
+#define Q 42U
+
+struct band { double center, low, high; };
+struct result { uint64_t arrival; unsigned baseline, checks; const char *reason; };
+struct detector {
+    unsigned streak, following, checks;
+    uint64_t first, previous;
+};
+struct fixed { double means[100]; unsigned count; int adjacent; };
+
+static int cmp_ulong(const void *a,const void *b) {
+    unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
+    return (x>y)-(x<y);
+}
+static int cmp_double(const void *a,const void *b) {
+    double x=*(const double *)a,y=*(const double *)b;
+    return (x>y)-(x<y);
+}
+
+/* At most one block of deltas lives on the stack. Sort only when trimming
+ * could affect the mean. Two adjacent multiples establish gcd and spacing. */
+static double trimmed(unsigned long *v,struct fixed *control) {
+    unsigned long lo=v[0],hi=v[0],sum=0;
+    for(unsigned j=0;j<BLOCK_N;j++) {
+        if(!v[j] || v[j]%Q)ftalat_abort("unexpected TSC quantum");
+        if(v[j]<lo)lo=v[j];
+        if(v[j]>hi)hi=v[j];
+        sum+=v[j];
+    }
+    if(control && !control->adjacent) {
+        for(unsigned j=0;j<BLOCK_N;j++)
+            if(v[j]==lo+Q)control->adjacent=1;
+    }
+    unsigned n=BLOCK_N;
+    if(hi>2*lo) {
+        qsort(v,n,sizeof(*v),cmp_ulong);
+        unsigned long cutoff=v[n/2-1]+v[n/2];
+        while(v[n-1]>cutoff)sum-=v[--n];
+    }
+    return n>=90 ? (double)sum/n : 0;
+}
+
+static __attribute__((noinline,noclone)) double measure(uint64_t *start,uint64_t *end,struct fixed *ctrl) {
+    unsigned long v[BLOCK_N];
+    *start=now_ns(CLOCK_MONOTONIC_RAW);
+    for(unsigned j=0;j<BLOCK_N;j++)v[j]=loop();
+    *end=now_ns(CLOCK_MONOTONIC_RAW);
+    if(*end<=*start || *end-*start>BLOCK_NS)return 0;
+    return trimmed(v,ctrl);
+}
+
+static int inside(double d,struct band band) {return d>=band.low && d<=band.high;}
+
+static double latency_calibrate(unsigned khz,struct fixed *c) {
+    request_frequency(khz);
+    active_us(200000);
+    verify_environment();
+    for(unsigned i=0;i<100;i++) {
+        uint64_t s,e;
+        double d=measure(&s,&e,c);
+        if(d)c->means[c->count++]=d;
+    }
+    verify_environment();
+    if(!c->adjacent || c->count<90)ftalat_abort("invalid latency controls");
+    qsort(c->means,c->count,sizeof(double),cmp_double);
+    double d=(c->means[(c->count-1)/2]+c->means[c->count/2])/2;
+    /* Independent plausibility guard for this 1024-ADD sequence at 4.2 ticks/ns.
+     * Stable values at a wrong endpoint must not define their own good band. */
+    if(fabs(d*(khz/1000.)/4536000.-1)>.05)ftalat_abort("implausible fixed ADD duration");
+    return d;
+}
+
+static struct band make_band(unsigned khz,double d,double slope,const struct fixed *c) {
+    double f=khz/1000.;
+    struct band b={d,d+slope*(1/(f+100)-1/f)/2,d+slope*(1/(f-100)-1/f)/2};
+    unsigned hits=0;
+    for(unsigned i=0;i<c->count;i++)hits+=inside(c->means[i],b);
+    if(hits<80)ftalat_abort("unstable latency controls");
+    fprintf(stderr,"LATENCY_CONTROL khz=%u center=%.6f low=%.6f high=%.6f usable=%u hits=%u\n",
+            khz,d,b.low,b.high,c->count,hits);
+    return b;
+}
+
+/* First run of three, followed by four of five. No retry after a failed
+ * confirmation. Times are relative to completion of the target write. */
+static int advance(struct detector *d,uint64_t s,uint64_t e,int hit,struct result *r) {
+    if(e>LIMIT_NS) return 1;
+    int gap=s-d->previous>GAP_NS;
+    d->previous=e;
+    if(d->streak<3) {
+        if(gap || !hit)d->streak=0;
+        if(hit && d->streak++==0)d->first=e;
+        if(d->streak==3)r->reason="validation";
+        return 0;
+    }
+    if(gap)return 1;
+    d->checks+=hit;
+    r->checks=d->checks;
+    if(++d->following<5)return 0;
+    if(d->checks>=4) {
+        r->arrival=d->first;
+        r->reason="ok";
+    }
+    return 1;
+}
+
+static void trial(unsigned start,unsigned target,struct band a,struct band b,
+                  unsigned jitter,struct result *r) {
+    request_frequency(start);
+    active_us(40000+jitter);
+    verify_environment();
+    uint64_t s,e;
+    for(unsigned i=0;i<5;i++)r->baseline+=inside(measure(&s,&e,NULL),a);
+    if(r->baseline<4){r->reason="baseline";return;}
+    struct detector d={0};
+    r->reason="timeout";
+    uint64_t done=request_frequency(target);
+    do {
+        double mean=measure(&s,&e,NULL);
+        if(advance(&d,s-done,e-done,inside(mean,b),r))break;
+    } while(e-done<LIMIT_NS);
+    verify_environment();
+}
+
+static unsigned endpoint(const char *arg) {
+    if(!strcmp(arg,"1500000"))return 1500000;
+    if(!strcmp(arg,"2800000"))return 2800000;
+    if(!strcmp(arg,"4200000"))return 4200000;
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    if(argc!=4)return 2;
+    unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;
+    unsigned start=endpoint(argv[2]),target=endpoint(argv[3]);
+    if(!n || !start || !target || start==target)return 2;
+    cpu=2;
+    ftalat_port_init(cpu);
+    pinCPU(cpu);
+    if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
+        ftalat_abort("expected normal scheduling and delegated CPU2");
+    unsigned low=start<target?start:target,high=start<target?target:start;
+    struct fixed ctrl[2]={0};
+    double dl=latency_calibrate(low,&ctrl[0]);
+    double dh=latency_calibrate(high,&ctrl[1]);
+    double slope=(dl-dh)/(1000./low-1000./high);
+    if(slope<=0)ftalat_abort("invalid endpoint order");
+    struct band l=make_band(low,dl,slope,&ctrl[0]);
+    struct band h=make_band(high,dh,slope,&ctrl[1]);
+    if(l.low<=h.high)ftalat_abort("overlapping latency bands");
+    struct result results[MAX_TRIALS]={0};
+    unsigned long x=123456789,y=362436069,z=521288629;
+    for(unsigned i=0;i<n;i++) {
+        x^=x<<16;x^=x>>5;x^=x<<1;
+        unsigned long t=x;x=y;y=z;z=t^x^y;
+        trial(start,target,start==low?l:h,target==low?l:h,z%1000,&results[i]);
+    }
+    closeFreqSetterFiles();
+    puts("trial,accepted,arrival_us,reason,baseline_hits,validation_hits");
+    for(unsigned i=0;i<n;i++) {
+        const struct result *r=&results[i];
+        printf("%u,%d,",i,r->arrival!=0);
+        if(r->arrival)printf("%.3f",r->arrival/1000.);
+        printf(",%s,%u,%u\n",r->reason,r->baseline,r->checks);
+    }
+    if(fflush(stdout) || ferror(stdout))ftalat_abort("latency output failed");
+    fprintf(stderr,"LATENCY_COMPLETE trials=%u start_khz=%u target_khz=%u\n",n,start,target);
+    return 0;
+}

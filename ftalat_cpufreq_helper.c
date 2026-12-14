@@ -455,7 +455,7 @@ static int reserve_controller_cpu(const char *siblings) {
     if(!rc)fprintf(stderr,"CONTROLLER cpu=%d\n",selected);
     return rc;
 }
-static bool cycles_times;
+static bool cycles_times,no_cycles;
 static int open_cycles(void) {
 #ifdef VB_HELPER_TESTING
     return open("/dev/zero",O_RDONLY|O_CLOEXEC);
@@ -475,7 +475,7 @@ static void close_extra_fds(void) {
 }
 static void child_exec(int control,pid_t parent,struct passwd *pw,char **command) {
     if(setpgid(0,0))_exit(126);
-    int cycles=open_cycles();if(cycles<0){perror("open child cycles counter");_exit(126);}
+    int cycles=no_cycles?-1:open_cycles();if(!no_cycles && cycles<0){perror("open child cycles counter");_exit(126);}
     struct sched_param scheduling={.sched_priority=(int)rt_priority};
     if(sched_setscheduler(0,rt_priority?SCHED_FIFO:SCHED_OTHER,&scheduling)){perror("child scheduling");_exit(126);}
     if(initgroups(pw->pw_name,pw->pw_gid) || prctl(PR_SET_KEEPCAPS,0L,0L,0L,0L) ||
@@ -484,7 +484,10 @@ static void child_exec(int control,pid_t parent,struct passwd *pw,char **command
     struct __user_cap_data_struct caps[2]={{0},{0}};
     if(syscall(SYS_capset,&h,caps) || prctl(PR_SET_NO_NEW_PRIVS,1L,0L,0L,0L) ||
        prctl(PR_SET_PDEATHSIG,(long)SIGKILL,0L,0L,0L) || getppid()!=parent || getuid()==0 || geteuid()==0)_exit(126);
-    if(dup2(control,3)<0 || dup2(cycles,4)<0 || fcntl(3,F_SETFD,0)<0 || fcntl(4,F_SETFD,0)<0)_exit(126);
+    if(dup2(control,3)<0 || fcntl(3,F_SETFD,0)<0)_exit(126);
+    if(no_cycles) {
+        if(close(4) && errno!=EBADF)_exit(126);
+    } else if(dup2(cycles,4)<0 || fcntl(4,F_SETFD,0)<0)_exit(126);
     close_extra_fds();
     if(clearenv() || setenv("PATH","/usr/bin:/bin",1) || setenv("LC_ALL","C",1) ||
        setenv("HOME",pw->pw_dir,1) || setenv("USER",pw->pw_name,1) || setenv("LOGNAME",pw->pw_name,1))_exit(126);
@@ -493,9 +496,9 @@ static void child_exec(int control,pid_t parent,struct passwd *pw,char **command
     execv(command[0],command);perror("unprivileged exec");_exit(126);
 }
 static void usage(void) {
-    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope policy|core|all [--cycles-times] [--background-khz N (requires scope core or all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
+    puts(VERSION "\nUsage: sudo /usr/local/libexec/ftalat-cpufreq-helper --cpu N --from-khz N --to-khz N --scope policy|core|all [--cycles-times|--no-cycles] [--background-khz N (requires scope core or all)] [--rt-priority 0..99] [--boost-off-all] --watch-pid N -- /absolute/program args...\n"
          "Recovery: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID\n"
-         "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4.\n"
+         "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4 unless --no-cycles is set.\n"
          "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
 #ifdef FTALAT_HOTPLUG
     puts("--offline-background keeps CPUs 0 and 2 only. VBSTATE3 recovery requires this helper; re-online resets are restored to saved limits.");
@@ -524,7 +527,8 @@ int main(int argc,char **argv) {
         }
 #endif
         if(!strcmp(argv[i],"--boost-off-all")){boost.enabled=true;continue;}
-        if(!strcmp(argv[i],"--cycles-times")){cycles_times=true;continue;}
+        if(!strcmp(argv[i],"--cycles-times")){if(no_cycles)return 1;cycles_times=true;continue;}
+        if(!strcmp(argv[i],"--no-cycles")){if(cycles_times)return 1;no_cycles=true;continue;}
         if(i+1>=argc){usage();return 1;}
         const char *key=argv[i],*value=argv[++i];
         if(!strcmp(key,"--cpu"))cpu=(unsigned)number(value,1048575);
@@ -634,9 +638,11 @@ int main(int argc,char **argv) {
 #endif
     if(boost_snapshot()){perror("global Boost preflight (no settings changed)");free(saved);free(boost.policies);close(lock);return 1;}
     if(reserve_controller_cpu(siblings)){perror("need an allowed CPU outside the measured physical core for the guardian");free(saved);close(watch_fd);close(lock);return 1;}
-    int probe=open_cycles();
-    if(probe<0){perror("hardware cycles counter unavailable (no CPU settings changed)");free(saved);close(watch_fd);close(lock);return 1;}
-    close(probe);
+    if(!no_cycles){
+        int probe=open_cycles();
+        if(probe<0){perror("hardware cycles counter unavailable (no CPU settings changed)");free(saved);close(watch_fd);close(lock);return 1;}
+        close(probe);
+    }
     int control=open_attribute(target,"scaling_setspeed");if(control<0){perror("target descriptor");free(saved);close(lock);return 1;}
     char state[PATH_MAX];snprintf(state,sizeof(state),"%s/vb-cpufreq-%ld.state",state_root,(long)getpid());
     if(save_state(state,saved,count,pw->pw_uid)){perror("save recovery state (no settings changed)");close(control);free(saved);close(lock);return 1;}

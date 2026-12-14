@@ -1,3 +1,9 @@
+EPYC 9175F latency_only_v1 / 2026-12-14, WSL Ubuntu x86-64:
+PASS: bash run_ftalat.sh --self-test, including deterministic detector cases, synthetic 6 x 10 and 6 x 100 trials, plotting, pilot validation and stopping on restoration failure.
+PASS: production latency-only build. The linked probe uses CLOCK_MONOTONIC_RAW and has no cycles reader or frequency polling function.
+Offline replay of two 600-trial sweeps using recorded timestamps and ADD deltas against the 50e50ec model-band analysis: 1180/1199 common arrivals identical, 19 earlier by up to 147.171 us. One additional trial passed without the 38-40 ms tail requirement.
+Replay does not measure the change in overhead. No physical EPYC run, helper installation or CPU setting changes.
+
 EPYC sweep model-band arrival criterion / 2026-12-13, WSL Ubuntu x86-64:
 PASS: full tests/test.sh, including the C fixture that acquires and analyzes 100 synthetic 1500 -> 4200 MHz sweep trials.
 PASS: unit tests for midpoint bands on D(f) = a + b/f (asymmetric w, w < q/2 at 4.2 GHz), mean-based arrival that rejects a 4.1 GHz plateau whose median lies in the old q band, the 80% fixed-control check, trimmed means (one interruption sample kept in band, more than 10 never in band) and trimmed calibration.

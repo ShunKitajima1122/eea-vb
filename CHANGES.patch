@@ -915,7 +915,7 @@
     return 0;
 --- /dev/null
 +++ b/portability.c
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,100 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later; package adapter, 2026-10-17. */
 +#define _GNU_SOURCE
 +#include "portability.h"
@@ -944,15 +944,23 @@
 +}
 +void ftalat_port_init(unsigned int cpu) {
 +    if(!getuid() || !geteuid())ftalat_abort("measurement must not run as root");
++#ifdef FTALAT_NO_CYCLES
++    if(fcntl(4,F_GETFL)!=-1 || errno!=EBADF || fcntl(3,F_GETFL)<0 ||
++       prctl(PR_GET_NO_NEW_PRIVS,0L,0L,0L,0L)!=1)
++        ftalat_abort("latency-only requires guardian with FD 3 only and no_new_privs");
++#define CYCLES_FD_LABEL "none"
++#else
++#define CYCLES_FD_LABEL "4"
 +    if(fcntl(3,F_GETFL)<0 || fcntl(4,F_GETFL)<0 || prctl(PR_GET_NO_NEW_PRIVS,0L,0L,0L,0L)!=1)
 +        ftalat_abort("use the privilege-separated guardian (FD 3/4 and no_new_privs required)");
++#endif
 +    ftalat_core_id=cpu;
 +    struct sigaction action={0};action.sa_handler=stop;sigemptyset(&action.sa_mask);
 +    sigaction(SIGTERM,&action,NULL);sigaction(SIGINT,&action,NULL);sigaction(SIGHUP,&action,NULL);sigaction(SIGALRM,&action,NULL);
 +    alarm(FTALAT_WALL_SECONDS);
 +    struct sched_param p;
 +    if(sched_getparam(0,&p))ftalat_abort("cannot read scheduling parameters");
-+    fprintf(stderr,"MEASUREMENT uid=%lu euid=%lu cpu=%u scheduler=%d priority=%d fd_frequency=3 fd_cycles=4\n",
++    fprintf(stderr,"MEASUREMENT uid=%lu euid=%lu cpu=%u scheduler=%d priority=%d fd_frequency=3 fd_cycles=" CYCLES_FD_LABEL "\n",
 +        (unsigned long)getuid(),(unsigned long)geteuid(),cpu,sched_getscheduler(0),p.sched_priority);
 +}
 +

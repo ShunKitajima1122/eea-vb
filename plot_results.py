@@ -368,7 +368,7 @@ def main():
     if args.replay:
         runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['replay'](root, args.replay)
         return
-    if settings(root).get('method') == 'grid_sweep_v1':
+    if settings(root).get('method') in ('grid_sweep_v1', 'latency_only_v1'):
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
         sweep['report'](root)
         return

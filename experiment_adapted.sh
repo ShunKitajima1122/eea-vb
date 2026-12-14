@@ -5,6 +5,16 @@ export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
+if [[ $# == 1 && $1 == --latency-only-check ]];then
+ ((EUID!=0)) || die 'Run without sudo'
+ python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
+ python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
+ python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
+ (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
+ python3 -I -B "$ROOT/grid_sweep.py" plan latency-only
+ echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
+ exit 0
+fi
 # The static prerequisite always uses normal scheduling, even for a FIFO pilot.
 RT=0
 median_args=()
@@ -21,13 +31,26 @@ if [[ ${1:-} == --background-khz ]];then
  BACKGROUND=$2;shift 2
 fi
 SWEEP=0;pilot=''
+latency=0
+program=adapted_ftalat
+helper_args=()
+if [[ ${1:-} == --latency-only* ]];then
+ case "$1:$#" in
+  --latency-only-pilot:2) set -- "$1" "" "$2" ;;
+  --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
+  *) die 'Usage: bash experiment_adapted.sh --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
+ esac
+ latency=1
+ program=latency_only
+ helper_args=(--no-cycles)
+fi
 if [[ ${1:-} == --grid-sweep && $# == 4 ]];then
  pilot=$4
  set -- "$1" "$2" "$3"
 elif [[ ${1:-} == --grid-sweep ]];then
  die 'Usage: bash experiment_adapted.sh --grid-sweep PASSED_CHECK NEW_DIRECTORY PASSED_PILOT'
 fi
-[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep ) ]] || {
+[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep || $latency == 1 ) ]] || {
  echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--trace-20ms|--grid-latency|--grid-sweep-pilot|--grid-sweep PASSED_CHECK NEW_DIRECTORY [PASSED_PILOT]' >&2;exit 2;
 }
 if ((POST));then
@@ -38,7 +61,7 @@ fi
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
 TRACE=0;GRID=0
 method=adapted_v9
-if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* ]];then
+if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 ]];then
  [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
   die 'Trace experiments require EPYC 9175F, normal scheduling, background 1500000 and no detector options'
  [[ $(cat /sys/devices/system/cpu/online) == 0-15 ]] || die 'Expected all 16 CPUs online'
@@ -47,6 +70,7 @@ if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* ]];then
  TRACE=1;methods=("${1#--}");method=request_trace_v1
  if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
  if [[ $1 == --grid-sweep* ]];then GRID=1;SWEEP=1;method=grid_sweep_v1;fi
+ if ((latency));then SWEEP=1;method=latency_only_v1;fi
 fi
 python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
 if ((SWEEP));then
@@ -72,7 +96,11 @@ permissions=$(stat -c %a "$HELPER");(( (8#$permissions&06022)==0 )) || die 'Unsa
 [[ $("$HELPER" --version) == ftalat-privsep-3-background* ]] || die 'Helper v3 required'
 bash "$ROOT/run_ftalat.sh" --build-only
 cmp -s "$ROOT/build/ftalat_cpufreq_helper" "$HELPER" || die 'Installed helper differs; run --install-helper'
-bash "$ROOT/build_adapted_ftalat.sh"
+if ((latency));then
+ bash "$ROOT/build_adapted_ftalat.sh" --latency-only
+else
+ bash "$ROOT/build_adapted_ftalat.sh"
+fi
 mkdir -m 0700 -- "$3";OUT=$(cd -- "$3" && pwd -P)
 finalized=0;active_dir=''
 on_exit(){ local rc=$?;if ((!finalized));then
@@ -82,41 +110,56 @@ fi; }
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
 { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
-# Match the RT0 static check separately from the actual pilot settings.
-printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/check-conditions.txt"
-[[ $(cat "$2/exit-status.txt") == 0 ]] && grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" && \
- grep -qx 'MSR_STATIC_CHECK pass=1 reference_khz=4200000' "$2/msr-check.txt" && \
- grep -qx 'BOOST_RESTORATION errors=0' "$2/helper.log" && grep -q 'HELPER_RESTORATION errors=0' "$2/helper.log" && \
- cmp -s "$2/identity.txt" "$OUT/identity.txt" && cmp -s "$2/conditions.txt" "$OUT/check-conditions.txt" || die 'Matching successful check from this v9 source/boot required'
-sed "s/^rt_priority=0$/rt_priority=$RT/" "$OUT/check-conditions.txt" > "$OUT/conditions.txt"
-cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/METHODS-ja.md" "$OUT/"
-gcc --version > "$OUT/compiler.txt";sha256sum "$OUT/adapted_ftalat" "$HELPER" > "$OUT/binaries.sha256"
-if command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/adapted_ftalat.disassembly.txt";fi
+if ((latency));then
+ # TSC-only mode checks both stationary endpoints inside each guarded batch.
+ cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC9175F-LATENCY-ja.md" "$OUT/"
+else
+ # Match the RT0 static check separately from the actual pilot settings.
+ printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/check-conditions.txt"
+ [[ $(cat "$2/exit-status.txt") == 0 ]] && grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" && \
+  grep -qx 'MSR_STATIC_CHECK pass=1 reference_khz=4200000' "$2/msr-check.txt" && \
+  grep -qx 'BOOST_RESTORATION errors=0' "$2/helper.log" && grep -q 'HELPER_RESTORATION errors=0' "$2/helper.log" && \
+  cmp -s "$2/identity.txt" "$OUT/identity.txt" && cmp -s "$2/conditions.txt" "$OUT/check-conditions.txt" || die 'Matching successful check from this v9 source/boot required'
+ sed "s/^rt_priority=0$/rt_priority=$RT/" "$OUT/check-conditions.txt" > "$OUT/conditions.txt"
+ cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/METHODS-ja.md" "$OUT/"
+fi
+gcc --version > "$OUT/compiler.txt";sha256sum "$OUT/$program" "$HELPER" > "$OUT/binaries.sha256"
+if ((!latency)) && command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/adapted_ftalat.disassembly.txt";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
-"$OUT/tsc_calibrate" 2 > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
+if ((latency));then
+ "$ROOT/build/tsc_calibrate" 2 > /dev/null 2> "$OUT/tsc.txt"
+else
+ "$OUT/tsc_calibrate" 2 > "$OUT/tsc.csv" 2> "$OUT/tsc.txt"
+fi
 ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks ]] || die 'TSC calibration failed'
-duration=20000;warmup=30000;total=10
+duration=20000;warmup=30000;total=10;window_key=trace_us
+if ((latency));then window_key=timeout_us;fi
 if ((TRACE));then
  awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
  if ((SWEEP));then
   duration=40000;warmup=40000
-  cp -- "$ROOT/grid_sweep.py" "$ROOT/EPYC9175F-SWEEP-ja.md" "$OUT/"
-  if [[ $1 == --grid-sweep ]];then
+  cp -- "$ROOT/grid_sweep.py" "$OUT/"
+  if ((!latency));then cp -- "$ROOT/EPYC9175F-SWEEP-ja.md" "$OUT/";fi
+  if [[ $1 == --grid-sweep || $1 == --latency-only ]];then
    total=100
    cmp -s "$OUT/identity.txt" "$pilot/identity.txt" &&
     cmp -s "$OUT/before/cpufreq.txt" "$pilot/after/cpufreq.txt" &&
-    python3 -I -B "$ROOT/grid_sweep.py" pilot "$pilot" ||
+    python3 -I -B "$ROOT/grid_sweep.py" pilot "$pilot" "$method" ||
      die 'Successful pilot from matching source, boot and CPU settings required'
   fi
   python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" > "$OUT/plan.txt"
   printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
  fi
- printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\ntrace_us=%s\ntsc_ticks_per_ns=4.2\n' "$method" "$total" "$warmup" "$duration" >> "$OUT/settings.txt"
+ printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=4.2\n' "$method" "$total" "$warmup" "$window_key" "$duration" >> "$OUT/settings.txt"
  if ((GRID));then
   cp -- "$ROOT/grid_latency.py" "$ROOT/plot_results.py" "$ROOT/EPYC9175F-GRID-ja.md" "$OUT/"
+ fi
+ if ((GRID || latency));then
   printf 'step_mhz=100\ncalibration_warmup_us=200000\nfixed_blocks_per_frequency=100\nextra_wait_us=[0,1000)\n' >> "$OUT/settings.txt"
  fi
- cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" && cmp "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" || die 'Static check restoration or CPU configuration mismatch'
+ if ((!latency));then
+  cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" && cmp "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" || die 'Static check restoration or CPU configuration mismatch'
+ fi
 else
  printf 'version=9\nmethod=%s\npaper_equivalent=0\ntrials_per_condition=100\nmethods=%s\n' "$method" "${methods[*]}" > "$OUT/settings.txt"
  printf 'background_khz=%s\nrt_priority=%s\ncompare_median=%s\n' "$BACKGROUND" "$RT" "${#median_args[@]}" >> "$OUT/settings.txt"
@@ -151,7 +194,7 @@ for strategy in "${methods[@]}";do
   child_args=("$strategy" "$start" "$target")
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then
-   child_args+=("$batch")
+   if ((GRID));then child_args+=("$batch");fi
    printf 'batch=%s\ntrials=%s\n' "$batch" "$n" >> "$dir/settings.txt"
   fi
   if ((!TRACE));then
@@ -159,9 +202,11 @@ for strategy in "${methods[@]}";do
   fi
   if ((POST));then child_args+=("$dir/post.csv");fi
   rc=0
-  sudo -n -- "$HELPER" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
+  raw=probe.csv
+  if ((latency));then raw=latency.csv;fi
+  sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
    --background-khz "$BACKGROUND" --rt-priority "$RT" --boost-off-all --watch-pid "$$" -- \
-   "$OUT/adapted_ftalat" "${child_args[@]}" > "$dir/probe.csv" 2> "$dir/helper.log" || rc=$?
+   "$OUT/$program" "${child_args[@]}" > "$dir/$raw" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
@@ -172,7 +217,12 @@ for strategy in "${methods[@]}";do
    die 'Requested and observed scheduling do not match'
   if ((TRACE));then
    cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"
-   grep -qx "TRACE_COMPLETE trials=$n start_khz=$start target_khz=$target duration_us=$duration" "$dir/helper.log" || die 'Incomplete request trace'
+   if ((latency));then
+    grep -q '^MEASUREMENT .* fd_cycles=none$' "$dir/helper.log" &&
+     grep -qx "LATENCY_COMPLETE trials=$n start_khz=$start target_khz=$target" "$dir/helper.log" || die 'Incomplete latency-only batch'
+   else
+    grep -qx "TRACE_COMPLETE trials=$n start_khz=$start target_khz=$target duration_us=$duration" "$dir/helper.log" || die 'Incomplete request trace'
+   fi
    state=complete
    if ((SWEEP));then
     python3 -I -B "$ROOT/grid_sweep.py" batch "$dir" || die 'Invalid sweep data or no accepted trials in batch. Check controls and restoration before continuing'

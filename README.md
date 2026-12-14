@@ -6,6 +6,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 | 目的 | 入口・手順 |
 |---|---|
+| EPYC 9175Fで遷移遅延だけを測る（サイクルカウンタ・スレッドCPU時間・生ΔTSC保存なし） | [到達直後に検証を終える遅延専用測定とグラフ](EPYC9175F-LATENCY-ja.md) |
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
 | Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |

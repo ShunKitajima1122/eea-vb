@@ -18,6 +18,9 @@ BUILD = ROOT / 'build'
 BINARY = BUILD / 'intel_response'
 LOW = 1500000
 BACKGROUND = 800000
+TSC_BINARY = BUILD / 'intel_tsc'
+TSC_ANALYSIS = ROOT / 'analyze_intel_tsc.py'
+TSC_PROTOCOL = 'intel-tsc-v1'
 ANALYSIS = ROOT / 'analyze_intel_response.py'
 
 
@@ -38,6 +41,8 @@ def snapshot(args):
     info = common['preflight'](cpu, 'all', BACKGROUND,
                                profile='intel-response', high=high)
     controls = [LOW, 2000000, 2100000, high] + ([2050000] if args.midpoint else [])
+    if args.tsc:
+        controls = list(range(LOW, high+1, 100000))
     flags = set(Path('/proc/cpuinfo').read_text().split())
     if not {'constant_tsc', 'nonstop_tsc', 'rdtscp'} <= flags:
         raise ValueError('require constant_tsc, nonstop_tsc and rdtscp')
@@ -63,22 +68,23 @@ def snapshot(args):
         covered.update(affected)
     if covered != common['cpu_list'](online):
         raise ValueError('require policy coverage for every online CPU')
-    info.update(protocol='intel-response-v1', high=high, controls=controls,
-                window_us=args.window_us, policies=policies,
+    info.update(protocol=TSC_PROTOCOL if args.tsc else 'intel-response-v1', high=high, controls=controls,
+                window_us=0 if args.tsc else args.window_us, policies=policies,
                 online=online,
                 source_sha256=digest(ROOT/'SHA256SUMS'))
     return info
 
 
-def plotter():
+def plotter(tsc=False):
     uv = shutil.which('uv') or str(Path.home()/'.local/bin/uv')
     return [uv, 'run', '--offline', '--no-project', '--python', sys.executable,
             '--with', 'matplotlib>=3.7,<4', '--with', 'numpy>=1.24,<3',
-            'python', '-I', '-B', str(ANALYSIS)]
+            'python', '-I', '-B', str(TSC_ANALYSIS if tsc else ANALYSIS)]
 
 
 def analyze(out, trial=0):
-    subprocess.run([*plotter(), str(out), str(trial)], check=True,
+    tsc = json.loads((out/'settings.json').read_text())['environment']['protocol'] == TSC_PROTOCOL
+    subprocess.run([*plotter(tsc), str(out), str(trial)], check=True,
                    env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1'))
 
 
@@ -95,13 +101,24 @@ def verify_pilot(path, info):
         raise ValueError('need a passing pilot with matching boot, settings, code and restoration')
 
 
+def verify_pmu(path, info):
+    pmu = dict(info, protocol='intel-response-v1', window_us=10,
+               controls=[LOW, 2000000, 2100000, info['high']], binary_sha256=digest(BINARY))
+    verify_pilot(path, pmu)
+    if not json.loads((path/'summary.json').read_text())['controls_100mhz_resolved']:
+        raise ValueError('PMU controls not separated')
+
+
 def command(info, n):
+    tsc = info['protocol'] == TSC_PROTOCOL
+    child = ([str(TSC_BINARY), str(info['cpu']), str(info['high']), str(n)] if tsc else
+             [str(BINARY), str(info['cpu']), str(info['high']), str(info['window_us']),
+              str(n), str(int(2050000 in info['controls']))])
     return ['timeout', '--foreground', '--signal=TERM', '50s', 'sudo', '-n', '--', str(HELPER),
             '--cpu', str(info['cpu']), '--from-khz', str(LOW), '--to-khz', str(info['high']),
             '--scope', 'all', '--background-khz', str(BACKGROUND),
-            '--cycles-times', '--rt-priority', '0', '--watch-pid', str(os.getpid()), '--',
-            str(BINARY), str(info['cpu']), str(info['high']), str(info['window_us']),
-            str(n), str(int(2050000 in info['controls']))]
+            '--no-cycles' if tsc else '--cycles-times', '--rt-priority', '0',
+            '--watch-pid', str(os.getpid()), '--', *child]
 
 
 def background_matches(info, lines):
@@ -123,7 +140,7 @@ def capture(args, out, info, n):
     lines = (out/'helper.log').read_text(errors='replace').splitlines()
     try:
         after = snapshot(args)
-        after.update(binary_sha256=digest(BINARY), helper_sha256=digest(HELPER))
+        after.update(binary_sha256=digest(TSC_BINARY if info['protocol'] == TSC_PROTOCOL else BINARY), helper_sha256=digest(HELPER))
         save(out/'after.json', after)
     except (ValueError, OSError) as e:
         raise ValueError(f'restoration unconfirmed: see {out}/helper.log and settings.json') from e
@@ -141,7 +158,7 @@ def capture(args, out, info, n):
     state.update(complete=True, summary_sha256=digest(out/'summary.json'))
     save(out/'status.json', state)
     summary = json.loads((out/'summary.json').read_text())
-    if not summary['controls_100mhz_resolved']:
+    if info['protocol'] != TSC_PROTOCOL and not summary['controls_100mhz_resolved']:
         print('WARNING: 2.0 and 2.1 GHz control distributions overlap. Avoid step-size claims.', file=sys.stderr)
     if not summary['ready']:
         raise ValueError('quality/control check failed; retain data, inspect summary.json, do not proceed')
@@ -156,11 +173,18 @@ def main():
     action.add_argument('--plot', type=Path, metavar='RESULT')
     ap.add_argument('--trial', type=int, default=0)
     ap.add_argument('--cpu', type=int, default=2)
-    ap.add_argument('--window-us', type=int, choices=[5,10], default=5)
+    ap.add_argument('--window-us', type=int, choices=[5,10])
+    ap.add_argument('--tsc', action='store_true', help='continuous 1024 ADD with TSC only')
+    ap.add_argument('--pmu-pilot', type=Path, help='passing 10 us PMU verification for --tsc')
     ap.add_argument('--allow-all-policies', action='store_true',
                     help='authorize 800 MHz requests on all non-target policies including the controller')
     ap.add_argument('--midpoint', action='store_true')
     args = ap.parse_args()
+    if args.tsc and (args.window_us or args.midpoint):
+        ap.error('--tsc uses continuous samples and a 100 MHz grid')
+    if args.pmu_pilot and not args.tsc:
+        ap.error('--pmu-pilot requires --tsc')
+    args.window_us = args.window_us or 5
     if os.geteuid() == 0:
         ap.error('run as a regular user')
     if args.plot:
@@ -175,10 +199,14 @@ def main():
     if not args.allow_all_policies:
         ap.error('measurement requires --allow-all-policies (800 MHz on all non-target CPUs)')
     common['verify_helper'](BUILD)
-    info.update(binary_sha256=digest(BINARY), helper_sha256=digest(HELPER))
+    info.update(binary_sha256=digest(TSC_BINARY if args.tsc else BINARY), helper_sha256=digest(HELPER))
+    if args.tsc:
+        if not args.pmu_pilot:
+            ap.error('--tsc measurement requires --pmu-pilot')
+        verify_pmu(args.pmu_pilot, info)
     if args.run:
         verify_pilot(args.run[0], info)
-    subprocess.run([*plotter(), '--check'], check=True)
+    subprocess.run([*plotter(args.tsc), '--check'], check=True)
     out = (args.run[1] if args.run else args.pilot).resolve()
     if shutil.disk_usage(out.parent).free < 512*1024**2:
         raise ValueError('need 512 MiB of free space')

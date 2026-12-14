@@ -6,6 +6,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 | 目的 | 入口・手順 |
 |---|---|
+| Intelで依存ADDのΔTSCを連続取得し、2 msの周波数変化を推定する | [PMU事前確認・100 MHz刻みの校正・TSCのみの測定（非対象800 MHz）](INTEL-TSC-ja.md) |
 | Intel 3機種で周波数要求直後の2 msに中間段があるか調べる（全非対象CPUに800 MHzを要求） | [実効周波数とΔTSCの同時観測、固定対照、方向別の図](INTEL-RESPONSE-ja.md) |
 | EPYC 9175Fで遷移遅延を測る | [各方向1,000試行の遅延専用測定とグラフ](EPYC9175F-LATENCY-ja.md)（サイクルカウンタ・スレッドCPU時間・生ΔTSC保存なし） |
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |

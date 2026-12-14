@@ -96,6 +96,7 @@ build(){
  gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/ftalat_cpufreq_helper.c" -o "$ROOT/build/ftalat_cpufreq_helper"
  gcc -O2 -Wall -Wextra "$ROOT/tsc_calibrate.c" -o "$ROOT/build/tsc_calibrate"
  gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_response.c" -o "$ROOT/build/intel_response"
+ gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_tsc.c" -o "$ROOT/build/intel_tsc"
  "$ROOT/build/ftalat_cpufreq_helper" --self-test
 }
 trusted_path(){

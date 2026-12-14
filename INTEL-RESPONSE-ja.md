@@ -1,5 +1,7 @@
 # Intel CPUで単発の周波数要求前後を2 ms観測する
 
+ΔTSCのみを連続記録する場合は、[TSC版の手順1](INTEL-TSC-ja.md)から進める。PMUによる10 µs窓の事前確認もその手順に含まれる。
+
 **目的**　到達までの途中に、複数の周波数で性能がしばらく一定になる区間があるかを調べる。1回の要求を別の物理コアから出し、対象CPUでPMUによる実効周波数と依存ADD命令列のΔTSCを同じ試行・同じ時間軸に記録する。CPU内部の倍率レジスタは読まない。
 
 - 版は `intel-response-v1`。入口は [experiment_intel_response.py](experiment_intel_response.py)、[観測処理](intel_response.c)、[集計・作図](analyze_intel_response.py)。手順1で使用コミットを確認し、手順2で記録する。

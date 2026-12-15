@@ -1,6 +1,6 @@
 # 研究室サーバーでの取得・更新
 
-取得・更新をこの文書、ビルド・ヘルパー導入・測定・復旧を[OPERATIONS-ja.md](OPERATIONS-ja.md)で管理する。リポジトリは[ShunKitajima1122/eea-vb](https://github.com/ShunKitajima1122/eea-vb)（非公開）。以下は研究室サーバー上の一般ユーザーで実行する。
+取得・更新をこの文書、ビルド・ヘルパー導入・測定・復旧を[OPERATIONS-ja.md](OPERATIONS-ja.md)で管理する。リポジトリは[ShunKitajima1122/eea-vb](https://github.com/ShunKitajima1122/eea-vb)（公開）。以下は研究室サーバー上の一般ユーザーで実行する。
 
 ## 1. 初回取得
 

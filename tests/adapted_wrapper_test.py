@@ -38,7 +38,12 @@ def check(root, fixtures, base):
     helper=base/'helper'
     executable(helper,'''#!/usr/bin/env bash
 [[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
-[[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
+if [[ ${TEST_POLICY:-0} == 1 ]];then
+ [[ " $* " == *' --scope policy '* && " $* " == *' --cycles-times '* && " $* " != *' --background-khz '* && " $* " != *' --boost-off-all '* ]] || exit 91
+ echo 'HELPER pid=1 caller_uid=1000 scope=policy policies=1 recovery=test' >&2
+else
+ [[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
+fi
 rt=${TEST_RT:-0}
 [[ " $* " == *" --rt-priority $rt "* ]] || exit 92
 echo "SCHEDULING requested_rt_priority=$rt" >&2
@@ -49,8 +54,8 @@ echo called >> "$TEST_BASE/called"
 while [[ $1 != -- ]];do shift;done
 shift
 "$@";rc=$?
-echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2
-echo "HELPER_RESTORATION errors=0 child_status=$rc" >&2
+if [[ ${TEST_POLICY:-0} != 1 ]];then echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2;fi
+echo "HELPER_RESTORATION errors=${TEST_POLICY_FAIL:-0} child_status=$rc" >&2
 exit "$rc"
 ''')
     (base/'build/ftalat_cpufreq_helper').write_bytes(helper.read_bytes())
@@ -68,6 +73,10 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
+if [[ ${TEST_POLICY:-0} == 1 ]];then
+ export ADAPTED_TEST_CASE=17
+ exec "$TEST_BASE/../pilot" "$@"
+fi
 if [[ $1 == grid-sweep* ]];then
  export ADAPTED_TEST_CASE=16 TEST_BACKGROUND=1500000
  exec "$TEST_BASE/../pilot" "$@"
@@ -99,6 +108,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
 ''')
     for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md','EPYC7373X-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
+    (base/'EPYC7373X-20MS-ja.md').write_bytes((root/'EPYC7373X-20MS-ja.md').read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
     text=text.replace('/proc/sys/kernel/random/boot_id',str(base/'boot_id')).replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
@@ -272,6 +282,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     def milan(*args, **flags):
         return latency('--epyc7373x',*args,TEST_BACKGROUND='1600000',CASE='milan',**flags)
     assert milan('--latency-only-check').returncode
+    assert milan('--trace-20ms-check').returncode
     (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 1\nmodel name : AMD EPYC 7373X 16-Core Processor\n')
     (sysroot/'cpufreq/boost').write_text('1')
     for i in range(16):
@@ -301,6 +312,40 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert milan('--latency-only-pilot',base/'bad-rate',TEST_RATE='4200').returncode
     assert milan('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
+    assert '1600000,3050000 scope=policy2' in milan('--trace-20ms-check').stdout
+    for attr, bad in [('related_cpus','2 3'), ('scaling_max_freq','2800000'),
+                      ('scaling_available_frequencies','3051000 2450000 1600000')]:
+        path=policy/attr
+        original=path.read_text()
+        path.write_text(bad)
+        assert milan('--trace-20ms-check').returncode
+        path.write_text(original)
+    assert milan('--trace-20ms',base/'trace-bad-clock',TEST_POLICY='1').returncode
+    assert (base/'called').read_text()==called
+    assert milan('--trace-20ms',base/'trace-failed',TEST_POLICY='1',TEST_RATE='3050',TEST_POLICY_FAIL='1').returncode
+    assert (base/'called').read_text().count('called')==called.count('called')+1
+    for strategy,n in [('trace-20ms-pilot',2),('trace-20ms',10)]:
+        dest=base/('milan-'+strategy)
+        p=milan('--'+strategy,dest,TEST_POLICY='1',TEST_RATE='3049.8')
+        assert p.returncode==0,(p.stdout,p.stderr)
+        for side,start,target in [('forward',3050,1600),('reverse',1600,3050)]:
+            folder=dest/strategy/side
+            assert f'TEST_REQUESTS={2*n}' in (folder/'helper.log').read_text()
+            with (folder/'trace-trials.csv').open() as f:
+                rows=list(csv.DictReader(f))
+            assert len(rows)==n and all(r['start_ok']==r['tail_ok']=='1' for r in rows)
+            assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=20000 for r in rows)
+            with (folder/'trace-blocks.csv').open() as f:
+                blocks=list(csv.DictReader(f))
+            assert abs(float(blocks[0]['execution_ns'])*3.0498-float(blocks[0]['mean_ticks']))<1e-6
+            assert blocks[-1]['valid']=='0' and 'ticks_1638' not in blocks[0]
+            with (folder/'trace-100us.csv').open() as f:
+                bins=list(csv.DictReader(f))
+            assert len(bins)==200 and abs(float(bins[0]['cycles_per_thread_us'])/target-1)<.05
+            title=''.join(ET.parse(folder/'trace-frequency.svg').getroot().itertext())
+            assert f'{start} → {target} MHz' in title and f'n = {n}' in title
+            assert (folder/'trace-frequency.png').stat().st_size>0
+    print('PASS: 7373X policy-only 20 ms pilot and main, PMU MHz, TSC scale and restoration stop')
     pilot=base/'milan-pilot'
     full=base/'milan-full'
     p=milan('--latency-only-pilot',pilot,TEST_RATE='3049.8')

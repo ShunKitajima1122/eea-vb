@@ -6,14 +6,30 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
 profile=epyc9175f
+policy_trace=0
+trace_trials=10
 level_args=()
 if [[ ${1:-} == --epyc7373x ]];then
  shift
- [[ ${1:-} == --latency-only* ]] || die 'EPYC 7373X is supported only for latency-only'
  profile=epyc7373x
+ case "${1:-}:$#" in
+  --latency-only*:*) ;;
+  --trace-20ms-check:1) policy_trace=1 ;;
+  --trace-20ms:2|--trace-20ms-pilot:2)
+   policy_trace=1
+   [[ $1 != --trace-20ms-pilot ]] || trace_trials=2
+   set -- "$1" "" "$2" ;;
+  *) die 'EPYC 7373X: --trace-20ms-check | --trace-20ms-pilot NEW_DIRECTORY | --trace-20ms NEW_DIRECTORY | --latency-only modes' ;;
+ esac
 fi
 sweep_preflight(){
- if [[ $profile == epyc7373x ]];then
+ if ((policy_trace));then
+  local selected
+  selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x-trace /sys/devices/system/cpu) || die 'CPU2 preflight failed'
+  [[ $selected == "${levels:-$selected}" ]] || die 'CPU2 endpoints changed'
+  levels=$selected
+  echo "EPYC 7373X: endpoints_khz=$levels scope=policy2 Boost=unchanged socket=1 cores=16 SMT=off"
+ elif [[ $profile == epyc7373x ]];then
   local selected
   selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x /sys/devices/system/cpu) || die 'EPYC 7373X preflight failed'
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
@@ -25,12 +41,13 @@ sweep_preflight(){
   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
  fi
 }
-if [[ $# == 1 && $1 == --latency-only-check ]];then
+if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 ) ]];then
  ((EUID!=0)) || die 'Run without sudo'
  python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
  sweep_preflight
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
+ if ((policy_trace));then echo 'Read-only checks OK. CPU2 only, normal priority, 20 ms per request.'; exit 0;fi
  python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
  echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
  exit 0
@@ -70,7 +87,7 @@ if [[ ${1:-} == --grid-sweep && $# == 4 ]];then
 elif [[ ${1:-} == --grid-sweep ]];then
  die 'Usage: bash experiment_adapted.sh --grid-sweep PASSED_CHECK NEW_DIRECTORY PASSED_PILOT'
 fi
-[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep || $latency == 1 ) ]] || {
+[[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep || $latency == 1 || $policy_trace == 1 ) ]] || {
  echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--trace-20ms|--grid-latency|--grid-sweep-pilot|--grid-sweep PASSED_CHECK NEW_DIRECTORY [PASSED_PILOT]' >&2;exit 2;
 }
 if ((POST));then
@@ -81,19 +98,20 @@ fi
 methods=(iqr-stable wait-5ms);[[ $1 != --iqr-stable ]] || methods=(iqr-stable);[[ $1 != --wait-5ms ]] || methods=(wait-5ms)
 TRACE=0;GRID=0
 method=adapted_v9
-if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 ]];then
+if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 || $policy_trace == 1 ]];then
  [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
-  die 'Trace experiments require EPYC 9175F, normal scheduling, background 1500000 and no detector options'
+  die 'Trace experiments require normal scheduling, default background and no detector options'
  [[ $(cat /sys/devices/system/cpu/online) == 0-15 ]] || die 'Expected all 16 CPUs online'
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)' ||
   die 'CPU2 and a separate control CPU must be available'
  TRACE=1;methods=("${1#--}");method=request_trace_v1
+ if ((policy_trace));then method=epyc7373x_trace_v1; fi
  if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
  if [[ $1 == --grid-sweep* ]];then GRID=1;SWEEP=1;method=grid_sweep_v1;fi
  if ((latency));then SWEEP=1;method=latency_only_v1;fi
 fi
 python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
-if ((SWEEP));then
+if ((SWEEP || policy_trace));then
  sweep_preflight
 fi
 bash "$ROOT/plot_results.sh" --check
@@ -130,7 +148,10 @@ fi; }
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
 { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
-if ((latency));then
+if ((policy_trace));then
+ printf 'cpu_profile=%s\nendpoints_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
+ cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$ROOT/EPYC7373X-20MS-ja.md" "$OUT/"
+elif ((latency));then
  if [[ $profile == epyc7373x ]];then
   printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
   cp -- "$ROOT/EPYC7373X-LATENCY-ja.md" "$OUT/"
@@ -184,14 +205,20 @@ if ((TRACE));then
    printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
   fi
  fi
- printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=%s\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$BACKGROUND" "$warmup" "$window_key" "$duration" "$rate_ns" >> "$OUT/settings.txt"
+ if ((policy_trace));then
+  total=$trace_trials
+  printf 'cpu_profile=%s\nendpoints_khz=%s\nscope=policy2\nboost=unchanged\nbackground=unchanged\n' "$profile" "$levels" > "$OUT/settings.txt"
+ else
+  printf 'background_khz=%s\n' "$BACKGROUND" >> "$OUT/settings.txt"
+ fi
+ printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$warmup" "$window_key" "$duration" "$rate_ns" >> "$OUT/settings.txt"
  if ((GRID));then
   cp -- "$ROOT/grid_latency.py" "$ROOT/plot_results.py" "$ROOT/EPYC9175F-GRID-ja.md" "$OUT/"
  fi
  if ((GRID || latency));then
   printf 'step_mhz=100\ncalibration_warmup_us=200000\nfixed_blocks_per_frequency=100\nextra_wait_us=[0,1000)\n' >> "$OUT/settings.txt"
  fi
- if ((!latency));then
+ if ((!latency && !policy_trace));then
   cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" && cmp "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" || die 'Static check restoration or CPU configuration mismatch'
  fi
 else
@@ -202,6 +229,11 @@ else
  if ((POST));then echo 'post_detection_us=5000' >> "$OUT/settings.txt";fi
 fi
 printf 'strategy,direction,state\n' > "$OUT/comparison.csv"
+if ((policy_trace));then
+ scope_args=(--scope policy --cycles-times)
+else
+ scope_args=(--scope all --background-khz "$BACKGROUND" --boost-off-all)
+fi
 sudo -v
 overall=0;deadline=$((SECONDS+1800))
 for strategy in "${methods[@]}";do
@@ -209,12 +241,18 @@ for strategy in "${methods[@]}";do
   mapfile -t tasks < "$OUT/plan.txt"
  else
   mkdir -- "$OUT/$strategy"
-  tasks=("0 2800000 1500000 10" "0 1500000 2800000 10")
+  low=1500000;high=2800000
+  if ((policy_trace));then IFS=, read -r low high <<< "$levels";fi
+  tasks=("0 $high $low $trace_trials" "0 $low $high $trace_trials")
  fi
  for task in "${tasks[@]}";do
   read -r batch start target n <<< "$task"
-  direction=forward;[[ $start != 1500000 ]] || direction=reverse
+  direction=forward;((start>target)) || direction=reverse
   dir=$OUT/$strategy/$direction
+  if ((policy_trace));then
+   ((SECONDS<deadline)) || die 'Time budget exhausted before next direction'
+   sweep_preflight
+  fi
   if ((SWEEP));then
    ((SECONDS<deadline)) || die 'Sweep time budget exhausted before next batch'
    direction="$((start/1000))-to-$((target/1000))/batch-$batch"
@@ -226,7 +264,10 @@ for strategy in "${methods[@]}";do
   mkdir -- "$dir";active_dir=$dir
   printf 'method=%s\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$method" "$strategy" "$start" "$target" > "$dir/settings.txt"
   child_args=("$strategy" "$start" "$target")
-  if [[ $profile == epyc7373x ]];then
+  if ((policy_trace));then
+   printf 'cpu_profile=%s\ntrials=%s\ntsc_ticks_per_ns=%s\n' "$profile" "$n" "$rate_ns" >> "$dir/settings.txt"
+   child_args+=("$profile")
+  elif [[ $profile == epyc7373x ]];then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
    child_args+=("$profile" "$levels" "$ticks")
   fi
@@ -242,13 +283,18 @@ for strategy in "${methods[@]}";do
   rc=0
   raw=probe.csv
   if ((latency));then raw=latency.csv;fi
-  sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" --scope all \
-   --background-khz "$BACKGROUND" --rt-priority "$RT" --boost-off-all --watch-pid "$$" -- \
+  sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" "${scope_args[@]}" \
+   --rt-priority "$RT" --watch-pid "$$" -- \
    "$OUT/$program" "${child_args[@]}" > "$dir/$raw" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
-  grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" && grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison. See helper.log for Recovery needed and --recover PID'
+  grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison. See helper.log for Recovery needed and --recover PID'
+  if ((policy_trace));then
+   grep -q '^HELPER .* scope=policy policies=1 ' "$dir/helper.log" && grep -q '^MEASUREMENT .* fd_cycles=4$' "$dir/helper.log" || die 'Unexpected CPU policy scope or counter'
+  else
+   grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" || die 'Boost restoration failed. See helper.log for Recovery needed and --recover PID'
+  fi
   ((rc==0)) || die 'Measurement child failed; stop comparison'
   grep -qx "SCHEDULING requested_rt_priority=$RT" "$dir/helper.log" &&
    grep -Eq "^MEASUREMENT uid=[1-9][0-9]* euid=[1-9][0-9]* cpu=2 scheduler=$((RT>0)) priority=$RT " "$dir/helper.log" ||
@@ -297,7 +343,7 @@ for strategy in "${methods[@]}";do
  done
 done
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after"
-if ((SWEEP));then
+if ((SWEEP || policy_trace));then
  cmp "$OUT/before/cpufreq.txt" "$OUT/after/cpufreq.txt" || die 'Final restoration mismatch'
 fi
 state=complete;((overall==0)) || state=no_samples

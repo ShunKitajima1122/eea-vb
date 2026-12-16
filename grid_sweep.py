@@ -43,7 +43,7 @@ def pairs_for(cfg):
     return tuple(permutations(milan_levels(cfg['levels_khz']), 2))
 
 
-def milan_profile(root):
+def milan_profile(root, policy_only=False):
     if (root/'online').read_text().strip() != '0-15':
         raise ValueError('EPYC 7373X requires CPUs 0-15 online')
     packages = set()
@@ -53,19 +53,27 @@ def milan_profile(root):
         topo = root/f'cpu{i}/topology'
         packages.add(int((topo/'physical_package_id').read_text()))
         cores.add(int((topo/'core_id').read_text()))
+        if policy_only and i != 2:
+            continue
         p = root/f'cpufreq/policy{i}'
         if (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq':
             raise ValueError(f'{p}: acpi-cpufreq required')
-        if (p/'boost').read_text().strip() not in ('0','1'):
+        if not policy_only and (p/'boost').read_text().strip() not in ('0','1'):
             raise ValueError(f'{p}: cannot verify per-policy Boost')
         table = {int(v) for v in (p/'scaling_available_frequencies').read_text().split()}
         common = table if common is None else common & table
     if len(packages)!=1 or min(packages)<0 or len(cores)!=16 or min(cores)<0:
         raise ValueError('EPYC 7373X requires one socket and 16 distinct cores')
-    if (root/'cpufreq/boost').read_text().strip() not in ('0','1'):
+    if not policy_only and (root/'cpufreq/boost').read_text().strip() not in ('0','1'):
         raise ValueError('cannot verify global Boost')
     # Exclude boost pseudo-states. Never raise a policy limit to make a run pass.
     candidates = sorted(v for v in common if 1000000 <= v <= 3050000 and v%1000==0)
+    if policy_only:
+        if len(candidates)<2 or candidates[0]>2000000 or candidates[-1]<2800000:
+            raise ValueError(f'need low and high ACPI levels for CPU2: {sorted(common)}')
+        endpoints = candidates[0], candidates[-1]
+        preflight(root, endpoints, cpus=(2,))
+        return ','.join(map(str, endpoints))
     if len(candidates)<3:
         raise ValueError(f'need three common ACPI levels at or below 3050 MHz: {sorted(common)}')
     low,high = candidates[0],candidates[-1]
@@ -75,11 +83,11 @@ def milan_profile(root):
     return text
 
 
-def preflight(root, levels=DEFAULTS):
+def preflight(root, levels=DEFAULTS, cpus=range(16)):
     """Check every affected policy before invoking the existing guardian."""
     if (root/'online').read_text().strip() != '0-15':
         raise ValueError('expected CPUs 0-15 online')
-    for i in range(16):
+    for i in cpus:
         base = root/f'cpu{i}'
         p = root/f'cpufreq/policy{i}'
         if ((base/'cpufreq').resolve() != p or (base/'topology/thread_siblings_list').read_text().strip() != str(i)
@@ -414,8 +422,8 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
-    if action == 'epyc7373x' and not options:
-        print(milan_profile(Path(arg)))
+    if action in ('epyc7373x', 'epyc7373x-trace') and not options:
+        print(milan_profile(Path(arg), policy_only=action=='epyc7373x-trace'))
         sys.exit(0)
     if options and (action not in ('pilot','plan') or len(options) != 1):
         sys.exit('Unexpected options')

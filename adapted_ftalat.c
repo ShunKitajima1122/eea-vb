@@ -6,6 +6,8 @@
 #define FTALAT_COMPANION_CAPACITY 768U
 #define FTALAT_COMPANION_TAG "# version=9; supporting diagnostics for adapted latency; not the author runTest"
 static unsigned background_requested=1500000;
+static int policy_trace;
+#define FTALAT_POLICY_TRACE policy_trace
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
 #include <sys/resource.h>
@@ -302,7 +304,11 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
     for(unsigned i=0;i<n;i++) {
         struct request_trace *t=&data[i];
         t->count=0;
-        request_frequency(start);waitCurFreq(cpu,start);active_us(sweep?40000:30000);
+        request_frequency(start);
+        /* A boosted policy may never enter the nominal +/-5% band. Record
+         * the actual baseline without selecting trials by observed speed. */
+        if(!policy_trace)waitCurFreq(cpu,start);
+        active_us(sweep?40000:30000);
         if(fixed) {
             t->extra_wait_us=random_wait()%1000U;
             active_us(t->extra_wait_us);
@@ -351,6 +357,21 @@ static unsigned sweep_khz(const char *arg) {
 }
 
 int main(int argc,char **argv) {
+    if(argc==5 && !strcmp(argv[4],"epyc7373x") &&
+       (!strcmp(argv[1],"trace-20ms") || !strcmp(argv[1],"trace-20ms-pilot"))) {
+        unsigned f[2];
+        for(int i=0;i<2;i++) {
+            const char *s=argv[i+2];
+            if(strlen(s)!=7 || strspn(s,"0123456789")!=7)return 2;
+            f[i]=(unsigned)atoi(s);
+            if(f[i]%1000)return 2;
+        }
+        unsigned low=f[0]<f[1]?f[0]:f[1], high=f[0]<f[1]?f[1]:f[0];
+        if(low<1000000 || low>2000000 || high<2800000 || high>3050000)return 2;
+        policy_trace=1;
+        cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
+        return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-20ms")?TRIALS:2U,0);
+    }
     if(argc==6 && (!strcmp(argv[1],"grid-sweep") || !strcmp(argv[1],"grid-sweep-pilot"))) {
         unsigned start=sweep_khz(argv[2]),target=sweep_khz(argv[3]);
         int pilot=!strcmp(argv[1],"grid-sweep-pilot");

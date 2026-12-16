@@ -15,15 +15,23 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 core=(root/'settling_probe.c').read_text().replace('#include "patched/loop.h"','static unsigned long loop(void);')
 a=core.index('static uint64_t now_ns(');b=core.index('static void active_until(',a)
+counter=core[core.index('static uint64_t cycles_read('):b].replace('read(4,','fake_read(4,')
 core=core[:a]+r'''
 static uint64_t fake_ns,last_request;
 static unsigned fake_khz,requests,calls,test_case;
 static uint64_t now_ns(clockid_t id){(void)id;fake_ns+=1000;return fake_ns;}
-static uint64_t cycles_read(void){return test_case==9?0:fake_ns*(fake_khz?fake_khz:2800000)/1000000;}
+static ssize_t fake_read(int fd,void *out,size_t size){
+ assert(fd==4 && size==(policy_trace?3:1)*sizeof(uint64_t));
+ uint64_t sample[]={test_case==9?0:fake_ns*(fake_khz?fake_khz:2800000)/1000000,
+                    fake_ns,test_case==18?fake_ns/2:fake_ns};
+ memcpy(out,sample,size);
+ return (ssize_t)size;
+}
 #define sync_rdtsc1(v) do{(v)=fake_ns*4;}while(0)
 #define sync_rdtsc2(v) sync_rdtsc1(v)
 static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
+ if(test_case==17)return 3294000000UL/fake_khz;
  if(test_case==16){
     if(requests>2 && !(requests%2) && fake_ns-last_request<27000000)return 2100;
     return (fake_khz==1500000?3024:fake_khz==2800000?1638:1092)+(calls%4==0?42:0);
@@ -51,7 +59,7 @@ static unsigned long loop(void){
  return base;
 }
 void setFreq(unsigned c,unsigned khz){assert(c==2);fake_khz=khz;requests++;calls=0;fake_ns+=2000;last_request=fake_ns;}
-void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz);}
+void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz && !policy_trace);}
 void ftalat_port_init(unsigned c){
  assert(c==2);test_case=(unsigned)atoi(getenv("ADAPTED_TEST_CASE"));
  if(test_case==7){struct rlimit limit={1024,1024};assert(!setrlimit(RLIMIT_FSIZE,&limit));signal(SIGXFSZ,SIG_IGN);}
@@ -61,9 +69,9 @@ char openFreqSetterFiles(void){return 0;}
 void closeFreqSetterFiles(void){fprintf(stderr,"TEST_REQUESTS=%u\n",requests);}
 void ftalat_failure_snapshot(const char *p,unsigned c){(void)p;(void)c;}
 void ftalat_abort(const char *p){fprintf(stderr,"TEST_ABORT=%s\n",p);exit(1);}
-''' +core[b:]
+''' +counter+core[b:]
 a=core.index('static int read_word(');b=core.index('static void finish_reference(',a)
-core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
+core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(policy_trace || FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
 adapted=(root/'adapted_ftalat.c').read_text().replace('#include "settling_probe.c"',core)
 # Fake loop needs strategy declared before the shared core (definition below
 # is a compatible tentative definition).
@@ -79,6 +87,9 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
+    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x'],
+                           env=dict(os.environ,ADAPTED_TEST_CASE='18'),capture_output=True,text=True,timeout=5)
+    assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
     def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False,post=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')

@@ -59,6 +59,21 @@ static uint64_t now_ns(clockid_t id) {
     return (uint64_t)t.tv_sec*1000000000ULL+(uint64_t)t.tv_nsec;
 }
 static uint64_t cycles_read(void) {
+#ifdef FTALAT_POLICY_TRACE
+    if(FTALAT_POLICY_TRACE) {
+        /* --cycles-times pins the event and reports both scheduling times.
+         * Reject partial PMU coverage instead of treating it as a slowdown. */
+        struct { uint64_t cycles,enabled,running; } sample;
+        static uint64_t enabled,running;
+        static int in_block;
+        if(read(4,&sample,sizeof(sample))!=(ssize_t)sizeof(sample))
+            ftalat_abort("pinned cycles counter unavailable");
+        if(in_block && (sample.running<=running || sample.enabled-enabled!=sample.running-running))
+            ftalat_abort("incomplete PMU coverage in request trace");
+        enabled=sample.enabled;running=sample.running;in_block=!in_block;
+        return sample.cycles;
+    }
+#endif
     uint64_t c;
     if(read(4,&c,sizeof(c))!=(ssize_t)sizeof(c))ftalat_abort("diagnostic cycles read failed");
     return c;
@@ -127,6 +142,21 @@ static int read_word(const char *path,char *value,size_t n) {
 }
 static void verify_environment(void) {
     char value[128],path[512];glob_t g={0};
+#ifdef FTALAT_POLICY_TRACE
+    if(FTALAT_POLICY_TRACE) {
+        char speed[32];snprintf(speed,sizeof(speed),"%u",requested);
+        const char *attrs[]={"affected_cpus","related_cpus","freqdomain_cpus","scaling_governor","scaling_setspeed"};
+        const char *wants[]={"2","2","2","userspace",speed};
+        if(sched_getcpu()!=2 || read_word("/sys/devices/system/cpu/cpu2/topology/thread_siblings_list",value,sizeof(value)) || strcmp(value,"2"))
+            ftalat_abort("CPU2 affinity or SMT changed");
+        for(unsigned i=0;i<sizeof(attrs)/sizeof(attrs[0]);i++) {
+            snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu2/cpufreq/%s",attrs[i]);
+            if(read_word(path,value,sizeof(value)) || strcmp(value,wants[i]))
+                ftalat_abort("CPU2 policy membership, governor or request changed");
+        }
+        return;
+    }
+#endif
     if(read_word("/sys/devices/system/cpu/cpufreq/boost",value,sizeof(value)) || strcmp(value,"0"))
         ftalat_abort("diagnostic global Boost changed");
 #ifdef FTALAT_ONLINE_EXPECTED

@@ -14,7 +14,8 @@ grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
 plot = grid['plot']
 write_csv = plot['write_csv']
 settings = plot['settings']
-PAIRS = tuple(permutations((1500000, 2800000, 4200000), 2))
+DEFAULTS = (1500000, 2800000, 4200000)
+PAIRS = tuple(permutations(DEFAULTS, 2))
 DURATION = 40000
 BIN = 100
 METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
@@ -23,7 +24,58 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
            'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
 
 
-def preflight(root):
+def milan_levels(text):
+    levels = tuple(map(int, text.split(',')))
+    if (len(levels) != 3 or any(v%1000 for v in levels)
+            or not 1000000 <= levels[0] <= 2000000
+            or not 2800000 <= levels[2] <= 3050000
+            or min(levels[1]-levels[0], levels[2]-levels[1]) < 200000):
+        raise ValueError(f'unsupported EPYC 7373X frequency plan: {text}')
+    return levels
+
+
+def pairs_for(cfg):
+    model = cfg.get('cpu_profile', 'epyc9175f')
+    if model == 'epyc9175f':
+        return PAIRS
+    if model != 'epyc7373x' or cfg['method'] != 'latency_only_v1':
+        raise ValueError('unexpected CPU profile')
+    return tuple(permutations(milan_levels(cfg['levels_khz']), 2))
+
+
+def milan_profile(root):
+    if (root/'online').read_text().strip() != '0-15':
+        raise ValueError('EPYC 7373X requires CPUs 0-15 online')
+    packages = set()
+    cores = set()
+    common = None
+    for i in range(16):
+        topo = root/f'cpu{i}/topology'
+        packages.add(int((topo/'physical_package_id').read_text()))
+        cores.add(int((topo/'core_id').read_text()))
+        p = root/f'cpufreq/policy{i}'
+        if (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq':
+            raise ValueError(f'{p}: acpi-cpufreq required')
+        if (p/'boost').read_text().strip() not in ('0','1'):
+            raise ValueError(f'{p}: cannot verify per-policy Boost')
+        table = {int(v) for v in (p/'scaling_available_frequencies').read_text().split()}
+        common = table if common is None else common & table
+    if len(packages)!=1 or min(packages)<0 or len(cores)!=16 or min(cores)<0:
+        raise ValueError('EPYC 7373X requires one socket and 16 distinct cores')
+    if (root/'cpufreq/boost').read_text().strip() not in ('0','1'):
+        raise ValueError('cannot verify global Boost')
+    # Exclude boost pseudo-states. Never raise a policy limit to make a run pass.
+    candidates = sorted(v for v in common if 1000000 <= v <= 3050000 and v%1000==0)
+    if len(candidates)<3:
+        raise ValueError(f'need three common ACPI levels at or below 3050 MHz: {sorted(common)}')
+    low,high = candidates[0],candidates[-1]
+    middle = min(candidates[1:-1],key=lambda v:abs(2*v-low-high))
+    text = f'{low},{middle},{high}'
+    preflight(root, milan_levels(text))
+    return text
+
+
+def preflight(root, levels=DEFAULTS):
     """Check every affected policy before invoking the existing guardian."""
     if (root/'online').read_text().strip() != '0-15':
         raise ValueError('expected CPUs 0-15 online')
@@ -38,7 +90,7 @@ def preflight(root):
             raise ValueError(f'unexpected CPU topology or driver at {p}')
         table = (p/'scaling_available_frequencies').read_text().split()
         low, high = (int((p/k).read_text()) for k in ('scaling_min_freq','scaling_max_freq'))
-        for f in ((1500000, 2800000, 4200000) if i==2 else (1500000,)):
+        for f in (levels if i==2 else levels[:1]):
             if str(f) not in table or not low <= f <= high:
                 raise ValueError(f'{p}: {f} kHz outside available table or bounds')
 
@@ -49,12 +101,13 @@ def completed(status):
 
 def verify_pilot(root, method='grid_sweep_v1'):
     s = settings(root)
+    pairs = pairs_for(s)
     rows = read_rows(root/'difference-summary.csv')
     expected = {'grid_sweep_v1': 'grid-sweep-pilot', 'latency_only_v1': 'latency-only-pilot'}[method]
     if (s.get('method') != method or s.get('strategy') != expected
             or not completed(root/'comparison-status.txt')
-            or len(rows) != len(PAIRS)
-            or {(int(r['start_mhz'])*1000,int(r['target_mhz'])*1000) for r in rows} != set(PAIRS)
+            or len(rows) != len(pairs)
+            or {(int(r['start_mhz'])*1000,int(r['target_mhz'])*1000) for r in rows} != set(pairs)
             or any(int(r['attempted']) != 10 or not 8 <= int(r['accepted']) <= 10 for r in rows)):
         raise ValueError('pilot requires at least 8/10 accepted trials for every direction')
     if method == 'latency_only_v1':
@@ -63,7 +116,7 @@ def verify_pilot(root, method='grid_sweep_v1'):
             folder = root/name(start, target)/'batch-0'
             cfg = settings(folder)
             log = (folder/'helper.log').read_text().splitlines()
-            if (cfg.get('method') != method or cfg.get('strategy') != expected
+            if (pairs_for(cfg) != pairs or cfg.get('method') != method or cfg.get('strategy') != expected
                     or int(cfg['start_khz']) != start or int(cfg['target_khz']) != target
                     or not completed(folder/'measurement-status.txt')
                     or 'BOOST_RESTORATION errors=0' not in log
@@ -73,7 +126,7 @@ def verify_pilot(root, method='grid_sweep_v1'):
                 raise ValueError(f'inconsistent latency pilot: {folder}')
 
 
-def plan(mode, *, legacy=False):
+def plan(mode, *, legacy=False, pairs=PAIRS):
     # Legacy latency runs used one batch of 100 per direction. Historical
     # 1,000-trial grid sweeps instead used ten batches of 100.
     sizes = {'grid-sweep-pilot': 10, 'grid-sweep': 100,
@@ -81,7 +134,7 @@ def plan(mode, *, legacy=False):
     if mode not in sizes:
         raise ValueError('unexpected sweep mode')
     n = sizes[mode]
-    order = list(PAIRS)
+    order = list(pairs)
     rng = random.Random(9175)
     batches = 10 if legacy and mode == 'grid-sweep' else 1
     for batch in range(batches):
@@ -138,7 +191,7 @@ def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
     legacy = batch > 0 or (s['strategy'] == 'latency-only' and n == 100)
-    if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy):
+    if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy, pairs=pairs_for(s)):
         raise ValueError('unexpected condition')
     if s.get('method') == 'latency_only_v1':
         if batch or s['strategy'] not in ('latency-only-pilot', 'latency-only'):
@@ -225,7 +278,7 @@ def draw_series(dest, title, data, plt, np):
     write_csv(dest/'trace-100us.csv', points)
 
 
-def condition(dest, start, target, trials, plt, np, *, latency=False):
+def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None):
     dest.mkdir(exist_ok=True)
     title = f'{start//1000} → {target//1000} MHz'
     if not latency:
@@ -235,7 +288,7 @@ def condition(dest, start, target, trials, plt, np, *, latency=False):
     diff = abs(target-start)//1000
     summary = dict(start_mhz=start//1000, target_mhz=target//1000,
                    direction='up' if target > start else 'down', difference_mhz=diff,
-                   steps=diff//grid['STEP_MHZ'], attempted=len(trials), accepted=len(kept))
+                   steps=(diff//100 if diff%100==0 else diff/100), attempted=len(trials), accepted=len(kept))
     for key, p in [('min', 0), ('p05', 5), ('median', 50), ('p95', 95), ('p99', 99), ('max', 100)]:
         summary[key+'_us'] = np.percentile(times, p) if kept else ''
     reasons = (('baseline', 'timeout', 'validation') if latency
@@ -252,11 +305,16 @@ def condition(dest, start, target, trials, plt, np, *, latency=False):
     plot['save_figure'](fig, dest, 'grid-latency', plt)
     fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
     if kept:
-        width = 25*max(1, math.ceil(np.ptp(times)/2500))
-        edges = np.arange(times.min()//width, times.max()//width+2)*width
+        if hist is None:
+            width = 25*max(1, math.ceil(np.ptp(times)/2500))
+            edges = np.arange(times.min()//width, times.max()//width+2)*width
+        else:
+            width, edges, peak = hist
+            ax.set(xlim=(edges[0]/1000,edges[-1]/1000), ylim=(0,peak*1.1))
         ax.hist(times/1000, bins=edges/1000, color=plot['BLUE'], rwidth=.92)
         ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials')
-        ax.set_title(f'{title}    |    {width} µs bins    ·    median {np.median(times)/1000:.3f} ms')
+        ax.set_title(f'{title}    |    {width} µs bins    ·    median {np.median(times)/1000:.3f} ms'
+                     + (f'    |    {len(kept)} / {len(trials)} accepted' if hist is not None else ''))
     else:
         plot['message'](ax, 'No accepted trials')
     plot['save_figure'](fig, dest, 'grid-histogram', plt)
@@ -281,8 +339,10 @@ def relationship(root, summaries, plt, np):
                                max_abs_residual_ms=max(abs(y-(slope*x+intercept)))))
             ax.plot(x*100, slope*x+intercept, '--', color=color, lw=1.2,
                     label=f'{direction.capitalize()} fit   ·   {slope:.3f} ms / 100 MHz')
+    diffs = [r['difference_mhz'] for r in summaries]
+    xmin, xmax = min(diffs)//100*100-100, math.ceil(max(diffs)/100)*100+100
     ax.set(xlabel='Absolute requested frequency difference (MHz)', ylabel='Arrival latency (ms)',
-           xticks=range(1200, 2801, 100), xlim=(1200, 2800))
+           xticks=range(xmin, xmax+1, 100), xlim=(xmin, xmax))
     ax.set_title('Frequency difference and arrival latency    |    3 pairs per direction')
     if ax.lines:
         ax.legend(ncols=2)
@@ -304,11 +364,22 @@ def report(root):
         raise ValueError('measurement method and strategy disagree')
     total = int(info['trials_per_condition'])
     legacy = (mode == 'grid-sweep' and total == 1000) or (mode == 'latency-only' and total == 100)
-    tasks = list(plan(mode, legacy=legacy))
-    if sum(n for _, _, _, n in tasks) != len(PAIRS) * total:
+    pairs = pairs_for(info)
+    tasks = list(plan(mode, legacy=legacy, pairs=pairs))
+    if sum(n for _, _, _, n in tasks) != len(pairs) * total:
         raise ValueError('unexpected trials per condition')
+    # Keep bin edges and axis limits identical across the six 7373X images.
+    hist = None
+    if info.get('cpu_profile') == 'epyc7373x':
+        groups = [[float(t['arrival_us']) for t in latency_rows(root/name(a,b)/'batch-0',total)
+                   if int(t['accepted'])] for a,b in pairs]
+        values = [t for group in groups for t in group]
+        if values:
+            width = 25*max(1, math.ceil(np.ptp(values)/2500))
+            edges = np.arange(min(values)//width, max(values)//width+2)*width
+            hist = width, edges, max(np.histogram(group, bins=edges)[0].max() for group in groups)
     summaries = []
-    for start, target in PAIRS:
+    for start, target in pairs:
         dest = root/name(start, target)
         trials, batches = [], []
         for batch, a, b, n in tasks:
@@ -320,7 +391,7 @@ def report(root):
                     or tuple(int(s[k]) for k in ('batch','start_khz','target_khz','trials')) != (batch,a,b,n)):
                 raise ValueError(f'incomplete condition {path}')
             if latency:
-                if s['method'] != info['method'] or batch:
+                if pairs_for(s) != pairs or s['method'] != info['method'] or batch:
                     raise ValueError('unexpected latency batch')
                 trials.extend(latency_rows(path, n))
                 continue
@@ -334,7 +405,7 @@ def report(root):
                 raise ValueError(f'invalid trials {path}')
             trials.extend(rows)
             batches.append(load_bins(path, n, batch, np))
-        summaries.append(condition(dest, start, target, trials, plt, np, latency=latency))
+        summaries.append(condition(dest, start, target, trials, plt, np, latency=latency, hist=hist))
         if not latency:
             draw_series(dest, f'{start//1000} → {target//1000} MHz', np.concatenate(batches), plt, np)
     write_csv(root/'difference-summary.csv', summaries)
@@ -343,14 +414,20 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
-    if options and (action != 'pilot' or len(options) != 1):
-        sys.exit('Only pilot accepts an optional method')
+    if action == 'epyc7373x' and not options:
+        print(milan_profile(Path(arg)))
+        sys.exit(0)
+    if options and (action not in ('pilot','plan') or len(options) != 1):
+        sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
     elif action == 'pilot':
         verify_pilot(Path(arg), *options)
     elif action == 'plan':
-        for row in plan(arg):
+        if options and arg not in ('latency-only','latency-only-pilot'):
+            sys.exit('Custom levels require latency-only')
+        pairs = tuple(permutations(milan_levels(options[0]),2)) if options else PAIRS
+        for row in plan(arg, pairs=pairs):
             print(*row)
     elif action == 'batch':
         sys.exit(0 if analyze_batch(Path(arg)) else 2)

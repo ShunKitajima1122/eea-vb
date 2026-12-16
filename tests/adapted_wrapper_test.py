@@ -97,7 +97,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md','EPYC7373X-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -267,3 +267,58 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert latency('--latency-only',short,base/'truncated').returncode
     assert (base/'called').read_text().count('called')==called+1
     print('PASS: latency-only pilot, main, plots and restoration stop')
+
+    # Exercise the same shell, detector and plotter with an independent ACPI table.
+    def milan(*args, **flags):
+        return latency('--epyc7373x',*args,TEST_BACKGROUND='1600000',CASE='milan',**flags)
+    assert milan('--latency-only-check').returncode
+    (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 1\nmodel name : AMD EPYC 7373X 16-Core Processor\n')
+    (sysroot/'cpufreq/boost').write_text('1')
+    for i in range(16):
+        topo=sysroot/f'cpu{i}/topology'
+        (topo/'physical_package_id').write_text('0')
+        (topo/'core_id').write_text(str(i))
+        p=sysroot/f'cpufreq/policy{i}'
+        (p/'boost').write_text('1')
+        (p/'scaling_available_frequencies').write_text('3051000 3050000 2450000 1600000')
+    for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
+        table.write_text('3050000 2400000 1500000')
+    guide=milan('--latency-only-check')
+    assert guide.returncode==0 and '1500000,2400000,3050000' in guide.stdout
+    for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
+        table.write_text('3051000 3050000 2450000 1600000')
+    assert latency('--latency-only-check').returncode
+    assert milan('--grid-sweep-pilot').returncode
+    for attr,bad in [('physical_package_id','1'),('thread_siblings_list','7,15'),('core_id','0')]:
+        file=topo/attr
+        original=file.read_text()
+        file.write_text(bad)
+        assert milan('--latency-only-check').returncode
+        file.write_text(original)
+    p=milan('--latency-only-check')
+    assert p.returncode==0 and '1600000,2450000,3050000' in p.stdout,(p.stdout,p.stderr)
+    called=(base/'called').read_text()
+    assert milan('--latency-only-pilot',base/'bad-rate',TEST_RATE='4200').returncode
+    assert milan('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
+    assert (base/'called').read_text()==called
+    pilot=base/'milan-pilot'
+    full=base/'milan-full'
+    p=milan('--latency-only-pilot',pilot,TEST_RATE='3049.8')
+    assert not p.returncode,(p.stdout,p.stderr)
+    assert 'background_khz=1600000' in (pilot/'settings.txt').read_text()
+    assert 'tsc_ticks_per_ns=3.049800000' in (pilot/'settings.txt').read_text()
+    called=(base/'called').read_text()
+    tables=list(sysroot.glob('cpufreq/policy*/scaling_available_frequencies'))
+    for table in tables:table.write_text('3050000 2500000 1600000')
+    assert milan('--latency-only',pilot,base/'wrong-levels',TEST_RATE='3050').returncode
+    assert (base/'called').read_text()==called
+    for table in tables:table.write_text('3050000 2450000 1600000')
+    p=milan('--latency-only',pilot,full,TEST_RATE='3050')
+    assert not p.returncode,(p.stdout,p.stderr)
+    with (full/'difference-summary.csv').open() as stream:
+        rows=list(csv.DictReader(stream))
+    assert len(rows)==6 and all(row['accepted']=='1000' for row in rows)
+    assert {float(row['steps']) for row in rows}=={6,8.5,14.5}
+    assert len(list(full.glob('*-to-*/grid-histogram.png')))==6
+    assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
+    print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 6000 latency trials')

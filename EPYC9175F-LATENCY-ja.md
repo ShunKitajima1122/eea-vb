@@ -1,5 +1,7 @@
 # EPYC 9175Fで遷移遅延を測る
 
+EPYC 7373Xでは[7373X用の手順](EPYC7373X-LATENCY-ja.md)を使う。
+
 実行入口は `bash experiment_adapted.sh` の `--latency-only-check`、`--latency-only-pilot`、`--latency-only`。測定方法の識別子は `latency_only_v1`。CPU2で1.5、2.8、4.2 GHzの全6方向を1巡する。予備測定は各方向10回（計60回）、**本測定は各方向1,000回（計6,000回）**。棄却分は補充しない。
 
 [実験プログラムが行う操作](#4-実験プログラムが行う操作)では、CPU2への要求と計時の順序を1.5 → 4.2 GHzの例で示す。

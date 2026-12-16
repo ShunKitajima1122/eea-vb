@@ -3,13 +3,16 @@
  * Reuse the ADD loop, request writer, wall clock and environment checks. */
 #define FTALAT_COMPANION_NO_MAIN
 #define FTALAT_ONLINE_EXPECTED "0-15"
+static unsigned background_khz=1500000;
+#define FTALAT_BACKGROUND_REQUEST background_khz
 #include "settling_probe.c"
 
 #define MAX_TRIALS 1000
 #define LIMIT_NS 40000000ULL
 #define GAP_NS 100000ULL
 #define BLOCK_NS 200000ULL
-#define Q 42U
+static unsigned quantum=42;
+static double tsc_mhz=4200;
 
 struct band { double center, low, high; };
 struct result { uint64_t arrival; unsigned baseline, checks; const char *reason; };
@@ -17,7 +20,7 @@ struct detector {
     unsigned streak, following, checks;
     uint64_t first, previous;
 };
-struct fixed { double means[100]; unsigned count; int adjacent; };
+struct fixed { double means[100]; unsigned count; int adjacent; unsigned long gcd; };
 
 static int cmp_ulong(const void *a,const void *b) {
     unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
@@ -33,14 +36,19 @@ static int cmp_double(const void *a,const void *b) {
 static double trimmed(unsigned long *v,struct fixed *control) {
     unsigned long lo=v[0],hi=v[0],sum=0;
     for(unsigned j=0;j<BLOCK_N;j++) {
-        if(!v[j] || v[j]%Q)ftalat_abort("unexpected TSC quantum");
+        if(!v[j] || (quantum && v[j]%quantum))ftalat_abort("unexpected TSC quantum");
+        if(control && !quantum) {
+            unsigned long x=control->gcd,y=v[j];
+            while(y){unsigned long rem=x%y;x=y;y=rem;}
+            control->gcd=x;
+        }
         if(v[j]<lo)lo=v[j];
         if(v[j]>hi)hi=v[j];
         sum+=v[j];
     }
-    if(control && !control->adjacent) {
+    if(quantum && control && !control->adjacent) {
         for(unsigned j=0;j<BLOCK_N;j++)
-            if(v[j]==lo+Q)control->adjacent=1;
+            if(v[j]==lo+quantum)control->adjacent=1;
     }
     unsigned n=BLOCK_N;
     if(hi>2*lo) {
@@ -72,12 +80,12 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
         if(d)c->means[c->count++]=d;
     }
     verify_environment();
-    if(!c->adjacent || c->count<90)ftalat_abort("invalid latency controls");
+    if((quantum && !c->adjacent) || c->count<90)ftalat_abort("invalid latency controls");
     qsort(c->means,c->count,sizeof(double),cmp_double);
     double d=(c->means[(c->count-1)/2]+c->means[c->count/2])/2;
-    /* Independent plausibility guard for this 1024-ADD sequence at 4.2 ticks/ns.
+    /* Independent plausibility guard for this 1024-ADD sequence at the selected TSC rate.
      * Stable values at a wrong endpoint must not define their own good band. */
-    if(fabs(d*(khz/1000.)/4536000.-1)>.05)ftalat_abort("implausible fixed ADD duration");
+    if(fabs(d*(khz/1000.)/(1080.*tsc_mhz)-1)>.05)ftalat_abort("implausible fixed ADD duration");
     return d;
 }
 
@@ -86,6 +94,7 @@ static struct band make_band(unsigned khz,double d,double slope,const struct fix
     struct band b={d,d+slope*(1/(f+100)-1/f)/2,d+slope*(1/(f-100)-1/f)/2};
     unsigned hits=0;
     for(unsigned i=0;i<c->count;i++)hits+=inside(c->means[i],b);
+    if(!quantum)fprintf(stderr,"LATENCY_TSC khz=%u observed_gcd=%lu tsc_mhz=%.9f\n",khz,c->gcd,tsc_mhz);
     if(hits<80)ftalat_abort("unstable latency controls");
     fprintf(stderr,"LATENCY_CONTROL khz=%u center=%.6f low=%.6f high=%.6f usable=%u hits=%u\n",
             khz,d,b.low,b.high,c->count,hits);
@@ -133,15 +142,30 @@ static void trial(unsigned start,unsigned target,struct band a,struct band b,
     verify_environment();
 }
 
+static unsigned levels[3]={1500000,2800000,4200000};
+
 static unsigned endpoint(const char *arg) {
-    if(!strcmp(arg,"1500000"))return 1500000;
-    if(!strcmp(arg,"2800000"))return 2800000;
-    if(!strcmp(arg,"4200000"))return 4200000;
+    for(unsigned i=0;i<3;i++){
+        char value[16];
+        snprintf(value,sizeof(value),"%u",levels[i]);
+        if(!strcmp(value,arg))return levels[i];
+    }
     return 0;
 }
 
 int main(int argc,char **argv) {
-    if(argc!=4)return 2;
+    if(argc==7 && !strcmp(argv[4],"epyc7373x")){
+        char tail;
+        if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||
+           levels[0]<1000000 || levels[0]>2000000 || levels[2]<2800000 || levels[2]>3050000 ||
+           levels[1]<levels[0]+200000 || levels[2]<levels[1]+200000 ||
+           levels[0]%1000 || levels[1]%1000 || levels[2]%1000)return 2;
+        char *end;
+        tsc_mhz=strtod(argv[6],&end);
+        if(*end || !isfinite(tsc_mhz) || tsc_mhz<2989 || tsc_mhz>3111)return 2;
+        background_khz=levels[0];
+        quantum=0;
+    }else if(argc!=4)return 2;
     unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;
     unsigned start=endpoint(argv[2]),target=endpoint(argv[3]);
     if(!n || !start || !target || start==target)return 2;

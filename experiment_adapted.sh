@@ -5,13 +5,33 @@ export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
+profile=epyc9175f
+level_args=()
+if [[ ${1:-} == --epyc7373x ]];then
+ shift
+ [[ ${1:-} == --latency-only* ]] || die 'EPYC 7373X is supported only for latency-only'
+ profile=epyc7373x
+fi
+sweep_preflight(){
+ if [[ $profile == epyc7373x ]];then
+  local selected
+  selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x /sys/devices/system/cpu) || die 'EPYC 7373X preflight failed'
+  [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
+  levels=$selected
+  level_args=("$levels")
+  BACKGROUND=${levels%%,*}
+  echo "EPYC 7373X: levels_khz=$levels background_khz=$BACKGROUND socket=1 cores=16 SMT=off"
+ else
+  python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
+ fi
+}
 if [[ $# == 1 && $1 == --latency-only-check ]];then
  ((EUID!=0)) || die 'Run without sudo'
- python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
- python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
+ python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
+ sweep_preflight
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
- python3 -I -B "$ROOT/grid_sweep.py" plan latency-only
+ python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
  echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
  exit 0
 fi
@@ -72,9 +92,9 @@ if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $late
  if [[ $1 == --grid-sweep* ]];then GRID=1;SWEEP=1;method=grid_sweep_v1;fi
  if ((latency));then SWEEP=1;method=latency_only_v1;fi
 fi
-python3 -I -B "$ROOT/cpu_identity.py" epyc9175f 2
+python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
 if ((SWEEP));then
- python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
+ sweep_preflight
 fi
 bash "$ROOT/plot_results.sh" --check
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
@@ -111,6 +131,10 @@ trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
 { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
 if ((latency));then
+ if [[ $profile == epyc7373x ]];then
+  printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
+  cp -- "$ROOT/EPYC7373X-LATENCY-ja.md" "$OUT/"
+ fi
  # TSC-only mode checks both stationary endpoints inside each guarded batch.
  cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC9175F-LATENCY-ja.md" "$OUT/"
 else
@@ -135,7 +159,12 @@ ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks 
 duration=20000;warmup=30000;total=10;window_key=trace_us
 if ((latency));then window_key=timeout_us;fi
 if ((TRACE));then
- awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
+ rate_ns=4.2
+ if [[ $profile == epyc7373x ]];then
+  rate_ns=$(awk -v t="$ticks" 'BEGIN{if(!(t>=2989 && t<=3111))exit 1;printf "%.9f",t/1000}') || die 'Expected 3050 ticks/us within 2%'
+ else
+  awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
+ fi
  if ((SWEEP));then
   duration=40000;warmup=40000
   cp -- "$ROOT/grid_sweep.py" "$OUT/"
@@ -146,12 +175,16 @@ if ((TRACE));then
     python3 -I -B "$ROOT/grid_sweep.py" pilot "$pilot" "$method" ||
      die 'Successful pilot from matching source, boot and CPU settings required'
   fi
-  python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" > "$OUT/plan.txt"
+  python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" "${level_args[@]}" > "$OUT/plan.txt"
   # Plan column four gives the number of trials in each direction.
   total=$(awk 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=6)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
-  printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
+  if [[ $profile == epyc7373x ]];then
+   printf 'strategy=%s\ncpu_profile=%s\nlevels_khz=%s\nquantum=observed_only\nband_reference_mhz=100\n' "${1#--}" "$profile" "$levels" > "$OUT/settings.txt"
+  else
+   printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
+  fi
  fi
- printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=1500000\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=4.2\n' "$method" "$total" "$warmup" "$window_key" "$duration" >> "$OUT/settings.txt"
+ printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nbackground_khz=%s\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$BACKGROUND" "$warmup" "$window_key" "$duration" "$rate_ns" >> "$OUT/settings.txt"
  if ((GRID));then
   cp -- "$ROOT/grid_latency.py" "$ROOT/plot_results.py" "$ROOT/EPYC9175F-GRID-ja.md" "$OUT/"
  fi
@@ -187,12 +220,16 @@ for strategy in "${methods[@]}";do
    direction="$((start/1000))-to-$((target/1000))/batch-$batch"
    dir=$OUT/$direction
    mkdir -p -- "${dir%/*}"
-   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
+   sweep_preflight
    printf 'Starting %s (%s trials)\n' "$direction" "$n"
   fi
   mkdir -- "$dir";active_dir=$dir
   printf 'method=%s\nstrategy=%s\nstart_khz=%s\ntarget_khz=%s\npaper_equivalent=0\n' "$method" "$strategy" "$start" "$target" > "$dir/settings.txt"
   child_args=("$strategy" "$start" "$target")
+  if [[ $profile == epyc7373x ]];then
+   printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
+   child_args+=("$profile" "$levels" "$ticks")
+  fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then
    if ((GRID));then child_args+=("$batch");fi

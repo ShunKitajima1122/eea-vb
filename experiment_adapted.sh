@@ -7,23 +7,45 @@ HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
 profile=epyc9175f
 policy_trace=0
+global_trace=0
+allow_global=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --epyc7373x ]];then
+if [[ ${1:-} == --epyc9175f ]];then
+ shift
+ global_trace=1
+ if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
+ case "${1:-}:$#" in
+  --trace-20ms-check:1) ;;
+  --trace-20ms-pilot:2|--trace-20ms:3)
+   ((allow_global)) || die 'EPYC 9175F requires --allow-global for all 16 policies and global Boost off' ;;
+  *) die 'EPYC 9175F: --trace-20ms-check | --allow-global --trace-20ms-pilot NEW_CHECK | --allow-global --trace-20ms PASSED_CHECK NEW_DIRECTORY' ;;
+ esac
+elif [[ ${1:-} == --epyc7373x ]];then
  shift
  profile=epyc7373x
  case "${1:-}:$#" in
   --latency-only*:*) ;;
   --trace-20ms-check:1) policy_trace=1 ;;
+  --trace-20ms:3)
+   [[ -n $2 ]] || die 'Pilot directory required'
+   policy_trace=1 ;;
   --trace-20ms:2|--trace-20ms-pilot:2)
    policy_trace=1
    [[ $1 != --trace-20ms-pilot ]] || trace_trials=2
    set -- "$1" "" "$2" ;;
-  *) die 'EPYC 7373X: --trace-20ms-check | --trace-20ms-pilot NEW_DIRECTORY | --trace-20ms NEW_DIRECTORY | --latency-only modes' ;;
+  *) die 'EPYC 7373X: --trace-20ms-check | --trace-20ms-pilot NEW_DIRECTORY | --trace-20ms [PASSED_CHECK] NEW_DIRECTORY | --latency-only modes' ;;
  esac
 fi
 sweep_preflight(){
- if ((policy_trace));then
+ if ((global_trace));then
+  local i
+  python3 -I -B "$ROOT/grid_sweep.py" epyc9175f-trace /sys/devices/system/cpu
+  for i in {0..15};do
+   [[ -c /dev/cpu/$i/msr ]] || die "Missing /dev/cpu/$i/msr"
+  done
+  echo 'EPYC 9175F: endpoints_khz=1500000,2800000 scope=all background_khz=1500000 Boost=off during measurement'
+ elif ((policy_trace));then
   local selected
   selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x-trace /sys/devices/system/cpu) || die 'CPU2 preflight failed'
   [[ $selected == "${levels:-$selected}" ]] || die 'CPU2 endpoints changed'
@@ -41,15 +63,27 @@ sweep_preflight(){
   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
  fi
 }
-if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 ) ]];then
+if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 || $global_trace == 1 ) ]] ||
+   [[ $global_trace == 1 && $1 == --trace-20ms-pilot ]];then
  ((EUID!=0)) || die 'Run without sudo'
  python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
  sweep_preflight
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
- if ((policy_trace));then echo 'Read-only checks OK. CPU2 only, normal priority, 20 ms per request.'; exit 0;fi
- python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
- echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
+ if [[ $1 == --trace-20ms-pilot ]];then
+  bash "$ROOT/experiment_background_low.sh" --check "$2"
+  grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" &&
+   grep -qx 'MSR_STATIC_CHECK pass=1 reference_khz=4200000' "$2/msr-check.txt" &&
+   grep -qx 'BOOST_RESTORATION errors=0' "$2/helper.log" &&
+   grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$2/helper.log" &&
+   cmp "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" ||
+    die "Static check or restoration failed. See $2/helper.log and $2/msr-check.txt"
+ elif [[ $1 == --trace-20ms-check ]];then
+  echo 'Read-only checks OK. Normal priority, 20 ms per request.'
+ else
+  python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
+  echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
+ fi
  exit 0
 fi
 # The static prerequisite always uses normal scheduling, even for a FIFO pilot.
@@ -111,7 +145,7 @@ if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $late
  if ((latency));then SWEEP=1;method=latency_only_v1;fi
 fi
 python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
-if ((SWEEP || policy_trace));then
+if ((SWEEP || policy_trace || global_trace));then
  sweep_preflight
 fi
 bash "$ROOT/plot_results.sh" --check
@@ -150,7 +184,7 @@ trap on_exit EXIT
 { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
 if ((policy_trace));then
  printf 'cpu_profile=%s\nendpoints_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
- cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$ROOT/EPYC7373X-20MS-ja.md" "$OUT/"
+ cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$OUT/"
 elif ((latency));then
  if [[ $profile == epyc7373x ]];then
   printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
@@ -171,6 +205,32 @@ fi
 gcc --version > "$OUT/compiler.txt";sha256sum "$OUT/$program" "$HELPER" > "$OUT/binaries.sha256"
 if ((!latency)) && command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/adapted_ftalat.disassembly.txt";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
+if [[ $1 == --trace-20ms || $1 == --trace-20ms-pilot ]];then
+ cp -- "$ROOT/EPYC-20MS-ja.md" "$OUT/"
+fi
+if ((policy_trace)) && [[ -n $2 ]];then
+ cmp -s "$2/identity.txt" "$OUT/identity.txt" &&
+  cmp -s "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" &&
+  cmp -s "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" &&
+  grep -qx 'state=complete' "$2/comparison-status.txt" &&
+  grep -qx 'method=epyc7373x_trace_v1' "$2/comparison-status.txt" ||
+   die 'A completed 7373X pilot from this source, boot and CPU configuration is required'
+ for direction in forward reverse;do
+  previous=$2/trace-20ms-pilot/$direction
+  start=${levels##*,};target=${levels%%,*}
+  if [[ $direction == reverse ]];then start=${levels%%,*};target=${levels##*,};fi
+  grep -qx 'strategy=trace-20ms-pilot' "$previous/settings.txt" &&
+   grep -qx 'method=epyc7373x_trace_v1' "$previous/settings.txt" &&
+   grep -qx "start_khz=$start" "$previous/settings.txt" &&
+   grep -qx "target_khz=$target" "$previous/settings.txt" &&
+   grep -qx 'state=complete' "$previous/measurement-status.txt" &&
+   grep -qx "TRACE_COMPLETE trials=2 start_khz=$start target_khz=$target duration_us=20000" "$previous/helper.log" &&
+   grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$previous/helper.log" &&
+   cmp -s "$previous/after/cpufreq.txt" "$OUT/before/cpufreq.txt" &&
+   python3 -I -B "$ROOT/plot_results.py" --validate "$previous" ||
+    die "Incomplete 7373X pilot or restoration failure: $previous"
+ done
+fi
 if ((latency));then
  "$ROOT/build/tsc_calibrate" 2 > /dev/null 2> "$OUT/tsc.txt"
 else
@@ -249,7 +309,7 @@ for strategy in "${methods[@]}";do
   read -r batch start target n <<< "$task"
   direction=forward;((start>target)) || direction=reverse
   dir=$OUT/$strategy/$direction
-  if ((policy_trace));then
+  if ((policy_trace || global_trace));then
    ((SECONDS<deadline)) || die 'Time budget exhausted before next direction'
    sweep_preflight
   fi
@@ -343,7 +403,7 @@ for strategy in "${methods[@]}";do
  done
 done
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after"
-if ((SWEEP || policy_trace));then
+if ((SWEEP || policy_trace || global_trace));then
  cmp "$OUT/before/cpufreq.txt" "$OUT/after/cpufreq.txt" || die 'Final restoration mismatch'
 fi
 state=complete;((overall==0)) || state=no_samples

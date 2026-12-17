@@ -429,6 +429,8 @@ if __name__ == '__main__':
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
+    elif action == 'epyc9175f-trace':
+        preflight(Path(arg), DEFAULTS[:2])
     elif action == 'pilot':
         verify_pilot(Path(arg), *options)
     elif action == 'plan':

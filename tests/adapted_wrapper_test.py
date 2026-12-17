@@ -108,7 +108,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
 ''')
     for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md','EPYC7373X-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
-    (base/'EPYC7373X-20MS-ja.md').write_bytes((root/'EPYC7373X-20MS-ja.md').read_bytes())
+    (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
     text=text.replace('/proc/sys/kernel/random/boot_id',str(base/'boot_id')).replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
@@ -116,6 +116,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     text=text.replace('/proc/sys/kernel/sched_rt_runtime_us',str(base/'budget'))
     text=text.replace('/proc/sys/kernel/sched_rt_period_us',str(base/'period'))
     text=text.replace('a=os.sched_getaffinity(0)','a={0,2}')
+    text=text.replace('/dev/cpu/$i/msr','/dev/null')
     wrapper=base/'experiment_adapted.sh';wrapper.write_text(text)
     checkdir=base/'check';checkdir.mkdir()
     identity=subprocess.check_output(['uname','-r'],text=True)+'fake-boot\n'
@@ -138,6 +139,24 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     p=run('reject-check','--trace-20ms')
     assert p.returncode and not (base/'called').exists()
     (checkdir/'after/cpufreq.txt').write_text('')
+    def trace9175(*args):
+        return subprocess.run(['bash',str(wrapper),'--epyc9175f',*map(str,args)],
+                              env=env,capture_output=True,text=True,timeout=60)
+    (base/'experiment_background_low.sh').write_text('''set -eu
+[[ $# == 2 && $1 == --check ]]
+cp -R "$TEST_BASE/check" "$2"
+''')
+    static=base/'static'
+    table=policy/'scaling_available_frequencies'
+    table.write_text('2800000 1500000')
+    assert trace9175('--trace-20ms-check').returncode==0
+    assert trace9175('--trace-20ms-pilot',static).returncode and not static.exists()
+    assert trace9175('--trace-20ms',checkdir,base/'forbidden').returncode
+    table.write_text('4200000 1500000')
+    assert trace9175('--trace-20ms-check').returncode
+    table.write_text('4200000 2800000 1500000')
+    p=trace9175('--allow-global','--trace-20ms-pilot',static)
+    assert p.returncode==0 and not (base/'called').exists(),(p.stdout,p.stderr)
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
     assert not (base/'called').exists()
     (policy/'scaling_max_freq').write_text('2800000')
@@ -179,7 +198,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (base/'cpuinfo').write_text(cpuinfo.replace('model : 2','model : 3'))
     assert run('bad-model','--grid-latency').returncode and not (base/'bad-model').exists()
     (base/'cpuinfo').write_text(cpuinfo)
-    p=run('request','--trace-20ms')
+    p=trace9175('--allow-global','--trace-20ms',static,base/'request')
     assert p.returncode==0,(p.stderr,p.stdout)
     for d in ('forward','reverse'):
         folder=base/'request/trace-20ms'/d
@@ -313,6 +332,9 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert milan('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
     assert '1600000,3050000 scope=policy2' in milan('--trace-20ms-check').stdout
+    assert trace9175('--trace-20ms-check').returncode
+    assert milan('--allow-global','--trace-20ms-pilot',base/'forbidden').returncode
+    assert milan('--trace-20ms',static,base/'foreign-check',TEST_POLICY='1',TEST_RATE='3050').returncode
     for attr, bad in [('related_cpus','2 3'), ('scaling_max_freq','2800000'),
                       ('scaling_available_frequencies','3051000 2450000 1600000')]:
         path=policy/attr
@@ -326,8 +348,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert (base/'called').read_text().count('called')==called.count('called')+1
     for strategy,n in [('trace-20ms-pilot',2),('trace-20ms',10)]:
         dest=base/('milan-'+strategy)
-        p=milan('--'+strategy,dest,TEST_POLICY='1',TEST_RATE='3049.8')
+        prior=[base/'milan-trace-20ms-pilot'] if n==10 else []
+        p=milan('--'+strategy,*prior,dest,TEST_POLICY='1',TEST_RATE='3049.8')
         assert p.returncode==0,(p.stdout,p.stderr)
+        assert (dest/'EPYC-20MS-ja.md').exists()
         for side,start,target in [('forward',3050,1600),('reverse',1600,3050)]:
             folder=dest/strategy/side
             assert f'TEST_REQUESTS={2*n}' in (folder/'helper.log').read_text()
@@ -345,7 +369,11 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             title=''.join(ET.parse(folder/'trace-frequency.svg').getroot().itertext())
             assert f'{start} → {target} MHz' in title and f'n = {n}' in title
             assert (folder/'trace-frequency.png').stat().st_size>0
-    print('PASS: 7373X policy-only 20 ms pilot and main, PMU MHz, TSC scale and restoration stop')
+    called=(base/'called').read_text()
+    (prior[0]/'trace-20ms-pilot/reverse/probe.csv').write_text('truncated')
+    assert milan('--trace-20ms',*prior,base/'incomplete-check',TEST_POLICY='1',TEST_RATE='3050').returncode
+    assert (base/'called').read_text()==called
+    print('PASS: shared EPYC 20 ms check, pilot and main, scope, PMU MHz, TSC scale and restoration stop')
     pilot=base/'milan-pilot'
     full=base/'milan-full'
     p=milan('--latency-only-pilot',pilot,TEST_RATE='3049.8')

@@ -89,6 +89,25 @@ def milan_profile(root, policy_only=False, profile='epyc7373x'):
     return text
 
 
+def cpu_set(text):
+    cpus = set()
+    for part in text.replace(',', ' ').split():
+        first, _, last = part.partition('-')
+        cpus.update(range(int(first), int(last or first) + 1))
+    return cpus
+
+
+def private_domain(root, i, text):
+    """CPU i may share its ACPI frequency domain only with offline CPUs.
+
+    With nosmt, _PSD still lists the disabled SMT sibling (EPYC 7443P: "0 24")."""
+    try:
+        cpus = cpu_set(text)
+        return i in cpus and all((root/f'cpu{c}/online').read_text().strip() == '0' for c in cpus - {i})
+    except (OSError, ValueError):
+        return False
+
+
 def preflight(root, levels=DEFAULTS, count=16, policy_only=False):
     """Check every affected policy before invoking the existing guardian."""
     if (root/'online').read_text().strip() != f'0-{count-1}':
@@ -98,7 +117,8 @@ def preflight(root, levels=DEFAULTS, count=16, policy_only=False):
         p = root/f'cpufreq/policy{i}'
         if ((base/'cpufreq').resolve() != p or (base/'topology/thread_siblings_list').read_text().strip() != str(i)
                 or any((p/key).read_text().strip() != str(i)
-                       for key in ('affected_cpus', 'related_cpus', 'freqdomain_cpus'))
+                       for key in ('affected_cpus', 'related_cpus'))
+                or not private_domain(root, i, (p/'freqdomain_cpus').read_text())
                 or (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq'
                 or 'userspace' not in (p/'scaling_available_governors').read_text().split()):
             raise ValueError(f'unexpected CPU topology or driver at {p}')

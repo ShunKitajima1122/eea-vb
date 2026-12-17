@@ -140,6 +140,22 @@ static int read_word(const char *path,char *value,size_t n) {
     if(!ok)return -1;
     value[strcspn(value,"\r\n")]=0;return 0;
 }
+#ifdef FTALAT_POLICY_TRACE
+/* With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
+   Accept a domain containing CPU2 whose other members all read online=0. */
+static int private_domain(const char *list) {
+    char copy[128],path[128],state[8];int self=0;
+    if(strlen(list)>=sizeof(copy))return 0;
+    strcpy(copy,list);
+    for(char *s=strtok(copy," ,");s;s=strtok(NULL," ,")) {
+        if(strspn(s,"0123456789")!=strlen(s))return 0;
+        if(!strcmp(s,"2")){self=1;continue;}
+        snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%s/online",s);
+        if(read_word(path,state,sizeof(state)) || strcmp(state,"0"))return 0;
+    }
+    return self;
+}
+#endif
 static void verify_environment(void) {
     char value[128],path[512];glob_t g={0};
 #ifdef FTALAT_POLICY_TRACE
@@ -151,7 +167,8 @@ static void verify_environment(void) {
             ftalat_abort("CPU2 affinity or SMT changed");
         for(unsigned i=0;i<sizeof(attrs)/sizeof(attrs[0]);i++) {
             snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu2/cpufreq/%s",attrs[i]);
-            if(read_word(path,value,sizeof(value)) || strcmp(value,wants[i]))
+            if(read_word(path,value,sizeof(value)) ||
+               (!strcmp(attrs[i],"freqdomain_cpus") ? !private_domain(value) : strcmp(value,wants[i])))
                 ftalat_abort("CPU2 policy membership, governor or request changed");
         }
         return;

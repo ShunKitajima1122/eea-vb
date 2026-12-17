@@ -164,7 +164,13 @@ if ((SWEEP || policy_trace || global_trace));then
 fi
 bash "$ROOT/plot_results.sh" --check
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
-for attr in related_cpus affected_cpus freqdomain_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
+for attr in related_cpus affected_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
+# With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
+read -ra domain < /sys/devices/system/cpu/cpufreq/policy2/freqdomain_cpus || die 'CPU2 topology changed'
+[[ " ${domain[*]} " == *' 2 '* ]] || die 'CPU2 topology changed'
+for c in "${domain[@]}";do
+ [[ $c == 2 ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
+done
 [[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == 2 ]] || die 'SMT topology changed'
 if ((RT));then
  [[ $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires EPYC 9175F with 1.5 GHz background'

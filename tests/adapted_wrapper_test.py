@@ -443,6 +443,19 @@ cp -R "$TEST_BASE/check" "$2"
             (p/attr).write_text(str(i))
     for path in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
         path.write_text('2851000 2850000 2200000 1500000')
+    # nosmt on EPYC 7443P: ACPI _PSD still lists the offline SMT sibling.
+    for i in range(24):
+        (sysroot/f'cpufreq/policy{i}/freqdomain_cpus').write_text(f'{i} {i+24}\n')
+        (sysroot/f'cpu{i+24}').mkdir()
+        (sysroot/f'cpu{i+24}/online').write_text('0\n')
+    sibling=sysroot/'cpu26/online'
+    sibling.write_text('1\n')
+    assert p24('--latency-only-check').returncode
+    assert p24('--trace-20ms-check').returncode
+    sibling.write_text('0\n')
+    (sysroot/'cpu24/online').write_text('1\n')
+    assert p24('--latency-only-check').returncode
+    (sysroot/'cpu24/online').write_text('0\n')
     assert '1500000,2200000,2850000' in p24('--latency-only-check').stdout
     (p/'related_cpus').write_text('22 23')
     assert p24('--latency-only-check').returncode

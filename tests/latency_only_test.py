@@ -32,6 +32,7 @@ static unsigned long loop(void){
     unsigned j=count%100,b=count++/100;
     clock_ns+=500;
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
+    if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
     unsigned long d=khz==1500000?3024:khz==2800000?1596:1092;
     if(!strcmp(scenario,"badq"))return d+1;
     if(!strcmp(scenario,"flat"))return 1596+j%2*42;

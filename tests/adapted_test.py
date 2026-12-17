@@ -32,6 +32,7 @@ static ssize_t fake_read(int fd,void *out,size_t size){
 static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
  if(test_case==17)return 3294000000UL/fake_khz;
+ if(test_case==19)return 3078000000UL/fake_khz;
  if(test_case==16){
     if(requests>2 && !(requests%2) && fake_ns-last_request<27000000)return 2100;
     return (fake_khz==1500000?3024:fake_khz==2800000?1638:1092)+(calls%4==0?42:0);

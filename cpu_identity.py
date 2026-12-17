@@ -8,6 +8,7 @@ from pathlib import Path
 
 MODELS = {
     'epyc7373x': ('AuthenticAMD', 25, 1, r'AMD EPYC 7373X'),
+    'epyc7443p': ('AuthenticAMD', 25, 1, r'AMD EPYC 7443P'),
     'epyc9175f': ('AuthenticAMD', 26, 2, r'AMD EPYC 9175F'),
     'e2136': ('GenuineIntel', 6, 158, r'Intel\(R\) Xeon\(R\) E-2136'),
     'i56200u': ('GenuineIntel', 6, 78, r'Intel\(R\) Core\(TM\) i5-6200U'),

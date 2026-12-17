@@ -161,18 +161,22 @@ def latency(folder):
     save_figure(fig, folder, 'latency-trials', plt)
 
 
+MILAN_TRACES = {'epyc7373x_trace_v1': ('epyc7373x', 3050), 'epyc7443p_trace_v1': ('epyc7443p', 2850)}
+
+
 def read_trace(folder):
     s = settings(folder)
-    if s.get('method') != 'epyc7373x_trace_v1':
+    if s.get('method') not in MILAN_TRACES:
         return list(iter_trace(folder))
+    profile, base = MILAN_TRACES[s['method']]
     rate = float(s['tsc_ticks_per_ns'])
     trials = int(s['trials'])
     expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
-    if (s.get('cpu_profile') != 'epyc7373x' or trials != expected.get(s['strategy'])
-            or not 2.989 <= rate <= 3.111 or low%1000 or high%1000
-            or not 1000000 <= low <= 2000000 or not 2800000 <= high <= 3050000):
-        raise ValueError('invalid EPYC 7373X trace settings')
+    if (s.get('cpu_profile') != profile or trials != expected.get(s['strategy'])
+            or not base*98/100000 <= rate <= base*102/100000 or low%1000 or high%1000
+            or not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000):
+        raise ValueError(f'invalid {profile} trace settings')
     blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate))
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
         raise ValueError('no valid post-request frequency measurements')
@@ -229,7 +233,7 @@ def trace(folder, dest=None):
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
     plt, np = plot_modules()
     blocks = read_trace(folder)
-    milan = s.get('method') == 'epyc7373x_trace_v1'
+    milan = s.get('method') in MILAN_TRACES
     trials = int(s['trials']) if milan else 10
     rate = float(s['tsc_ticks_per_ns']) if milan else TSC_TICKS_PER_NS
     if milan:
@@ -293,7 +297,7 @@ def trace(folder, dest=None):
     from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
     for stem, (key, label) in zip(stems, metrics):
         fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
-        model = 'EPYC 7373X' if milan else 'Request response'
+        model = 'EPYC '+s['cpu_profile'][4:].upper() if milan else 'Request response'
         fig.suptitle(f'{model}    |    {start:g} → {target:g} MHz    ·    CPU 2    ·    n = {trials}', weight='bold')
         values = np.array([r[key] if r[key] != '' else np.nan for r in blocks])
         # Fall back to automatic intervals for a very wide range or test fixtures.
@@ -329,6 +333,9 @@ def trace(folder, dest=None):
         ax.set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
         ax.legend(loc='upper center', bbox_to_anchor=(.5, -.15), ncols=3, markerscale=1.6)
         save_figure(fig, dest, stem, plt)
+    if (folder/'voltage-source.json').is_file():
+        voltage = runpy.run_path(str(Path(__file__).with_name('voltage_trace.py')))
+        voltage['plot_voltage'](folder, dest, plt, save_figure, s)
 
 
 def grid_plot(folder, dest=None, trials=None):
@@ -410,7 +417,7 @@ def main():
             if 'fixed-path' not in folder.name:
                 latency(folder)
                 count += 1
-        elif (folder / 'probe.csv').exists() and settings(folder).get('method') in ('request_trace_v1', 'grid_latency_v1', 'epyc7373x_trace_v1'):
+        elif (folder / 'probe.csv').exists() and settings(folder).get('method') in ('request_trace_v1', 'grid_latency_v1', *MILAN_TRACES):
             trace(folder)
             if settings(folder)['method'] == 'grid_latency_v1':
                 grid_plot(folder)

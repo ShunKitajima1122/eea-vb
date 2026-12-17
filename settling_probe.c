@@ -163,8 +163,10 @@ static void verify_environment(void) {
     if(read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,FTALAT_ONLINE_EXPECTED))
         ftalat_abort("experimental online topology changed");
     const int reduced=!strcmp(FTALAT_ONLINE_EXPECTED,"0,2");
-    if(!reduced && strcmp(FTALAT_ONLINE_EXPECTED,"0-15"))
+    const unsigned count=!strcmp(FTALAT_ONLINE_EXPECTED,"0-23")?24U:16U;
+    if(!reduced && count==16 && strcmp(FTALAT_ONLINE_EXPECTED,"0-15"))
         ftalat_abort("unsupported experimental online topology");
+    const unsigned required=reduced?5U:(1U<<count)-1;
     unsigned seen=0;
 #endif
     if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&g) || !g.gl_pathc)
@@ -173,7 +175,7 @@ static void verify_environment(void) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
 #ifdef FTALAT_ONLINE_EXPECTED
-        if(id>=16 || (seen&(1U<<id)))ftalat_abort("unexpected experimental policy");
+        if(id>=count || (seen&(1U<<id)))ftalat_abort("unexpected experimental policy");
         seen|=1U<<id;
         /* Inactive policy attributes may return EOF or a kernel error. Decide
            membership from the already verified online topology, not by reading
@@ -195,7 +197,7 @@ static void verify_environment(void) {
     }
     globfree(&g);
 #ifdef FTALAT_ONLINE_EXPECTED
-    if((seen&(reduced?5U:65535U))!=(reduced?5U:65535U))
+    if((seen&required)!=required)
         ftalat_abort("active experimental policy missing");
 #endif
     if(sched_getcpu()!=(int)cpu)ftalat_abort("diagnostic CPU affinity changed");

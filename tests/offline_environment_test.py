@@ -119,5 +119,19 @@ int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verif
     (policies/'hidden-target').rename(policies/'policy2')
     write(sysroot/'online', '0-15\n')
     check('0-15', 'active experimental policy missing')
+    write(sysroot/'online','0-23\n')
+    for cpu in range(1,24):
+        if cpu==2:
+            continue
+        policy=policies/f'policy{cpu}'
+        policy.mkdir()
+        for attr in ('scaling_governor','scaling_setspeed','boost'):
+            write(policy/attr,(policies/'policy0'/attr).read_text())
+        write(policy/'affected_cpus',str(cpu)+'\n')
+    check('0-23')
+    write(policy/'affected_cpus','22 23\n')
+    check('0-23','active policy CPU membership changed')
+    policy.rename(policies/'hidden-policy23')
+    check('0-23','active experimental policy missing')
 
 print('PASS: actual offline environment validator skips EOF/unreadable/absent inactive policies; active policies, topology and Boost remain required')

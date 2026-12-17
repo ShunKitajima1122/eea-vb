@@ -6,14 +6,17 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
 profile=epyc9175f
+cpu_count=16
+base_mhz=3050
 policy_trace=0
 global_trace=0
 allow_global=0
 latency=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x ]];then
+if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p ]];then
  profile=${1#--}
+ if [[ $profile == epyc7443p ]];then cpu_count=24;base_mhz=2850;fi
  shift
  if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
  if [[ ${1:-} != --latency-only* ]];then
@@ -26,22 +29,23 @@ if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x ]];then
     *) die 'EPYC 9175F: expected --trace-20ms or --latency-only mode' ;;
    esac
   else
-   ((!allow_global)) || die 'EPYC 7373X 20 ms traces only change policy2; omit --allow-global'
+   ((!allow_global)) || die "$profile 20 ms traces only change policy2; omit --allow-global"
    policy_trace=1
    case "${1:-}:$#" in
     --trace-20ms-check:1) ;;
     --trace-20ms:3) [[ -n $2 ]] || die 'Pilot directory required' ;;
     --trace-20ms:2|--trace-20ms-pilot:2)
+     [[ $1 == --trace-20ms-pilot || $profile == epyc7373x ]] || die 'Pilot directory required'
      [[ $1 != --trace-20ms-pilot ]] || trace_trials=2
      set -- "$1" "" "$2" ;;
-    *) die 'EPYC 7373X: expected --trace-20ms or --latency-only mode' ;;
+    *) die "$profile: expected --trace-20ms or --latency-only mode" ;;
    esac
   fi
  fi
 fi
 check_msr_devices(){
  local i
- for i in {0..15};do
+ for ((i=0;i<cpu_count;i++));do
   [[ -c /dev/cpu/$i/msr ]] || die "Missing /dev/cpu/$i/msr"
  done
 }
@@ -52,16 +56,16 @@ sweep_preflight(){
   echo 'EPYC 9175F: endpoints_khz=1500000,2800000 scope=all background_khz=1500000 Boost=off during measurement'
  elif ((policy_trace));then
   local selected
-  selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x-trace /sys/devices/system/cpu) || die 'CPU2 preflight failed'
+  selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile-trace" /sys/devices/system/cpu) || die 'CPU2 preflight failed'
   [[ $selected == "${levels:-$selected}" ]] || die 'CPU2 endpoints changed'
   levels=$selected
-  echo "EPYC 7373X: endpoints_khz=$levels scope=policy2 Boost=unchanged socket=1 cores=16 SMT=off"
+  echo "$profile: endpoints_khz=$levels scope=policy2 Boost=unchanged socket=1 cores=$cpu_count SMT=off"
  elif ((latency));then
   local selected
   selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
   levels=$selected
-  if [[ $profile == epyc7373x ]];then level_args=("$levels");fi
+  if [[ $profile != epyc9175f ]];then level_args=("$levels");fi
   BACKGROUND=${levels%%,*}
   check_msr_devices
   echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
@@ -77,6 +81,9 @@ if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 || $global_t
  sweep_preflight
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
+ if ((global_trace || policy_trace));then
+  python3 -I -B "$ROOT/voltage_trace.py" source
+ fi
  if [[ $1 == --trace-20ms-pilot ]];then
   bash "$ROOT/experiment_background_low.sh" --check "$2"
   grep -q '^STATIC_CHECK pass=1;' "$2/helper.log" &&
@@ -89,7 +96,7 @@ if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 || $global_t
   echo 'Read-only checks OK. Normal priority, 20 ms per request.'
  else
   python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
-  echo 'Read-only checks OK. Requires all 16 policies and global Boost off during each batch.'
+  echo "Read-only checks OK. Requires all $cpu_count policies and global Boost off during each batch."
  fi
  exit 0
 fi
@@ -115,9 +122,9 @@ if [[ ${1:-} == --latency-only* ]];then
  case "$1:$#" in
   --latency-only-pilot:2) set -- "$1" "" "$2" ;;
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
-  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
+  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x|--epyc7443p --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
- ((allow_global)) || die 'Latency measurements change all 16 policies and disable global Boost. Use --epyc9175f or --epyc7373x followed by --allow-global in an approved time slot.'
+ ((allow_global)) || die "Latency measurements change all $cpu_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
  latency=1
  program=latency_only
  helper_args=(--no-cycles)
@@ -142,11 +149,11 @@ method=adapted_v9
 if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 || $policy_trace == 1 ]];then
  [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
   die 'Trace experiments require normal scheduling, default background and no detector options'
- [[ $(cat /sys/devices/system/cpu/online) == 0-15 ]] || die 'Expected all 16 CPUs online'
+ [[ $(cat /sys/devices/system/cpu/online) == "0-$((cpu_count-1))" ]] || die "Expected all $cpu_count CPUs online"
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)' ||
   die 'CPU2 and a separate control CPU must be available'
  TRACE=1;methods=("${1#--}");method=request_trace_v1
- if ((policy_trace));then method=epyc7373x_trace_v1; fi
+ if ((policy_trace));then method=${profile}_trace_v1; fi
  if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
  if [[ $1 == --grid-sweep* ]];then GRID=1;SWEEP=1;method=grid_sweep_v1;fi
  if ((latency));then SWEEP=1;method=latency_only_v1;fi
@@ -209,30 +216,37 @@ fi
 gcc --version > "$OUT/compiler.txt";sha256sum "$OUT/$program" "$HELPER" > "$OUT/binaries.sha256"
 if ((!latency)) && command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/adapted_ftalat.disassembly.txt";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
+record_voltage=0
 if [[ $1 == --trace-20ms || $1 == --trace-20ms-pilot ]];then
- cp -- "$ROOT/EPYC-20MS-ja.md" "$OUT/"
+ record_voltage=1
+ cp -- "$ROOT/EPYC-20MS-ja.md" "$ROOT/voltage_trace.py" "$OUT/"
+ python3 -I -B "$ROOT/voltage_trace.py" source > "$OUT/voltage-source.json"
+ cat "$OUT/voltage-source.json"
 fi
 if ((policy_trace)) && [[ -n $2 ]];then
  cmp -s "$2/identity.txt" "$OUT/identity.txt" &&
+  cmp -s "$2/voltage-source.json" "$OUT/voltage-source.json" &&
   cmp -s "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" &&
   cmp -s "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" &&
   grep -qx 'state=complete' "$2/comparison-status.txt" &&
-  grep -qx 'method=epyc7373x_trace_v1' "$2/comparison-status.txt" ||
-   die 'A completed 7373X pilot from this source, boot and CPU configuration is required'
+  grep -qx "method=$method" "$2/comparison-status.txt" ||
+   die "A completed $profile pilot from this source, boot and CPU configuration is required"
  for direction in forward reverse;do
   previous=$2/trace-20ms-pilot/$direction
   start=${levels##*,};target=${levels%%,*}
   if [[ $direction == reverse ]];then start=${levels%%,*};target=${levels##*,};fi
   grep -qx 'strategy=trace-20ms-pilot' "$previous/settings.txt" &&
-   grep -qx 'method=epyc7373x_trace_v1' "$previous/settings.txt" &&
+   grep -qx "method=$method" "$previous/settings.txt" &&
    grep -qx "start_khz=$start" "$previous/settings.txt" &&
    grep -qx "target_khz=$target" "$previous/settings.txt" &&
    grep -qx 'state=complete' "$previous/measurement-status.txt" &&
    grep -qx "TRACE_COMPLETE trials=2 start_khz=$start target_khz=$target duration_us=20000" "$previous/helper.log" &&
    grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$previous/helper.log" &&
    cmp -s "$previous/after/cpufreq.txt" "$OUT/before/cpufreq.txt" &&
+   cmp -s "$previous/voltage-source.json" "$OUT/voltage-source.json" &&
    python3 -I -B "$ROOT/plot_results.py" --validate "$previous" ||
-    die "Incomplete 7373X pilot or restoration failure: $previous"
+    die "Incomplete $profile pilot or restoration failure: $previous"
+  python3 -I -B "$ROOT/voltage_trace.py" verify "$previous"
  done
 fi
 if ((latency));then
@@ -245,8 +259,8 @@ duration=20000;warmup=30000;total=10;window_key=trace_us
 if ((latency));then window_key=timeout_us;fi
 if ((TRACE));then
  rate_ns=4.2
- if [[ $profile == epyc7373x ]];then
-  rate_ns=$(awk -v t="$ticks" 'BEGIN{if(!(t>=2989 && t<=3111))exit 1;printf "%.9f",t/1000}') || die 'Expected 3050 ticks/us within 2%'
+ if [[ $profile != epyc9175f ]];then
+  rate_ns=$(awk -v t="$ticks" -v b="$base_mhz" 'BEGIN{if(!(t>=b*.98 && t<=b*1.02))exit 1;printf "%.9f",t/1000}') || die "Expected $base_mhz ticks/us within 2%"
  else
   awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
  fi
@@ -267,7 +281,7 @@ if ((TRACE));then
   if ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\n' "$profile" "$levels" >> "$OUT/settings.txt"
   fi
-  if [[ $profile == epyc7373x ]];then
+  if [[ $profile != epyc9175f ]];then
    printf 'quantum=observed_only\nband_reference_mhz=100\n' >> "$OUT/settings.txt"
   else
    printf 'expected_q=42\ntimebase_mhz=100\n' >> "$OUT/settings.txt"
@@ -337,7 +351,7 @@ for strategy in "${methods[@]}";do
    child_args+=("$profile")
   elif ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
-   if [[ $profile == epyc7373x ]];then child_args+=("$profile" "$levels" "$ticks");fi
+   if [[ $profile != epyc9175f ]];then child_args+=("$profile" "$levels" "$ticks");fi
   fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then
@@ -351,7 +365,12 @@ for strategy in "${methods[@]}";do
   rc=0
   raw=probe.csv
   if ((latency));then raw=latency.csv;fi
-  sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" "${scope_args[@]}" \
+  monitor=()
+  if ((record_voltage));then
+   cp -- "$OUT/voltage-source.json" "$dir/"
+   monitor=(python3 -I -B "$ROOT/voltage_trace.py" capture "$dir")
+  fi
+  "${monitor[@]}" sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" "${scope_args[@]}" \
    --rt-priority "$RT" --watch-pid "$$" -- \
    "$OUT/$program" "${child_args[@]}" > "$dir/$raw" 2> "$dir/helper.log" || rc=$?
   cat -- "$dir/helper.log" >&2
@@ -385,6 +404,7 @@ for strategy in "${methods[@]}";do
     elif ((analysis_rc));then die 'Invalid controls or request trace; stop comparison';fi
    else
     bash "$ROOT/plot_results.sh" --offline --validate "$dir"
+    if ((record_voltage));then python3 -I -B "$ROOT/voltage_trace.py" analyze "$dir";fi
    fi
    printf 'state=%s\nmethod=%s\npaper_equivalent=0\n' "$state" "$method" > "$dir/measurement-status.txt"
    printf '%s,%s,%s\n' "$strategy" "$direction" "$state" >> "$OUT/comparison.csv"

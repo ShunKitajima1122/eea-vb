@@ -2,7 +2,8 @@
  * EPYC latency-only experiment. No trace buffer, PMU or thread CPU clock.
  * Reuse the ADD loop, request writer, wall clock and environment checks. */
 #define FTALAT_COMPANION_NO_MAIN
-#define FTALAT_ONLINE_EXPECTED "0-15"
+static const char *latency_online="0-15";
+#define FTALAT_ONLINE_EXPECTED latency_online
 static unsigned background_khz=1500000;
 #define FTALAT_BACKGROUND_REQUEST background_khz
 #include "settling_probe.c"
@@ -154,15 +155,18 @@ static unsigned endpoint(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(argc==7 && !strcmp(argv[4],"epyc7373x")){
+    if(argc==7 && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p"))){
+        int p24=!strcmp(argv[4],"epyc7443p");
+        if(p24)latency_online="0-23";
+        unsigned base=p24?2850:3050;
         char tail;
         if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||
-           levels[0]<1000000 || levels[0]>2000000 || levels[2]<2800000 || levels[2]>3050000 ||
+           levels[0]<1000000 || levels[0]>2000000 || levels[2]<2800000 || levels[2]>base*1000U ||
            levels[1]<levels[0]+200000 || levels[2]<levels[1]+200000 ||
            levels[0]%1000 || levels[1]%1000 || levels[2]%1000)return 2;
         char *end;
         tsc_mhz=strtod(argv[6],&end);
-        if(*end || !isfinite(tsc_mhz) || tsc_mhz<2989 || tsc_mhz>3111)return 2;
+        if(*end || !isfinite(tsc_mhz) || tsc_mhz<base*.98 || tsc_mhz>base*1.02)return 2;
         background_khz=levels[0];
         quantum=0;
     }else if(argc!=4)return 2;

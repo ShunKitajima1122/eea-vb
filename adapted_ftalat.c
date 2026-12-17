@@ -357,7 +357,7 @@ static unsigned sweep_khz(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(argc==5 && !strcmp(argv[4],"epyc7373x") &&
+    if(argc==5 && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p")) &&
        (!strcmp(argv[1],"trace-20ms") || !strcmp(argv[1],"trace-20ms-pilot"))) {
         unsigned f[2];
         for(int i=0;i<2;i++) {
@@ -367,7 +367,8 @@ int main(int argc,char **argv) {
             if(f[i]%1000)return 2;
         }
         unsigned low=f[0]<f[1]?f[0]:f[1], high=f[0]<f[1]?f[1]:f[0];
-        if(low<1000000 || low>2000000 || high<2800000 || high>3050000)return 2;
+        unsigned ceiling=!strcmp(argv[4],"epyc7443p")?2850000:3050000;
+        if(low<1000000 || low>2000000 || high<2800000 || high>ceiling)return 2;
         policy_trace=1;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
         return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-20ms")?TRIALS:2U,0);

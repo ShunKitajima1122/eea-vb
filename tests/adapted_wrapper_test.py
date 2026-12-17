@@ -74,7 +74,7 @@ exec "$@"
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
 if [[ ${TEST_POLICY:-0} == 1 ]];then
- export ADAPTED_TEST_CASE=17
+ export ADAPTED_TEST_CASE=${TEST_TRACE_CASE:-17}
  exec "$TEST_BASE/../pilot" "$@"
 fi
 if [[ $1 == grid-sweep* ]];then
@@ -109,6 +109,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
+    (base/'voltage_trace.py').write_text((root/'voltage_trace.py').read_text().replace('/sys/class/hwmon',str(base/'hwmon')))
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
     text=text.replace('/proc/sys/kernel/random/boot_id',str(base/'boot_id')).replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
@@ -126,7 +127,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (checkdir/'exit-status.txt').write_text('0\n')
     (checkdir/'helper.log').write_text('STATIC_CHECK pass=1; test\nBOOST_RESTORATION errors=0\nHELPER_RESTORATION errors=0 child_status=0\n')
     (checkdir/'msr-check.txt').write_text('MSR_STATIC_CHECK pass=1 reference_khz=4200000\n')
-    env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_BASE=str(base),TEST_FIXTURES=str(fixtures))
+    env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_BASE=str(base),TEST_FIXTURES=str(fixtures),EPYC_VOLTAGE='auto')
     def run(name,mode='--compare',**extra):
         return subprocess.run(['bash',str(wrapper),mode,str(checkdir),str(base/name)],env=dict(env,**extra),capture_output=True,text=True,timeout=30)
     def dual(name,rt,observed):
@@ -276,7 +277,7 @@ cp -R "$TEST_BASE/check" "$2"
             assert 'cpu_profile='+profile in fields and 'levels_khz='+levels in fields
         for path in folder.glob('*-to-*/grid-histogram.svg'):
             assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
-    for model in ('--epyc9175f','--epyc7373x'):
+    for model in ('--epyc9175f','--epyc7373x','--epyc7443p'):
         for command in [('--latency-only-pilot',short),('--latency-only',short,base/'blocked')]:
             p=latency(model,*command)
             assert p.returncode and '--allow-global' in p.stderr
@@ -420,3 +421,54 @@ cp -R "$TEST_BASE/check" "$2"
         check_latency_output(folder,'epyc7373x','1600000,2450000,3050000')
     assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
     print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 6000 latency trials')
+
+    def p24(*args, **flags):
+        return latency('--epyc7443p',*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
+                       TEST_BACKGROUND='1500000',TEST_TRACE_CASE='19'),**flags))
+    assert p24('--latency-only-check').returncode
+    (base/'cpuinfo').write_text((base/'cpuinfo').read_text().replace('7373X 16','7443P 24'))
+    assert p24('--trace-20ms-check').returncode
+    (sysroot/'online').write_text('0-23')
+    import shutil
+    for i in range(16,24):
+        p=sysroot/f'cpufreq/policy{i}'
+        shutil.copytree(policy,p)
+        cpu=sysroot/f'cpu{i}'
+        (cpu/'topology').mkdir(parents=True)
+        (cpu/'cpufreq').symlink_to(p)
+        (cpu/'topology/physical_package_id').write_text('0')
+        for attr in ('thread_siblings_list','core_id'):
+            (cpu/'topology'/attr).write_text(str(i))
+        for attr in ('related_cpus','affected_cpus','freqdomain_cpus'):
+            (p/attr).write_text(str(i))
+    for path in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
+        path.write_text('2851000 2850000 2200000 1500000')
+    assert '1500000,2200000,2850000' in p24('--latency-only-check').stdout
+    (p/'related_cpus').write_text('22 23')
+    assert p24('--latency-only-check').returncode
+    (p/'related_cpus').write_text('23')
+    assert '1500000,2850000 scope=policy2' in p24('--trace-20ms-check').stdout
+    assert p24('--trace-20ms-check',EPYC_VOLTAGE='required').returncode
+    assert p24('--allow-global','--trace-20ms-pilot',base/'unexpected').returncode
+    calls=(base/'called').read_text()
+    assert p24('--allow-global','--latency-only',pilot,base/'foreign24').returncode
+    assert p24('--trace-20ms-pilot',base/'wrong-rate24',TEST_RATE='3050').returncode
+    assert calls==(base/'called').read_text()
+    for mode,prior in [('trace-20ms-pilot',[]),('trace-20ms',[base/'trace-20ms-pilot'])]:
+        dest=base/mode
+        result=p24('--'+mode,*prior,dest,TEST_POLICY='1')
+        assert result.returncode==0,(result.stdout,result.stderr)
+        for side in ('forward','reverse'):
+            folder=dest/mode/side
+            assert 'EPYC 7443P' in (folder/'trace-frequency.svg').read_text()
+            assert 'unavailable' in (folder/'voltage-status.json').read_text()
+            assert 'tsc_ticks_per_ns=2.849900000' in (folder/'settings.txt').read_text()
+    pilot=base/'pilot24'
+    for dest,cmd in [(pilot,['--latency-only-pilot']), (base/'full24',['--latency-only',pilot])]:
+        result=p24('--allow-global',*cmd,dest)
+        assert result.returncode==0,(result.stdout,result.stderr)
+        check_latency_output(dest,'epyc7443p','1500000,2200000,2850000')
+        with (dest/'difference-summary.csv').open() as stream:
+            rows=list(csv.DictReader(stream))
+        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot else 1000) for row in rows)
+    print('PASS: EPYC 7443P 24 policies, both 20 ms directions and six latency pairs')

@@ -84,10 +84,19 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     if((quantum && !c->adjacent) || c->count<90)ftalat_abort("invalid latency controls");
     qsort(c->means,c->count,sizeof(double),cmp_double);
     double d=(c->means[(c->count-1)/2]+c->means[c->count/2])/2;
-    /* Independent plausibility guard for this 1024-ADD sequence at the selected TSC rate.
-     * Stable values at a wrong endpoint must not define their own good band. */
-    if(fabs(d*(khz/1000.)/(1080.*tsc_mhz)-1)>.05)ftalat_abort("implausible fixed ADD duration");
+    /* Record the core cycles implied by the requested frequency before any
+     * plausibility decision, so a rejected endpoint still leaves its value. */
+    double cycles=d*(khz/1000.)/tsc_mhz;
+    fprintf(stderr,"LATENCY_FIXED khz=%u median_ticks=%.6f usable=%u tsc_mhz=%.9f cycles=%.3f expected_cycles=1080 ratio=%.6f min=%.6f max=%.6f\n",
+            khz,d,c->count,tsc_mhz,cycles,cycles/1080.,c->means[0],c->means[c->count-1]);
     return d;
+}
+
+/* Independent plausibility guard for this 1024-ADD sequence at the selected TSC rate.
+ * Stable values at a wrong endpoint must not define their own good band.
+ * Checked after both endpoints are logged. */
+static int plausible(unsigned khz,double d) {
+    return fabs(d*(khz/1000.)/(1080.*tsc_mhz)-1)<=.05;
 }
 
 static struct band make_band(unsigned khz,double d,double slope,const struct fixed *c) {
@@ -182,6 +191,7 @@ int main(int argc,char **argv) {
     struct fixed ctrl[2]={0};
     double dl=latency_calibrate(low,&ctrl[0]);
     double dh=latency_calibrate(high,&ctrl[1]);
+    if(!plausible(low,dl) || !plausible(high,dh))ftalat_abort("implausible fixed ADD duration");
     double slope=(dl-dh)/(1000./low-1000./high);
     if(slope<=0)ftalat_abort("invalid endpoint order");
     struct band l=make_band(low,dl,slope,&ctrl[0]);

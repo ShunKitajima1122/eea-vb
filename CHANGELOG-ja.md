@@ -2,6 +2,12 @@
 
 現行の実行方法はOPERATIONS、測定仕様はMETHODSに集約した。ここにある旧条件を、現行条件の成功と読み替えない。
 
+## 遅延専用実験の端点校正に診断出力を追加 / 2026-12-17
+
+- EPYC 7443P（wce31）の予備測定で、最初の方向（2.1 → 1.5 GHz）の端点校正が `implausible fixed ADD duration` で停止した。復元は `BOOST_RESTORATION errors=0`、`HELPER_RESTORATION errors=0 child_status=1`。停止した端点とΔTSCの中央値は記録されていなかった。
+- `latency_only.c` は各端点の校正後、判定の前に `LATENCY_FIXED khz=… median_ticks=… usable=… tsc_mhz=… cycles=… expected_cycles=1080 ratio=… min=… max=…` を `helper.log` に出力する。妥当性判定は両端点の記録後に行い、基準値1,080と許容幅±5%は変更していない。
+- `tests/latency_only_test.py` に、片方の端点だけ外れる場合に両端点が記録されてから停止するケースを追加した。
+
 ## 対象論文の出典を追記 / 2026-12-13
 
 - README、METHODSに対象論文（R. Schöne et al., IEEE CLUSTER 2021、IEEE Xplore 9556102）を追記した。コードと判定は変更していない。

@@ -34,6 +34,7 @@ static unsigned long loop(void){
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
     if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
     unsigned long d=khz==1500000?3024:khz==2800000?1596:1092;
+    if(!strcmp(scenario,"slow") && khz==1500000)d=3528;
     if(!strcmp(scenario,"badq"))return d+1;
     if(!strcmp(scenario,"flat"))return 1596+j%2*42;
     if(requests>2){
@@ -74,4 +75,16 @@ def build_and_check(root, base):
             else:
                 assert r['accepted']=='0' and r['arrival_us']=='' and r['reason']==case
     assert run('badq').returncode and run('flat').returncode
+    def fixed(proc):
+        rows = [dict(kv.split('=', 1) for kv in line.split()[1:])
+                for line in proc.stderr.splitlines() if line.startswith('LATENCY_FIXED ')]
+        return {int(r['khz']): float(r['ratio']) for r in rows}
+    ok = fixed(run('ok'))
+    assert set(ok) == {1500000, 4200000} and all(abs(v - 1) < .03 for v in ok.values()), ok
+    # A rejected endpoint is still logged, and the other endpoint is measured before stopping.
+    slow = run('slow')
+    ratios = fixed(slow)
+    assert slow.returncode and 'implausible fixed ADD duration' in slow.stderr, slow.stderr
+    assert set(ratios) == {1500000, 4200000} and abs(ratios[1500000] - 3528/3024) < .03, ratios
+    assert abs(ratios[4200000] - 1) < .03 and 'LATENCY_CONTROL' not in slow.stderr, slow.stderr
     assert run('ok', '4100000').returncode == run('ok', '1500000').returncode == 2

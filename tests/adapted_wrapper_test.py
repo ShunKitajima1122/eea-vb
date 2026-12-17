@@ -106,7 +106,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC9175F-LATENCY-ja.md','EPYC7373X-LATENCY-ja.md'):
+    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
@@ -269,20 +269,37 @@ cp -R "$TEST_BASE/check" "$2"
                               capture_output=True,text=True,timeout=120)
     short=base/'short'
     called=(base/'called').read_text()
+    def check_latency_output(folder,profile,levels):
+        assert (folder/'EPYC-LATENCY-ja.md').read_bytes()==(root/'EPYC-LATENCY-ja.md').read_bytes()
+        for path in [folder/'identity.txt',folder/'settings.txt',*folder.glob('*-to-*/batch-0/settings.txt')]:
+            fields=path.read_text().splitlines()
+            assert 'cpu_profile='+profile in fields and 'levels_khz='+levels in fields
+        for path in folder.glob('*-to-*/grid-histogram.svg'):
+            assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
+    for model in ('--epyc9175f','--epyc7373x'):
+        for command in [('--latency-only-pilot',short),('--latency-only',short,base/'blocked')]:
+            p=latency(model,*command)
+            assert p.returncode and '--allow-global' in p.stderr
+    assert latency('--latency-only-pilot',short).returncode
     assert latency('--latency-only-check').returncode==0
-    assert latency('--latency-only',pilot,base/'wrong-pilot').returncode
+    assert 'levels_khz=1500000,2800000,4200000' in latency('--epyc9175f','--latency-only-check').stdout
+    def latency9175(*args,**flags):
+        return latency('--epyc9175f','--allow-global',*args,**flags)
+    assert latency9175('--latency-only-check').returncode==0
+    assert latency9175('--latency-only',pilot,base/'wrong-pilot').returncode
     assert (base/'called').read_text()==called
-    p=latency('--latency-only-pilot',short)
+    p=latency9175('--latency-only-pilot',short)
     assert p.returncode==0,(p.stdout,p.stderr)
     assert len(list(short.rglob('latency.csv')))==6
     assert not list(short.rglob('probe.csv')) and not list(short.rglob('trace-*.png'))
     ET.parse(short/'difference-latency.svg')
-    p=latency('--latency-only',short,base/'short-full')
+    p=latency9175('--latency-only',short,base/'short-full')
     assert p.returncode==0,(p.stdout,p.stderr)
     with (base/'short-full/difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
     assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
     for folder,n in [(short,10),(base/'short-full',1000)]:
+        check_latency_output(folder,'epyc9175f','1500000,2800000,4200000')
         assert f'trials_per_condition={n}' in (folder/'settings.txt').read_text().splitlines()
         paths=list(folder.glob('*-to-*/batch-0/latency.csv'))
         assert len(paths)==6
@@ -290,16 +307,21 @@ cp -R "$TEST_BASE/check" "$2"
             assert len(path.read_text().splitlines())==n+1
             ET.parse(path.parent.parent/'grid-histogram.svg')
     called=(base/'called').read_text().count('called')
-    assert latency('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
+    assert latency9175('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
     assert (base/'called').read_text().count('called')==called+1
-    (short/'1500-to-4200/batch-0/latency.csv').write_text('truncated')
-    assert latency('--latency-only',short,base/'truncated').returncode
+    raw=short/'1500-to-4200/batch-0/latency.csv'
+    original=raw.read_bytes()
+    raw.write_text('truncated')
+    assert latency9175('--latency-only',short,base/'truncated').returncode
+    raw.write_bytes(original)
     assert (base/'called').read_text().count('called')==called+1
     print('PASS: latency-only pilot, main, plots and restoration stop')
 
     # Exercise the same shell, detector and plotter with an independent ACPI table.
     def milan(*args, **flags):
         return latency('--epyc7373x',*args,TEST_BACKGROUND='1600000',CASE='milan',**flags)
+    def latency7373(*args,**flags):
+        return milan('--allow-global',*args,**flags)
     assert milan('--latency-only-check').returncode
     assert milan('--trace-20ms-check').returncode
     (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 1\nmodel name : AMD EPYC 7373X 16-Core Processor\n')
@@ -328,8 +350,9 @@ cp -R "$TEST_BASE/check" "$2"
     p=milan('--latency-only-check')
     assert p.returncode==0 and '1600000,2450000,3050000' in p.stdout,(p.stdout,p.stderr)
     called=(base/'called').read_text()
-    assert milan('--latency-only-pilot',base/'bad-rate',TEST_RATE='4200').returncode
-    assert milan('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
+    assert latency7373('--latency-only-check').returncode==0
+    assert latency7373('--latency-only-pilot',base/'bad-rate',TEST_RATE='4200').returncode
+    assert latency7373('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
     assert '1600000,3050000 scope=policy2' in milan('--trace-20ms-check').stdout
     assert trace9175('--trace-20ms-check').returncode
@@ -376,22 +399,24 @@ cp -R "$TEST_BASE/check" "$2"
     print('PASS: shared EPYC 20 ms check, pilot and main, scope, PMU MHz, TSC scale and restoration stop')
     pilot=base/'milan-pilot'
     full=base/'milan-full'
-    p=milan('--latency-only-pilot',pilot,TEST_RATE='3049.8')
+    p=latency7373('--latency-only-pilot',pilot,TEST_RATE='3049.8')
     assert not p.returncode,(p.stdout,p.stderr)
     assert 'background_khz=1600000' in (pilot/'settings.txt').read_text()
     assert 'tsc_ticks_per_ns=3.049800000' in (pilot/'settings.txt').read_text()
     called=(base/'called').read_text()
     tables=list(sysroot.glob('cpufreq/policy*/scaling_available_frequencies'))
     for table in tables:table.write_text('3050000 2500000 1600000')
-    assert milan('--latency-only',pilot,base/'wrong-levels',TEST_RATE='3050').returncode
+    assert latency7373('--latency-only',pilot,base/'wrong-levels',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
     for table in tables:table.write_text('3050000 2450000 1600000')
-    p=milan('--latency-only',pilot,full,TEST_RATE='3050')
+    p=latency7373('--latency-only',pilot,full,TEST_RATE='3050')
     assert not p.returncode,(p.stdout,p.stderr)
     with (full/'difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
     assert len(rows)==6 and all(row['accepted']=='1000' for row in rows)
     assert {float(row['steps']) for row in rows}=={6,8.5,14.5}
     assert len(list(full.glob('*-to-*/grid-histogram.png')))==6
+    for folder in (pilot,full):
+        check_latency_output(folder,'epyc7373x','1600000,2450000,3050000')
     assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
     print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 6000 latency trials')

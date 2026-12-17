@@ -9,41 +9,46 @@ profile=epyc9175f
 policy_trace=0
 global_trace=0
 allow_global=0
+latency=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --epyc9175f ]];then
+if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x ]];then
+ profile=${1#--}
  shift
- global_trace=1
  if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
- case "${1:-}:$#" in
-  --trace-20ms-check:1) ;;
-  --trace-20ms-pilot:2|--trace-20ms:3)
-   ((allow_global)) || die 'EPYC 9175F requires --allow-global for all 16 policies and global Boost off' ;;
-  *) die 'EPYC 9175F: --trace-20ms-check | --allow-global --trace-20ms-pilot NEW_CHECK | --allow-global --trace-20ms PASSED_CHECK NEW_DIRECTORY' ;;
- esac
-elif [[ ${1:-} == --epyc7373x ]];then
- shift
- profile=epyc7373x
- case "${1:-}:$#" in
-  --latency-only*:*) ;;
-  --trace-20ms-check:1) policy_trace=1 ;;
-  --trace-20ms:3)
-   [[ -n $2 ]] || die 'Pilot directory required'
-   policy_trace=1 ;;
-  --trace-20ms:2|--trace-20ms-pilot:2)
+ if [[ ${1:-} != --latency-only* ]];then
+  if [[ $profile == epyc9175f ]];then
+   global_trace=1
+   case "${1:-}:$#" in
+    --trace-20ms-check:1) ;;
+    --trace-20ms-pilot:2|--trace-20ms:3)
+     ((allow_global)) || die 'EPYC 9175F requires --allow-global for all 16 policies and global Boost off' ;;
+    *) die 'EPYC 9175F: expected --trace-20ms or --latency-only mode' ;;
+   esac
+  else
+   ((!allow_global)) || die 'EPYC 7373X 20 ms traces only change policy2; omit --allow-global'
    policy_trace=1
-   [[ $1 != --trace-20ms-pilot ]] || trace_trials=2
-   set -- "$1" "" "$2" ;;
-  *) die 'EPYC 7373X: --trace-20ms-check | --trace-20ms-pilot NEW_DIRECTORY | --trace-20ms [PASSED_CHECK] NEW_DIRECTORY | --latency-only modes' ;;
- esac
+   case "${1:-}:$#" in
+    --trace-20ms-check:1) ;;
+    --trace-20ms:3) [[ -n $2 ]] || die 'Pilot directory required' ;;
+    --trace-20ms:2|--trace-20ms-pilot:2)
+     [[ $1 != --trace-20ms-pilot ]] || trace_trials=2
+     set -- "$1" "" "$2" ;;
+    *) die 'EPYC 7373X: expected --trace-20ms or --latency-only mode' ;;
+   esac
+  fi
+ fi
 fi
+check_msr_devices(){
+ local i
+ for i in {0..15};do
+  [[ -c /dev/cpu/$i/msr ]] || die "Missing /dev/cpu/$i/msr"
+ done
+}
 sweep_preflight(){
  if ((global_trace));then
-  local i
   python3 -I -B "$ROOT/grid_sweep.py" epyc9175f-trace /sys/devices/system/cpu
-  for i in {0..15};do
-   [[ -c /dev/cpu/$i/msr ]] || die "Missing /dev/cpu/$i/msr"
-  done
+  check_msr_devices
   echo 'EPYC 9175F: endpoints_khz=1500000,2800000 scope=all background_khz=1500000 Boost=off during measurement'
  elif ((policy_trace));then
   local selected
@@ -51,14 +56,15 @@ sweep_preflight(){
   [[ $selected == "${levels:-$selected}" ]] || die 'CPU2 endpoints changed'
   levels=$selected
   echo "EPYC 7373X: endpoints_khz=$levels scope=policy2 Boost=unchanged socket=1 cores=16 SMT=off"
- elif [[ $profile == epyc7373x ]];then
+ elif ((latency));then
   local selected
-  selected=$(python3 -I -B "$ROOT/grid_sweep.py" epyc7373x /sys/devices/system/cpu) || die 'EPYC 7373X preflight failed'
+  selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
   levels=$selected
-  level_args=("$levels")
+  if [[ $profile == epyc7373x ]];then level_args=("$levels");fi
   BACKGROUND=${levels%%,*}
-  echo "EPYC 7373X: levels_khz=$levels background_khz=$BACKGROUND socket=1 cores=16 SMT=off"
+  check_msr_devices
+  echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
  else
   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
  fi
@@ -67,6 +73,7 @@ if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 || $global_t
    [[ $global_trace == 1 && $1 == --trace-20ms-pilot ]];then
  ((EUID!=0)) || die 'Run without sudo'
  python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
+ if [[ $1 == --latency-only-check ]];then latency=1;fi
  sweep_preflight
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)'
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
@@ -102,15 +109,15 @@ if [[ ${1:-} == --background-khz ]];then
  BACKGROUND=$2;shift 2
 fi
 SWEEP=0;pilot=''
-latency=0
 program=adapted_ftalat
 helper_args=()
 if [[ ${1:-} == --latency-only* ]];then
  case "$1:$#" in
   --latency-only-pilot:2) set -- "$1" "" "$2" ;;
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
-  *) die 'Usage: bash experiment_adapted.sh --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
+  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
+ ((allow_global)) || die 'Latency measurements change all 16 policies and disable global Boost. Use --epyc9175f or --epyc7373x followed by --allow-global in an approved time slot.'
  latency=1
  program=latency_only
  helper_args=(--no-cycles)
@@ -186,12 +193,9 @@ if ((policy_trace));then
  printf 'cpu_profile=%s\nendpoints_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
  cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$OUT/"
 elif ((latency));then
- if [[ $profile == epyc7373x ]];then
-  printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
-  cp -- "$ROOT/EPYC7373X-LATENCY-ja.md" "$OUT/"
- fi
+ printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
  # TSC-only mode checks both stationary endpoints inside each guarded batch.
- cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC9175F-LATENCY-ja.md" "$OUT/"
+ cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC-LATENCY-ja.md" "$OUT/"
 else
  # Match the RT0 static check separately from the actual pilot settings.
  printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/check-conditions.txt"
@@ -259,10 +263,14 @@ if ((TRACE));then
   python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" "${level_args[@]}" > "$OUT/plan.txt"
   # Plan column four gives the number of trials in each direction.
   total=$(awk 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=6)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
+  printf 'strategy=%s\n' "${1#--}" > "$OUT/settings.txt"
+  if ((latency));then
+   printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\n' "$profile" "$levels" >> "$OUT/settings.txt"
+  fi
   if [[ $profile == epyc7373x ]];then
-   printf 'strategy=%s\ncpu_profile=%s\nlevels_khz=%s\nquantum=observed_only\nband_reference_mhz=100\n' "${1#--}" "$profile" "$levels" > "$OUT/settings.txt"
+   printf 'quantum=observed_only\nband_reference_mhz=100\n' >> "$OUT/settings.txt"
   else
-   printf 'strategy=%s\nexpected_q=42\ntimebase_mhz=100\n' "${1#--}" > "$OUT/settings.txt"
+   printf 'expected_q=42\ntimebase_mhz=100\n' >> "$OUT/settings.txt"
   fi
  fi
  if ((policy_trace));then
@@ -327,9 +335,9 @@ for strategy in "${methods[@]}";do
   if ((policy_trace));then
    printf 'cpu_profile=%s\ntrials=%s\ntsc_ticks_per_ns=%s\n' "$profile" "$n" "$rate_ns" >> "$dir/settings.txt"
    child_args+=("$profile")
-  elif [[ $profile == epyc7373x ]];then
+  elif ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
-   child_args+=("$profile" "$levels" "$ticks")
+   if [[ $profile == epyc7373x ]];then child_args+=("$profile" "$levels" "$ticks");fi
   fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then

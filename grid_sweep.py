@@ -37,6 +37,8 @@ def milan_levels(text):
 def pairs_for(cfg):
     model = cfg.get('cpu_profile', 'epyc9175f')
     if model == 'epyc9175f':
+        if 'levels_khz' in cfg and cfg['levels_khz'] != ','.join(map(str, DEFAULTS)):
+            raise ValueError('unexpected EPYC 9175F frequencies')
         return PAIRS
     if model != 'epyc7373x' or cfg['method'] != 'latency_only_v1':
         raise ValueError('unexpected CPU profile')
@@ -376,9 +378,9 @@ def report(root):
     tasks = list(plan(mode, legacy=legacy, pairs=pairs))
     if sum(n for _, _, _, n in tasks) != len(pairs) * total:
         raise ValueError('unexpected trials per condition')
-    # Keep bin edges and axis limits identical across the six 7373X images.
+    # Use the same bins and axis limits for all six directions of a latency run.
     hist = None
-    if info.get('cpu_profile') == 'epyc7373x':
+    if latency:
         groups = [[float(t['arrival_us']) for t in latency_rows(root/name(a,b)/'batch-0',total)
                    if int(t['accepted'])] for a,b in pairs]
         values = [t for group in groups for t in group]
@@ -429,6 +431,9 @@ if __name__ == '__main__':
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
+    elif action == 'epyc9175f' and not options:
+        preflight(Path(arg))
+        print(','.join(map(str, DEFAULTS)))
     elif action == 'epyc9175f-trace':
         preflight(Path(arg), DEFAULTS[:2])
     elif action == 'pilot':

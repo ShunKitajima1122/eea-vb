@@ -25,6 +25,24 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
 
 
 MILAN = {'epyc7373x': (16, 3050000), 'epyc7443p': (24, 2850000)}
+# Profiles whose latency-only runs also accept SMT on (two threads per core,
+# sibling of CPU i is i+cores, one acpi-cpufreq policy per logical CPU).
+SMT_PROFILES = ('epyc7443p',)
+
+
+def milan_threads(root, profile, policy_only=False):
+    """Return 1 (SMT off or nosmt) or 2 (SMT on) from the online CPU list."""
+    count = MILAN[profile][0]
+    online = (root/'online').read_text().strip()
+    if online == f'0-{count-1}':
+        return 1
+    if online == f'0-{2*count-1}' and profile in SMT_PROFILES:
+        if policy_only:
+            raise ValueError(f'{profile} 20 ms traces change policy2 only and cannot control the online SMT sibling '
+                             f'CPU{2+count}; run them with SMT off')
+        return 2
+    raise ValueError(f'{profile} requires CPUs 0-{count-1} online'
+                     + (f' (or 0-{2*count-1} with SMT on)' if profile in SMT_PROFILES else ''))
 
 
 def milan_levels(text, profile='epyc7373x'):
@@ -50,12 +68,11 @@ def pairs_for(cfg):
 
 def milan_profile(root, policy_only=False, profile='epyc7373x'):
     count, ceiling = MILAN[profile]
-    if (root/'online').read_text().strip() != f'0-{count-1}':
-        raise ValueError(f'{profile} requires CPUs 0-{count-1} online')
+    threads = milan_threads(root, profile, policy_only)
     packages = set()
     cores = set()
     common = None
-    for i in range(count):
+    for i in range(count*threads):
         topo = root/f'cpu{i}/topology'
         packages.add(int((topo/'physical_package_id').read_text()))
         cores.add(int((topo/'core_id').read_text()))
@@ -85,7 +102,7 @@ def milan_profile(root, policy_only=False, profile='epyc7373x'):
     low,high = candidates[0],candidates[-1]
     middle = min(candidates[1:-1],key=lambda v:abs(2*v-low-high))
     text = f'{low},{middle},{high}'
-    preflight(root, milan_levels(text, profile), count=count)
+    preflight(root, milan_levels(text, profile), count=count, threads=threads)
     return text
 
 
@@ -97,28 +114,39 @@ def cpu_set(text):
     return cpus
 
 
-def private_domain(root, i, text):
+def private_domain(root, i, text, core=None):
     """CPU i may share its ACPI frequency domain only with offline CPUs.
 
-    With nosmt, _PSD still lists the disabled SMT sibling (EPYC 7443P: "0 24")."""
+    With nosmt, _PSD still lists the disabled SMT sibling (EPYC 7443P: "0 24").
+    With SMT on, the domain may also hold the online sibling in core."""
     try:
         cpus = cpu_set(text)
-        return i in cpus and all((root/f'cpu{c}/online').read_text().strip() == '0' for c in cpus - {i})
+        return i in cpus and all(c in (core or ()) or (root/f'cpu{c}/online').read_text().strip() == '0'
+                                 for c in cpus - {i})
     except (OSError, ValueError):
         return False
 
 
-def preflight(root, levels=DEFAULTS, count=16, policy_only=False):
-    """Check every affected policy before invoking the existing guardian."""
-    if (root/'online').read_text().strip() != f'0-{count-1}':
-        raise ValueError(f'expected CPUs 0-{count-1} online')
-    for i in ((2,) if policy_only else range(count)):
+def preflight(root, levels=DEFAULTS, count=16, policy_only=False, threads=1):
+    """Check every affected policy before invoking the existing guardian.
+
+    threads=2: CPUs 0..2*count-1 online, CPU i and i+count share one core and
+    each keeps its own policy. The sibling of CPU2 receives the background
+    request like every other non-target CPU."""
+    if (root/'online').read_text().strip() != f'0-{count*threads-1}':
+        raise ValueError(f'expected CPUs 0-{count*threads-1} online')
+    for i in ((2,) if policy_only else range(count*threads)):
         base = root/f'cpu{i}'
         p = root/f'cpufreq/policy{i}'
-        if ((base/'cpufreq').resolve() != p or (base/'topology/thread_siblings_list').read_text().strip() != str(i)
+        core = {i} if threads == 1 else {i % count, i % count + count}
+        try:
+            siblings = cpu_set((base/'topology/thread_siblings_list').read_text())
+        except ValueError:
+            siblings = None
+        if ((base/'cpufreq').resolve() != p or siblings != core
                 or any((p/key).read_text().strip() != str(i)
                        for key in ('affected_cpus', 'related_cpus'))
-                or not private_domain(root, i, (p/'freqdomain_cpus').read_text())
+                or not private_domain(root, i, (p/'freqdomain_cpus').read_text(), core)
                 or (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq'
                 or 'userspace' not in (p/'scaling_available_governors').read_text().split()):
             raise ValueError(f'unexpected CPU topology or driver at {p}')

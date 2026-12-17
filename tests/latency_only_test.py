@@ -88,3 +88,11 @@ def build_and_check(root, base):
     assert set(ratios) == {1500000, 4200000} and abs(ratios[1500000] - 3528/3024) < .03, ratios
     assert abs(ratios[4200000] - 1) < .03 and 'LATENCY_CONTROL' not in slow.stderr, slow.stderr
     assert run('ok', '4100000').returncode == run('ok', '1500000').returncode == 2
+    # SMT on is accepted only as an explicit final argument for EPYC 7443P.
+    def milan24(*extra, profile='epyc7443p'):
+        return subprocess.run([str(binary), 'latency-only-pilot', '1500000', '2850000', profile,
+                               '1500000,2200000,2850000', '2849.9', *extra],
+                              text=True, capture_output=True, env=dict(os.environ, CASE='milan24'), timeout=8)
+    assert milan24().returncode == milan24('smt').returncode == 0
+    assert milan24('nosmt').returncode == milan24('smt', 'smt').returncode == 2
+    assert milan24('smt', profile='epyc7373x').returncode == 2

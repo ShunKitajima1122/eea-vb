@@ -144,5 +144,24 @@ int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verif
     check('0-23','active policy CPU membership changed')
     policy.rename(policies/'hidden-policy23')
     check('0-23','active experimental policy missing')
+    policy=policies/'hidden-policy23'
+    policy.rename(policies/'policy23')
+    write(policies/'policy23'/'affected_cpus','23\n')
+    # EPYC 7443P with SMT on: 48 single-CPU policies, beyond a 32-bit mask.
+    write(sysroot/'online','0-47\n')
+    check('0-47','active experimental policy missing')
+    for cpu in range(24,48):
+        policy=policies/f'policy{cpu}'
+        policy.mkdir()
+        for attr in ('scaling_governor','scaling_setspeed','boost'):
+            write(policy/attr,(policies/'policy0'/attr).read_text())
+        write(policy/'affected_cpus',str(cpu)+'\n')
+    check('0-47')
+    check('0-23','online topology changed')
+    write(policies/'policy26'/'scaling_setspeed','2800000\n')
+    check('0-47','diagnostic policy governor/request/Boost changed')
+    write(policies/'policy26'/'scaling_setspeed','1500000\n')
+    policies.joinpath('policy47').rename(policies/'hidden-policy47')
+    check('0-47','active experimental policy missing')
 
 print('PASS: actual offline environment validator skips EOF/unreadable/absent inactive policies; active policies, topology and Boost remain required')

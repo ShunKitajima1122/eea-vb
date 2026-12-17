@@ -53,6 +53,7 @@ echo "MEASUREMENT uid=1000 euid=1000 cpu=2 scheduler=$((rt>0)) priority=${OBSERV
 echo called >> "$TEST_BASE/called"
 while [[ $1 != -- ]];do shift;done
 shift
+printf '%s\n' "${*:2}" >> "$TEST_BASE/child-args"
 "$@";rc=$?
 if [[ ${TEST_POLICY:-0} != 1 ]];then echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2;fi
 echo "HELPER_RESTORATION errors=${TEST_POLICY_FAIL:-0} child_status=$rc" >&2
@@ -485,3 +486,56 @@ cp -R "$TEST_BASE/check" "$2"
             rows=list(csv.DictReader(stream))
         assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot else 1000) for row in rows)
     print('PASS: EPYC 7443P 24 policies, both 20 ms directions and six latency pairs')
+
+    # EPYC 7443P with SMT on: CPUs 0-47, sibling of CPU n is n+24, one policy per CPU.
+    for i in range(48):
+        c=i%24
+        cpu=sysroot/f'cpu{i}'
+        p=sysroot/f'cpufreq/policy{i}'
+        if i>=24:
+            shutil.copytree(sysroot/'cpufreq/policy23',p)
+            (cpu/'topology').mkdir(parents=True)
+            (cpu/'cpufreq').symlink_to(p)
+            (cpu/'topology/physical_package_id').write_text('0')
+            (cpu/'topology/core_id').write_text(str(c))
+            for attr in ('related_cpus','affected_cpus'):
+                (p/attr).write_text(str(i))
+            (cpu/'online').write_text('1\n')
+        (cpu/'topology/thread_siblings_list').write_text(f'{c},{c+24}\n')
+        (p/'freqdomain_cpus').write_text(f'{c} {c+24}\n')
+    (sysroot/'online').write_text('0-47')
+    smt=p24('--allow-global','--latency-only-check')
+    assert smt.returncode==0,(smt.stdout,smt.stderr)
+    assert 'SMT=on online=0-47 policies=48 CPU2_sibling=CPU26 sibling_request_khz=1500000' in smt.stdout
+    assert 'Requires all 48 policies' in smt.stdout and '1500000,2200000,2850000' in smt.stdout
+    trace=p24('--trace-20ms-check')
+    assert trace.returncode and 'SMT sibling' in trace.stderr,(trace.stdout,trace.stderr)
+    calls=(base/'called').read_text()
+    assert p24('--trace-20ms-pilot',base/'smt-trace').returncode
+    # A pilot recorded with nosmt cannot be continued with SMT on.
+    assert p24('--allow-global','--latency-only',pilot,base/'smt-from-nosmt').returncode
+    assert calls==(base/'called').read_text()
+    for path,bad in [(sysroot/'cpu26/topology/thread_siblings_list','26\n'),
+                     (sysroot/'cpufreq/policy26/related_cpus','2 26\n'),
+                     (sysroot/'cpufreq/policy2/freqdomain_cpus','2 26 27\n'),
+                     (sysroot/'online','0-46')]:
+        original=path.read_text()
+        path.write_text(bad)
+        assert p24('--allow-global','--latency-only-check').returncode,path
+        path.write_text(original)
+    pilot48=base/'pilot48'
+    args_before=len((base/'child-args').read_text().splitlines())
+    for dest,cmd in [(pilot48,['--latency-only-pilot']), (base/'full48',['--latency-only',pilot48])]:
+        result=p24('--allow-global',*cmd,dest)
+        assert result.returncode==0,(result.stdout,result.stderr)
+        check_latency_output(dest,'epyc7443p','1500000,2200000,2850000')
+        for path in (dest/'identity.txt',dest/'settings.txt'):
+            fields=path.read_text().splitlines()
+            assert 'online_cpus=0-47' in fields and 'smt=on' in fields,path
+        with (dest/'difference-summary.csv').open() as stream:
+            rows=list(csv.DictReader(stream))
+        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot48 else 1000) for row in rows)
+    child=(base/'child-args').read_text().splitlines()[args_before:]
+    assert len(child)==12 and all(line.endswith(' epyc7443p 1500000,2200000,2850000 2849.9 smt') for line in child),child
+    assert all('smt=off' in (folder/'identity.txt').read_text() for folder in (pilot,base/'full24'))
+    print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, no 20 ms trace, no nosmt pilot reuse')

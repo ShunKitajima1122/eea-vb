@@ -4,7 +4,7 @@ CPU2で高域から低域（forward）、低域から高域（reverse）の順�
 
 | 条件 | EPYC 9175F | EPYC 7373X | EPYC 7443P |
 |---|---|---|---|
-| オンラインCPU | 0～15 | 0～15 | 0～23 |
+| オンラインCPU | 0～15 | 0～15 | 0～23（SMT有効の構成は拒否） |
 | 方式 | `request_trace_v1` | `epyc7373x_trace_v1` | `epyc7443p_trace_v1` |
 | 要求値 | 1.5 ↔ 2.8 GHz | CPU2のACPI表から選択。例 1.5 ↔ 3.05 GHz | CPU2のACPI表から選択。例 1.5 ↔ 2.85 GHz |
 | 変更範囲 | 全16 policyをuserspaceに変更。非対象15 CPUに1.5 GHzを要求し、全体のBoostを一時無効化 | policy2だけをuserspaceに変更。他CPUとBoostは現状維持 | policy2だけをuserspaceに変更。他CPUとBoostは現状維持 |

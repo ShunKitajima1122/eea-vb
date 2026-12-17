@@ -164,9 +164,14 @@ static unsigned endpoint(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(argc==7 && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p"))){
+    if((argc==7 || argc==8) && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p"))){
         int p24=!strcmp(argv[4],"epyc7443p");
         if(p24)latency_online="0-23";
+        /* EPYC 7443P with SMT on: CPUs 0-47 online, sibling of CPU n is n+24. */
+        if(argc==8){
+            if(!p24 || strcmp(argv[7],"smt"))return 2;
+            latency_online="0-47";
+        }
         unsigned base=p24?2850:3050;
         char tail;
         if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||

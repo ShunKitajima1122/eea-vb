@@ -43,9 +43,18 @@ if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p ]]
   fi
  fi
 fi
+# EPYC 7443P latency runs also accept SMT on: CPUs 0-47 online, sibling of
+# CPU n is n+24 and every logical CPU keeps its own policy. Other modes and
+# models keep one thread per core (SMT off in firmware or nosmt).
+threads=1
+if [[ $profile == epyc7443p && $(cat /sys/devices/system/cpu/online) == "0-$((2*cpu_count-1))" ]];then threads=2;fi
+online_count=$((cpu_count*threads))
+sibling2=''
+if ((threads==2));then sibling2=$((2+cpu_count));fi
+smt_state=off;((threads==1)) || smt_state=on
 check_msr_devices(){
  local i
- for ((i=0;i<cpu_count;i++));do
+ for ((i=0;i<online_count;i++));do
   [[ -c /dev/cpu/$i/msr ]] || die "Missing /dev/cpu/$i/msr"
  done
 }
@@ -69,6 +78,7 @@ sweep_preflight(){
   BACKGROUND=${levels%%,*}
   check_msr_devices
   echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
+  if ((threads==2));then echo "$profile: SMT=on online=0-$((online_count-1)) policies=$online_count CPU2_sibling=CPU$sibling2 sibling_request_khz=$BACKGROUND";fi
  else
   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
  fi
@@ -96,7 +106,7 @@ if [[ $# == 1 && ( $1 == --latency-only-check || $policy_trace == 1 || $global_t
   echo 'Read-only checks OK. Normal priority, 20 ms per request.'
  else
   python3 -I -B "$ROOT/grid_sweep.py" plan latency-only "${level_args[@]}"
-  echo "Read-only checks OK. Requires all $cpu_count policies and global Boost off during each batch."
+  echo "Read-only checks OK. Requires all $online_count policies and global Boost off during each batch."
  fi
  exit 0
 fi
@@ -124,7 +134,7 @@ if [[ ${1:-} == --latency-only* ]];then
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
   *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x|--epyc7443p --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
- ((allow_global)) || die "Latency measurements change all $cpu_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
+ ((allow_global)) || die "Latency measurements change all $online_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
  latency=1
  program=latency_only
  helper_args=(--no-cycles)
@@ -149,7 +159,8 @@ method=adapted_v9
 if [[ $1 == --trace-20ms || $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 || $policy_trace == 1 ]];then
  [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
   die 'Trace experiments require normal scheduling, default background and no detector options'
- [[ $(cat /sys/devices/system/cpu/online) == "0-$((cpu_count-1))" ]] || die "Expected all $cpu_count CPUs online"
+ [[ $(cat /sys/devices/system/cpu/online) == "0-$((online_count-1))" ]] || die "Expected all $online_count CPUs online"
+ ((threads==1 || latency)) || die "$profile with SMT on is supported only for latency-only runs"
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2} else 1)' ||
   die 'CPU2 and a separate control CPU must be available'
  TRACE=1;methods=("${1#--}");method=request_trace_v1
@@ -166,12 +177,13 @@ bash "$ROOT/plot_results.sh" --check
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
 # With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
+# With SMT on, that sibling is online and has its own policy (background request).
 read -ra domain < /sys/devices/system/cpu/cpufreq/policy2/freqdomain_cpus || die 'CPU2 topology changed'
 [[ " ${domain[*]} " == *' 2 '* ]] || die 'CPU2 topology changed'
 for c in "${domain[@]}";do
- [[ $c == 2 ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
+ [[ $c == 2 || ( -n $sibling2 && $c == "$sibling2" ) ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
 done
-[[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == 2 ]] || die 'SMT topology changed'
+[[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == "2${sibling2:+,$sibling2}" ]] || die 'SMT topology changed'
 if ((RT));then
  [[ $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires EPYC 9175F with 1.5 GHz background'
  runtime=$(cat /proc/sys/kernel/sched_rt_runtime_us)
@@ -206,7 +218,7 @@ if ((policy_trace));then
  printf 'cpu_profile=%s\nendpoints_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
  cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$OUT/"
 elif ((latency));then
- printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$OUT/identity.txt"
+ printf 'cpu_profile=%s\nlevels_khz=%s\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/identity.txt"
  # TSC-only mode checks both stationary endpoints inside each guarded batch.
  cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC-LATENCY-ja.md" "$OUT/"
 else
@@ -285,7 +297,7 @@ if ((TRACE));then
   total=$(awk 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=6)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
   printf 'strategy=%s\n' "${1#--}" > "$OUT/settings.txt"
   if ((latency));then
-   printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\n' "$profile" "$levels" >> "$OUT/settings.txt"
+   printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/settings.txt"
   fi
   if [[ $profile != epyc9175f ]];then
    printf 'quantum=observed_only\nband_reference_mhz=100\n' >> "$OUT/settings.txt"
@@ -358,6 +370,7 @@ for strategy in "${methods[@]}";do
   elif ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
    if [[ $profile != epyc9175f ]];then child_args+=("$profile" "$levels" "$ticks");fi
+   if ((threads==2));then child_args+=(smt);fi
   fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then

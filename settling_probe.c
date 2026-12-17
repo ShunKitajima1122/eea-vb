@@ -180,11 +180,12 @@ static void verify_environment(void) {
     if(read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,FTALAT_ONLINE_EXPECTED))
         ftalat_abort("experimental online topology changed");
     const int reduced=!strcmp(FTALAT_ONLINE_EXPECTED,"0,2");
-    const unsigned count=!strcmp(FTALAT_ONLINE_EXPECTED,"0-23")?24U:16U;
+    /* 0-47: EPYC 7443P with SMT on. Each logical CPU still has its own policy. */
+    const unsigned count=!strcmp(FTALAT_ONLINE_EXPECTED,"0-23")?24U:!strcmp(FTALAT_ONLINE_EXPECTED,"0-47")?48U:16U;
     if(!reduced && count==16 && strcmp(FTALAT_ONLINE_EXPECTED,"0-15"))
         ftalat_abort("unsupported experimental online topology");
-    const unsigned required=reduced?5U:(1U<<count)-1;
-    unsigned seen=0;
+    const unsigned long long required=reduced?5ULL:(1ULL<<count)-1;
+    unsigned long long seen=0;
 #endif
     if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&g) || !g.gl_pathc)
         ftalat_abort("diagnostic policies unavailable");
@@ -192,8 +193,8 @@ static void verify_environment(void) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
 #ifdef FTALAT_ONLINE_EXPECTED
-        if(id>=count || (seen&(1U<<id)))ftalat_abort("unexpected experimental policy");
-        seen|=1U<<id;
+        if(id>=count || (seen&(1ULL<<id)))ftalat_abort("unexpected experimental policy");
+        seen|=1ULL<<id;
         /* Inactive policy attributes may return EOF or a kernel error. Decide
            membership from the already verified online topology, not by reading
            affected_cpus on an offline policy. Preflight requires one CPU/policy. */

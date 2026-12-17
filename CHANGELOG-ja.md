@@ -2,6 +2,12 @@
 
 現行の実行方法はOPERATIONS、測定仕様はMETHODSに集約した。ここにある旧条件を、現行条件の成功と読み替えない。
 
+## EPYC 7443Pの遅延専用実験でSMT有効構成を受け付ける / 2026-12-17
+
+- wce31（EPYC 7443P、`nosmt`）の予備測定で、CPU2の `LATENCY_FIXED` が1.5 GHzと2.1 GHzで同じ中央値（1,092.98 tick、範囲1,091.26～1,094.40）となり、`implausible fixed ADD duration` で停止した。1,080サイクル換算では約2,816 MHzで、要求周波数がCPU2の実行速度に反映されていない。復元はerrors=0。オフラインのSMT相方（CPU26）の要求がコア周波数を決めている可能性を疑い、`nosmt` を外し `amd_pstate=disable` で再測定する方針とした。原因は未確定。
+- 7443Pの遅延専用実験に限り、CPU 0～47がオンラインで、CPU *n* と *n*+24が同じコア、各CPUが独自のpolicyを持つ構成を受け付ける。CPU26を含む非対象の47 CPUに最低値を要求し、`identity.txt`・`settings.txt` に `online_cpus` と `smt` を記録する。予備と本測定でSMTの状態が異なる場合は拒否する。20 ms観測はCPU26を制御できないため、SMT有効の7443Pでは拒否する。
+- `settling_probe.c` の環境検査のpolicy集合を64ビットにし、48 policyを扱えるようにした。`latency_only` は7443P用の末尾引数 `smt` でCPU 0～47を期待する。権限分離ヘルパーは変更していない。
+
 ## 遅延専用実験の端点校正に診断出力を追加 / 2026-12-17
 
 - EPYC 7443P（wce31）の予備測定で、最初の方向（2.1 → 1.5 GHz）の端点校正が `implausible fixed ADD duration` で停止した。復元は `BOOST_RESTORATION errors=0`、`HELPER_RESTORATION errors=0 child_status=1`。停止した端点とΔTSCの中央値は記録されていなかった。

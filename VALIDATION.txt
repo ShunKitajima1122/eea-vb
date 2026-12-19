@@ -1,3 +1,8 @@
+SMT for named EPYC latency and 20 ms profiles / WSL Ubuntu x86-64:
+PASS: both builds, bash run_ftalat.sh --self-test, separate extended C environment checks for 32 and 48 policies, and Bash syntax checks for the runbooks.
+Additional simulated runs for 9175F, 7373X and 9124 with 32 policies each completed the latency pilot and 60,000 main trials, plus all six 20 ms pilot and main directions. The 7443P tests covered 24 and 48 policies. Checked CPU2 siblings 3, 18 and 26, controller and voltage reader placement, inconsistent topology, shared policies, background request changes and rejection of mismatched pilots.
+No privileged installation or physical CPU changes. Verify actual frequency response and sensor availability with fresh hardware pilots.
+
 AMD latency 10,000 trials per direction / WSL Ubuntu x86-64:
 PASS: both adapted builds, 12 grid tests, shell syntax and runbook command checks. Targeted simulated wrapper tests covered 60,000 named-profile trials and 20,000 generic trials, plots, restoration stop, unchanged pilot and 20 ms counts. Checked offline reading of prior 1,000-trial batches. No physical CPU settings changed.
 

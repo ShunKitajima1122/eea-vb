@@ -9,7 +9,7 @@ profile=epyc9175f
 generic=0
 directions=6
 cycles_fd=none
-cpu_count=16
+online_count=16
 base_mhz=3050
 trace20=0
 allow_global=0
@@ -18,7 +18,7 @@ trace_trials=10
 level_args=()
 if [[ ${1:-} == --amd-acpi || ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p || ${1:-} == --epyc9124 ]];then
  profile=${1#--}
- if [[ $profile == epyc7443p ]];then cpu_count=24;base_mhz=2850;fi
+ if [[ $profile == epyc7443p ]];then base_mhz=2850;fi
  if [[ $profile == epyc9124 ]];then base_mhz=3000;fi
  if [[ $profile == amd-acpi ]];then generic=1;fi
  shift
@@ -35,25 +35,10 @@ if [[ ${1:-} == --amd-acpi || ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || 
   trace20=1
  fi
 fi
-# Read the generic topology before checking affinity. Recheck the same plan
-# immediately before each invocation of the guardian.
-amd_plan(){
- python3 -I -B "$ROOT/grid_sweep.py" amd-acpi /sys/devices/system/cpu
-}
-initialize_amd(){
- local sibling
- detected=$(amd_plan) || die 'AMD ACPI preflight failed'
- read -r levels online_count threads sibling sockets topology <<< "$detected"
- if [[ $sibling != -1 ]];then sibling2=$sibling;fi
- if [[ $levels != *,*,* ]];then directions=2;fi
-}
+# Only the latency and 20 ms protocols accept SMT. Older probes keep CPU2 alone.
 threads=1
-if [[ $profile == epyc7443p && $(cat /sys/devices/system/cpu/online) == "0-$((2*cpu_count-1))" ]];then threads=2;fi
-online_count=$((cpu_count*threads))
 sibling2=''
-if ((threads==2));then sibling2=$((2+cpu_count));fi
-if ((generic));then initialize_amd;fi
-smt_state=off;((threads==1)) || smt_state=on
+smt_state=off
 check_msr_devices(){
  local i
  for ((i=0;i<online_count;i++));do
@@ -62,17 +47,17 @@ check_msr_devices(){
 }
 sweep_preflight(){
  if ((latency || trace20));then
-  local selected
-  if ((generic));then
-   selected=$(amd_plan) || die 'AMD ACPI preflight failed'
-   [[ $selected == "$detected" ]] || die 'AMD topology or frequencies changed'
-   selected=$levels
-   echo "AMD sockets=$sockets online=0-$((online_count-1)) policies=$online_count smt=$smt_state CPU2_sibling=${sibling2:-none} directions=$directions"
-  else
-   selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
-  fi
-  [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
-  levels=$selected
+  local selected sibling
+  selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu --topology) ||
+   die "$profile preflight failed"
+  [[ $selected == "${detected:-$selected}" ]] || die 'AMD topology or frequencies changed'
+  detected=$selected
+  read -r levels online_count threads sibling sockets topology <<< "$detected"
+  if [[ $sibling != -1 ]];then sibling2=$sibling;fi
+  if ((threads==2));then smt_state=on;fi
+  if [[ $levels != *,*,* ]];then directions=2;fi
+  echo "AMD sockets=$sockets online=0-$((online_count-1)) policies=$online_count smt=$smt_state CPU2_sibling=${sibling2:-none} directions=$directions"
+  check_affinity
   level_args=("$levels" "$profile")
   BACKGROUND=${levels%%,*}
   check_msr_devices
@@ -91,7 +76,6 @@ if [[ $# == 1 && ( $1 == --latency-only-check || $trace20 == 1 ) ]];then
  python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
  if [[ $1 == --latency-only-check ]];then latency=1;fi
  sweep_preflight
- check_affinity
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
  if ((trace20));then
   python3 -I -B "$ROOT/voltage_trace.py" source
@@ -127,7 +111,7 @@ if [[ ${1:-} == --latency-only* ]];then
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
   *) die 'Usage: bash experiment_adapted.sh --amd-acpi|--epyc9175f|--epyc7373x|--epyc7443p|--epyc9124 --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
- ((allow_global)) || die "Latency measurements change all $online_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
+ ((allow_global)) || die "Latency measurements change all policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
  latency=1
  program=latency_only
  helper_args=(--no-cycles)
@@ -154,8 +138,10 @@ method=adapted_v9
 if [[ $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 || $trace20 == 1 ]];then
  [[ $RT == 0 && $BACKGROUND == 1500000 && ${#median_args[@]} == 0 ]] ||
   die 'Trace experiments require normal scheduling, default background and no detector options'
- [[ $(cat /sys/devices/system/cpu/online) == "0-$((online_count-1))" ]] || die "Expected all $online_count CPUs online"
- check_affinity
+ if ((!latency && !trace20));then
+  [[ $(cat /sys/devices/system/cpu/online) == "0-15" ]] || die "Expected all 16 CPUs online"
+  check_affinity
+ fi
  TRACE=1;methods=("${1#--}");method=request_trace_v1
  if ((trace20));then method=epyc_trace_v2;fi
  if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
@@ -169,15 +155,14 @@ fi
 bash "$ROOT/plot_results.sh" --check
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
-# With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
-# With SMT on, that sibling is online and has its own policy (background request).
-if ((!generic));then
+# AMD latency and trace runs validate all domains and siblings in grid_sweep.py.
+if ((!latency && !trace20));then
  read -ra domain < /sys/devices/system/cpu/cpufreq/policy2/freqdomain_cpus || die 'CPU2 topology changed'
  [[ " ${domain[*]} " == *' 2 '* ]] || die 'CPU2 topology changed'
  for c in "${domain[@]}";do
-  [[ $c == 2 || ( -n $sibling2 && $c == "$sibling2" ) ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
+  [[ $c == 2 ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
  done
- [[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == "2${sibling2:+,$sibling2}" ]] || die 'SMT topology changed'
+ [[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == 2 ]] || die 'SMT topology changed'
 fi
 if ((RT));then
  [[ $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires EPYC 9175F with 1.5 GHz background'
@@ -214,8 +199,9 @@ if ((trace20 || latency));then
   uname -r
   if ((generic));then
    python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
-   echo "topology_sha256=$topology"
   fi
+  echo "topology_sha256=$topology"
+  echo "cpu2_sibling=${sibling2:--1}"
   sha256sum < /proc/sys/kernel/random/boot_id
   sha256sum < "$HELPER"
   sha256sum < "$ROOT/SHA256SUMS"
@@ -260,7 +246,7 @@ trace_direction(){
  else echo reverse;fi
 }
 if ((trace20 || latency)) && [[ -n $2 ]];then
- for key in "cpu_profile=$profile" "levels_khz=$levels" "online_cpus=0-$((online_count-1))" "smt=$smt_state" "background_khz=$BACKGROUND" scope=all boost=off;do
+ for key in "cpu2_sibling=${sibling2:--1}" "cpu_profile=$profile" "levels_khz=$levels" "online_cpus=0-$((online_count-1))" "smt=$smt_state" "background_khz=$BACKGROUND" scope=all boost=off;do
   grep -Fxq "$key" "$2/settings.txt" || die "Pilot settings mismatch: $key"
  done
  cmp -s "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" || die 'Pilot final restoration mismatch'

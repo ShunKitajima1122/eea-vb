@@ -49,6 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
     capture = [sys.executable,'-I','-B',str(module),'capture',tmp,sys.executable,'-c']
     child = ('import os,time; print(sorted(os.sched_getaffinity(0))); '
              'time.sleep(.03); print(time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)); time.sleep(.05)')
+    (folder/'settings.txt').write_text('smt=on\n')
+    with raises(ValueError):
+        api['capture'](folder,[])
+    (folder/'settings.txt').write_text('smt=on\ncpu2_sibling=3\n')
     out = subprocess.check_output([*capture,child],text=True,timeout=10)
     affinity, zero = out.splitlines()
     assert json.loads(affinity)==sorted(os.sched_getaffinity(0))

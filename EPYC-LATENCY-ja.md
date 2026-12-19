@@ -19,20 +19,16 @@ CPU2で目標の書き込みが完了してから、依存ADD命令列の実行�
 
 | 条件 | EPYC 9175F | EPYC 7373X | EPYC 7443P | EPYC 9124 |
 |---|---|---|---|---|
-| オンラインCPU | 0～15 | 0～15 | 0～23（SMT有効時は0～47） | 0～15 |
+| オンラインCPU（SMT無効） | 0～15 | 0～15 | 0～23 | 0～15 |
+| オンラインCPU（SMT有効） | 0～31 | 0～31 | 0～47 | 0～31 |
 | CPU2に要求する3点 | 全policy共通のACPI表から選択。例 1.5、2.8、4.2 GHz | 全policy共通のACPI表から選択。例 1.5、2.4、3.05 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、2.85 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、3.0 GHz |
 | 非対象CPUへの要求 | 選択した最低値 | 選択した最低値 | 選択した最低値 | 選択した最低値 |
 | TSC増加率の許容範囲 | 4,200 tick/µsの±0.5% | 3,050 tick/µsの±2%（暫定） | 2,850 tick/µsの±2%（暫定） | 3,000 tick/µsの±2%（暫定） |
 | ΔTSCの刻み | 42 tickの倍数を確認 | 固定値を仮定せず、校正時の最大公約数を記録 | 校正時の最大公約数を記録 | 校正時の最大公約数を記録 |
 
-### EPYC 7443PのSMT有効構成
-
-7443Pでは遅延測定と20 ms観測の両方で、SMT無効（UEFIまたは `nosmt`）に加えてSMT有効の構成も受け付ける。ある測定環境では `nosmt` の構成でCPU2の要求周波数がΔTSCに反映されなかった（1.5・2.1 GHzとも中央値1,092.98 tick）。原因として、オフラインのSMT相方（CPU26）の周波数要求がコアの周波数を決めている可能性を疑い、`nosmt` を外し `amd_pstate=disable`（acpi-cpufreqを使用）で測る。この原因は未確定であり、SMT有効構成で `LATENCY_FIXED` の中央値が端点ごとに変わるかで確かめる。
-
-- オンラインCPUが0～47で、CPU *n* とCPU *n*+24が同じコア（`thread_siblings_list` が `n,n+24`）、各CPUが独自のpolicyを持ち（`related_cpus`・`affected_cpus` が自CPUだけ）、`freqdomain_cpus` が同じコアの2CPUに収まることを検査する。共有policyになる構成は拒否する。
-- CPU2の相方CPU26を含む非対象の47 CPUに最低値を要求する。CPU26には負荷をかけないが、OSの他の処理がCPU26で動く可能性は残り、同じコアのCPU2の計時に影響し得る。この点はSMT無効の9175F・7373X・9124や `nosmt` の7443Pと条件が異なる。
-- `identity.txt` と `settings.txt` に `online_cpus` と `smt` を記録する。予備測定と本測定でSMTの状態が異なる場合は本測定を拒否する。`nosmt` で取得した予備結果は流用できない。
-- [20 ms観測](EPYC-20MS-ja.md)でもCPU26に最低値を要求し、電圧の読み取りはCPU2・26以外で行う。
+- 機種別では1ソケットで全コアが一律に1スレッドまたは2スレッドの構成を使う。各論理CPUに独立した `acpi-cpufreq` policyが必要。周波数ドメインに別の物理コアのオンラインCPUが含まれる場合は停止する。
+- 汎用・機種別とも `thread_siblings_list` からCPU2のSMT相方を自動検出する。手順1で `CPU2_sibling` を確認する。相方にも最低値を要求し、制御と電圧読み取りにはCPU2と別の物理コアを使う。相方で動く他の処理は計測に影響し得る。
+- `identity.txt` と `settings.txt` に `online_cpus`、`smt`、`cpu2_sibling`（オンラインの相方なしは `-1`）を保存する。予備測定からコア構成や相方の割り当てが変わったら、本測定を停止する。新しい構成で予備測定からやり直す。
 
 [実験プログラムが行う操作](#4-実験プログラムが行う操作)に校正・到達・採否判定の順序を記す。各試行の遅延と採否を保存する。実効周波数の時系列が必要な場合は[20 ms観測](EPYC-20MS-ja.md)を使う。
 
@@ -76,7 +72,7 @@ cd "$(git rev-parse --show-toplevel)"
 ```
 
 - CPU型番・署名、CPU2と制御用CPUのaffinity、全CPUのpolicy共有範囲・SMT相方・ドライバ・周波数範囲、配布ファイルのハッシュを検査する。各CPUの `/dev/cpu/N/msr` がない場合は管理者に確認する。機種、`levels_khz`、`background_khz`、各方向の実行計画が意図どおりか確認する。
-- 機種別指定の9175Fは1ソケット・16コア、SMT無効、family 26、model 2を検査する。7373Xは16コア、[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コアとし、どちらも1ソケット、SMT無効、family 25、model 1を検査する。[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)は16コア、1ソケット、SMT無効、[family 25、model 17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)を検査する。[7443Pの構成例](https://www.spec.org/cpu2017/results/res2021q3/cpu2017-20210510-26200.html)のとおり、7443PのSMT無効時だけCPU 0～23を想定する。9175F・7373X・9124はCPU 0～15を使用する。7443PのSMT有効構成ではCPU 0～47と[上記](#epyc-7443pのsmt有効構成)の対応を検査し、`--latency-only-check` が `SMT=on online=0-47 policies=48 CPU2_sibling=CPU26` を表示する。この場合、手順1の `online` は `0-47` になる。
+- 機種別では[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コア、他の3機種は16コアであることを確認する。familyとmodelは9175Fが26と2、7373Xと7443Pが25と1、[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)が[25と17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)。
 - 全4機種で全policyの `scaling_available_frequencies` の共通部分から、1,000 MHz以上かつ機種上限（9175Fは4,200 MHz、7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzを抽出する。最低・最高とその中点に最も近い内側の1点を選ぶ。同距離なら低い方を使う。最低は2,000 MHz以下、最高は2,800 MHz以上、隣接差は200 MHz以上が必要。3点を選べない場合や要求がpolicyの上下限を外れる場合は停止する。
 - 機種別では測定プロセスには周波数要求用FD 3だけを委譲する。ヘルパーのperfイベントの事前オープンと測定プロセス用のオープンをどちらも省く。汎用では固定周波数での照合のためFD 4も使う。
 
@@ -168,7 +164,7 @@ diff -u "$D/before/cpufreq.txt" "$OUT/recovered/cpufreq.txt"
 1. [実行スクリプト](experiment_adapted.sh)が対象CPU、実行可能なCPUの範囲、CPUFreq設定、配布ファイルのハッシュを確認する。`--latency-only-check` はここで計画を表示して終了する。予備測定と本測定では変更前の設定を保存し、以下の操作に進む。
 2. [TSCの校正プログラム](tsc_calibrate.c)がCPU2で約200 msのスリープを5回行い、各回のTSC増分を実際の経過時間で割る。中央値が機種別の許容範囲内（汎用では100～10,000 tick/µs）で、最大値と最小値の差が中央値の1%以下であることを確かめる。この処理は全方向の測定前に1回行う。
 3. [実行計画](grid_sweep.py)では低域↔中域、中域↔高域、低域↔高域を上昇・下降に分け、固定シード `9175` で全方向の順番を決める。実際の順番を `plan.txt` に保存する。**1方向を1バッチ**とし、その方向の全試行を終えてから次の方向に進む。
-4. 各バッチで[監督ヘルパー](ftalat_cpufreq_helper.c)がCPU2以外の許可されたCPUを選び、復元用に各policyのガバナー、周波数の上下限、元が `userspace` の場合の要求値、全体と各policyのBoost設定を保存する。全体のBoostを無効にし、各policyの `boost` と各CPUのMSR（HWCRのCPB_DISビット）を読み、無効化を確認する。このMSR読み取りはBoost設定の確認に使う。汎用では固定PMUカウンタを開き、機種別では開かない。
+4. 各バッチで[監督ヘルパー](ftalat_cpufreq_helper.c)がCPU2と別の物理コアにある許可されたCPUを選び、復元用に各policyのガバナー、周波数の上下限、元が `userspace` の場合の要求値、全体と各policyのBoost設定を保存する。全体のBoostを無効にし、各policyの `boost` と各CPUのMSR（HWCRのCPB_DISビット）を読み、無効化を確認する。このMSR読み取りはBoost設定の確認に使う。汎用では固定PMUカウンタを開き、機種別では開かない。
 5. ヘルパーが全policyの `scaling_governor` を `userspace` に設定し、CPU2には許可範囲内の最小の対応周波数、CPU2以外の全CPUには選んだ中で最低の周波数を要求する。非対象CPUに負荷用スレッドは起動しない。
 6. ヘルパーはCPU2の `policy2/scaling_setspeed` を書き込み用に開き、ファイル記述子（FD）3として一般ユーザーの[測定プロセス](latency_only.c)に渡す。測定プロセスはCPU2に固定され、通常優先度で動く。ヘルパーは別のCPUからプロセスの終了や中断を監視する。各試行の周波数要求に `sudo` や別プロセスの起動は伴わない。
 

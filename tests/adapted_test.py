@@ -93,6 +93,13 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x','1500000,2400000,3050000'],
                            env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
+    for profile,high,case in [('epyc9175f','4200000','20'),('epyc7373x','3050000','17'),
+                              ('epyc9124','3000000','21')]:
+        result=subprocess.run([str(binary),'trace-20ms-pilot','1500000',high,profile,
+                               '1500000,2200000,'+high,'smt'],
+                              env=dict(os.environ,ADAPTED_TEST_CASE=case,TEST_BACKGROUND='1500000'),
+                              stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=5)
+        assert result.returncode==0,result.stderr
     def genoa_trace(levels,target):
         return subprocess.run([str(binary),'trace-20ms',target,'1500000','epyc9124',levels],
                               env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)

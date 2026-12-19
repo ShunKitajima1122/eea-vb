@@ -384,14 +384,14 @@ int main(int argc,char **argv) {
         } else {
             int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f"),g16=!strcmp(argv[4],"epyc9124");
             if(!p24 && !f16 && !g16 && strcmp(argv[4],"epyc7373x"))return 2;
-            if(argc==7 && (!p24 || strcmp(argv[6],"smt")))return 2;
+            trace_online=epyc_online(p24,argc==7?argv[6]:NULL);
+            if(!trace_online)return 2;
             unsigned a,b,c;char tail;
             if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
                low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
             unsigned ceiling=f16?4200000U:p24?2850000U:g16?3000000U:3050000U;
             if(a<1000000 || a>2000000 || c<2800000 || c>ceiling ||
                b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000)return 2;
-            trace_online=argc==7?"0-47":p24?"0-23":"0-15";
             background_requested=a;
         }
         trace20=1;

@@ -30,21 +30,6 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
 # Cores and highest non-boost request (kHz) for the two six-direction experiments.
 ACPI_PROFILES = {'epyc9175f': (16, 4200000), 'epyc7373x': (16, 3050000),
                  'epyc7443p': (24, 2850000), 'epyc9124': (16, 3000000)}
-# Profiles whose latency and 20 ms runs also accept SMT on (two threads per core,
-# sibling of CPU i is i+cores, one acpi-cpufreq policy per logical CPU).
-SMT_PROFILES = ('epyc7443p',)
-
-
-def acpi_threads(root, profile):
-    """Return 1 (SMT off or nosmt) or 2 (SMT on) from the online CPU list."""
-    count = ACPI_PROFILES[profile][0]
-    online = (root/'online').read_text().strip()
-    if online == f'0-{count-1}':
-        return 1
-    if online == f'0-{2*count-1}' and profile in SMT_PROFILES:
-        return 2
-    raise ValueError(f'{profile} requires CPUs 0-{count-1} online'
-                     + (f' (or 0-{2*count-1} with SMT on)' if profile in SMT_PROFILES else ''))
 
 
 def acpi_levels(text, profile='epyc7373x'):
@@ -74,27 +59,8 @@ def pairs_for(cfg):
     return tuple(permutations(acpi_levels(cfg['levels_khz'], model), 2))
 
 
-def acpi_profile(root, profile='epyc7373x'):
-    count, ceiling = ACPI_PROFILES[profile]
-    threads = acpi_threads(root, profile)
-    packages = set()
-    cores = set()
-    common = None
-    for i in range(count*threads):
-        topo = root/f'cpu{i}/topology'
-        packages.add(int((topo/'physical_package_id').read_text()))
-        cores.add(int((topo/'core_id').read_text()))
-        p = root/f'cpufreq/policy{i}'
-        if (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq':
-            raise ValueError(f'{p}: acpi-cpufreq required')
-        if (p/'boost').read_text().strip() not in ('0','1'):
-            raise ValueError(f'{p}: cannot verify per-policy Boost')
-        table = {int(v) for v in (p/'scaling_available_frequencies').read_text().split()}
-        common = table if common is None else common & table
-    if len(packages)!=1 or min(packages)<0 or len(cores)!=count or min(cores)<0:
-        raise ValueError(f'{profile} requires one socket and {count} distinct cores')
-    if (root/'cpufreq/boost').read_text().strip() not in ('0','1'):
-        raise ValueError('cannot verify global Boost')
+def named_levels(common, profile):
+    ceiling = ACPI_PROFILES[profile][1]
     # Exclude boost pseudo-states. Never raise a policy limit to make a run pass.
     candidates = sorted(v for v in common if 1000000 <= v <= ceiling and v%1000==0)
     if len(candidates)<3:
@@ -102,8 +68,7 @@ def acpi_profile(root, profile='epyc7373x'):
     low,high = candidates[0],candidates[-1]
     middle = min(candidates[1:-1],key=lambda v:abs(2*v-low-high))
     text = f'{low},{middle},{high}'
-    preflight(root, acpi_levels(text, profile), count=count, threads=threads)
-    return text
+    return acpi_levels(text, profile)
 
 
 def cpu_set(text):
@@ -115,10 +80,7 @@ def cpu_set(text):
 
 
 def private_domain(root, i, text, core=None):
-    """CPU i may share its ACPI frequency domain only with offline CPUs.
-
-    With nosmt, _PSD still lists the disabled SMT sibling (EPYC 7443P: "0 24").
-    With SMT on, the domain may also hold the online sibling in core."""
+    """The ACPI domain may include an online SMT sibling or offline CPUs."""
     try:
         cpus = cpu_set(text)
         return i in cpus and all(c in (core or ()) or (root/f'cpu{c}/online').read_text().strip() == '0'
@@ -127,8 +89,8 @@ def private_domain(root, i, text, core=None):
         return False
 
 
-def generic_profile(root):
-    """Derive the common requests and actual sibling sets. No CPU-name lookup."""
+def amd_profile(root, profile=GENERIC):
+    """Inspect the real core layout, independently of logical CPU numbering."""
     online = (root/'online').read_text().strip()
     if not online.startswith('0-') or not online[2:].isdigit() or not 2 <= int(online[2:]) < 4096:
         raise ValueError('expected a contiguous online range starting at 0 and including CPU2')
@@ -151,10 +113,13 @@ def generic_profile(root):
             raise ValueError(f'{p}: acpi-cpufreq required')
         if (p/'boost').read_text().strip() not in ('0','1'):
             raise ValueError(f'{p}: cannot verify per-policy Boost')
+        table = set(map(int,(p/'scaling_available_frequencies').read_text().split()))
+        if profile != GENERIC:
+            common = table if common is None else common & table
+            continue
         low, high = (int((p/k).read_text()) for k in ('scaling_min_freq','scaling_max_freq'))
         if (p/'base_frequency').exists():
             high = min(high, int((p/'base_frequency').read_text()))
-        table = set(map(int,(p/'scaling_available_frequencies').read_text().split()))
         # Drop the +1 MHz pseudo-state even if the boost list is absent.
         if table and max(table)-1000 in table:
             table.remove(max(table))
@@ -164,31 +129,37 @@ def generic_profile(root):
         common = allowed if common is None else common & allowed
     if any(topology[i]!=topology[j] for i in cores for j in cores[i]):
         raise ValueError('inconsistent SMT siblings')
-    if len(common)<2 or max(common)-min(common)<200000:
-        raise ValueError(f'need two common ACPI levels at least 200 MHz apart: {sorted(common)}')
-    low,high = min(common),max(common)
-    inner = sorted(v for v in common if low+200000<=v<=high-200000)
-    levels = [low,high]
-    if inner:
-        levels.insert(1,min(inner,key=lambda v:abs(2*v-low-high)))
+    sockets = len({t[0] for t in topology})
+    if profile != GENERIC:
+        expected = ACPI_PROFILES[profile][0]
+        # Require one complete, reciprocal sibling set per physical core.
+        if (sockets != 1 or count not in (expected,2*expected)
+                or len({t[1] for t in topology}) != expected
+                or any(len(group) != count//expected for group in cores.values())):
+            raise ValueError(f'{profile} requires one socket, {expected} cores and 1 or 2 threads per core')
+        levels = named_levels(common, profile)
+    else:
+        if len(common)<2 or max(common)-min(common)<200000:
+            raise ValueError(f'need two common ACPI levels at least 200 MHz apart: {sorted(common)}')
+        low,high = min(common),max(common)
+        inner = sorted(v for v in common if low+200000<=v<=high-200000)
+        levels = [low,high]
+        if inner:
+            levels.insert(1,min(inner,key=lambda v:abs(2*v-low-high)))
     preflight(root, levels, count, groups=cores)
     digest = hashlib.sha256(repr(topology).encode()).hexdigest()
     return (','.join(map(str,levels)), count, max(map(len,cores.values())),
-            next(iter(cores[2]-{2}),-1), len({t[0] for t in topology}), digest)
+            next(iter(cores[2]-{2}),-1), sockets, digest)
 
 
-def preflight(root, levels=DEFAULTS, count=16, threads=1, groups=None):
-    """Check every affected policy before invoking the existing guardian.
-
-    threads=2: CPUs 0..2*count-1 online, CPU i and i+count share one core and
-    each keeps its own policy. The sibling of CPU2 receives the background
-    request like every other non-target CPU."""
-    if (root/'online').read_text().strip() != f'0-{count*threads-1}':
-        raise ValueError(f'expected CPUs 0-{count*threads-1} online')
-    for i in range(count*threads):
+def preflight(root, levels=DEFAULTS, count=16, groups=None):
+    """Require independent policies. Legacy grid runs still require SMT off."""
+    if (root/'online').read_text().strip() != f'0-{count-1}':
+        raise ValueError(f'expected CPUs 0-{count-1} online')
+    for i in range(count):
         base = root/f'cpu{i}'
         p = root/f'cpufreq/policy{i}'
-        core = groups[i] if groups else ({i} if threads == 1 else {i % count, i % count + count})
+        core = groups[i] if groups else {i}
         try:
             siblings = cpu_set((base/'topology/thread_siblings_list').read_text())
         except ValueError:
@@ -591,11 +562,12 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
-    if action == GENERIC and not options:
-        print(*generic_profile(Path(arg)))
-        sys.exit(0)
-    if action in ACPI_PROFILES and not options:
-        print(acpi_profile(Path(arg), profile=action))
+    if action in (*ACPI_PROFILES, GENERIC) and options in ([], ['--topology']):
+        result = amd_profile(Path(arg), action)
+        if options or action == GENERIC:
+            print(*result)
+        else:
+            print(result[0])
         sys.exit(0)
     if options and not ((action == 'pilot' and len(options) == 1) or
                         (action == 'plan' and (len(options) == 1 or

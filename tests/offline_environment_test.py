@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix='offline-environment-') as temporary:
 #include <stdlib.h>
 #include <string.h>
 #include <glob.h>
+#include "amd_acpi.h"
 static unsigned cpu=2,requested=2800000;
 static const char *expected_online;
 #define FTALAT_ONLINE_EXPECTED expected_online
@@ -36,12 +37,21 @@ static const char *expected_online;
 static void ftalat_abort(const char *s){fprintf(stderr,"%s\n",s);exit(2);}
 static int sched_getcpu(void){return 2;}
 '''+functions.replace('/sys/devices/system/cpu', str(sysroot))+r'''
-int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verify_environment();return 0;}
+int main(int argc,char **argv){
+    if(argc!=2)return 3;
+    expected_online=argv[1];
+    if(!strcmp(argv[1],"0-31"))expected_online=epyc_online(0,"smt");
+    if(!strcmp(argv[1],"0-47"))expected_online=epyc_online(1,"smt");
+    if(!expected_online || strcmp(argv[1],expected_online))return 4;
+    verify_environment();
+    return 0;
+}
 '''
     src = base/'validator.c'
     src.write_text(unit)
     binary = base/'validator'
-    subprocess.run(['gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(binary)], check=True)
+    subprocess.run(['gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(root),
+                    str(src), '-o', str(binary)], check=True)
     def check(expected, error=None):
         result = subprocess.run([str(binary), expected], capture_output=True, text=True)
         assert result.returncode == (2 if error else 0), result.stderr
@@ -118,10 +128,20 @@ int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verif
     policy=policies/'hidden-policy23'
     policy.rename(policies/'policy23')
     write(policies/'policy23'/'affected_cpus','23\n')
-    # EPYC 7443P with SMT on: 48 single-CPU policies, beyond a 32-bit mask.
-    write(sysroot/'online','0-47\n')
-    check('0-47','active experimental policy missing')
+    # Check both SMT sizes and background requests for different sibling layouts.
+    write(sysroot/'online','0-31\n')
+    check('0-31','active experimental policy missing')
     for cpu in range(24,48):
+        if cpu==32:
+            check('0-31')
+            check('0-15','online topology changed')
+            for sibling in (3,18):
+                speed=policies/f'policy{sibling}/scaling_setspeed'
+                write(speed,'2800000\n')
+                check('0-31','diagnostic policy governor/request/Boost changed')
+                write(speed,'1500000\n')
+            write(sysroot/'online','0-47\n')
+            check('0-47','active experimental policy missing')
         policy=policies/f'policy{cpu}'
         policy.mkdir()
         for attr in ('scaling_governor','scaling_setspeed','boost'):

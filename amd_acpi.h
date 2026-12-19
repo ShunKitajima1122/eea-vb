@@ -3,6 +3,13 @@
  * The guardian independently checks the actual tables and policy limits. */
 #ifndef FTALAT_AMD_ACPI_H
 #define FTALAT_AMD_ACPI_H
+/* Named profiles require all cores online, with one or two threads each. */
+static inline const char *epyc_online(int cores24,const char *mode) {
+    if(!mode)return cores24?"0-23":"0-15";
+    if(strcmp(mode,"smt"))return NULL;
+    return cores24?"0-47":"0-31";
+}
+
 static inline int amd_plan(const char *text,const char *online,unsigned levels[3]) {
     unsigned last;
     char tail;

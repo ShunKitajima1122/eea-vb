@@ -98,7 +98,9 @@ def capture(folder, command):
         raise ValueError('voltage source changed since preflight')
     settings = folder/'settings.txt'
     config = dict(line.split('=',1) for line in settings.read_text().splitlines()) if settings.is_file() else {}
-    sibling = int(config.get('cpu2_sibling', '26' if config.get('smt')=='on' else '-1'))
+    if config.get('smt')=='on' and 'cpu2_sibling' not in config:
+        raise ValueError('missing CPU2 sibling information')
+    sibling = int(config.get('cpu2_sibling', '-1'))
     cpu = sampler_cpu(os.sched_getaffinity(0), sibling)
     print(f'VOLTAGE cpu={cpu} path={path} period_ns={PERIOD_NS}', file=sys.stderr)
     data = []

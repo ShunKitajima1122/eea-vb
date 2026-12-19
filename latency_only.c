@@ -239,12 +239,8 @@ int main(int argc,char **argv) {
         int p24=!strcmp(argv[4],"epyc7443p"),g16=!strcmp(argv[4],"epyc9124");
         int f16=!strcmp(argv[4],"epyc9175f");
         if(!p24 && !g16 && !f16 && strcmp(argv[4],"epyc7373x"))return 2;
-        if(p24)latency_online="0-23";
-        /* EPYC 7443P with SMT on: CPUs 0-47 online, sibling of CPU n is n+24. */
-        if(argc==8){
-            if(!p24 || strcmp(argv[7],"smt"))return 2;
-            latency_online="0-47";
-        }
+        latency_online=epyc_online(p24,argc==8?argv[7]:NULL);
+        if(!latency_online)return 2;
         unsigned base=f16?4200:p24?2850:g16?3000:3050;
         char tail;
         if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||

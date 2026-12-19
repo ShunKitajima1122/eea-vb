@@ -105,7 +105,8 @@ def build_and_check(root, base):
                                'epyc9175f','1600000,2700000,'+top,rate,*extra],
                               text=True,capture_output=True,env=dict(os.environ,CASE=case),timeout=8)
     assert turin(rate='4179').returncode == turin(rate='4221').returncode == 0
-    assert turin('smt').returncode == turin(rate='4222').returncode == turin(top='4201000').returncode == 2
+    assert turin('smt').returncode == 0
+    assert turin('nosmt').returncode == turin(rate='4222').returncode == turin(top='4201000').returncode == 2
     assert 'unexpected TSC quantum' in turin(case='badq').stderr
     def fixed(proc):
         rows = [dict(kv.split('=', 1) for kv in line.split()[1:])
@@ -120,7 +121,7 @@ def build_and_check(root, base):
     assert set(ratios) == {1500000, 4200000} and abs(ratios[1500000] - 3528/3024) < .03, ratios
     assert abs(ratios[4200000] - 1) < .03 and 'LATENCY_CONTROL' not in slow.stderr, slow.stderr
     assert run('ok', '4100000').returncode == run('ok', '1500000').returncode == 2
-    # SMT on is accepted only as an explicit final argument for EPYC 7443P.
+    # SMT does not relax the TSC and level checks for a named profile.
     def milan24(*extra, profile='epyc7443p'):
         return subprocess.run([str(binary), 'latency-only-pilot', '1500000', '2850000', profile,
                                '1500000,2200000,2850000', '2849.9', *extra],
@@ -128,13 +129,15 @@ def build_and_check(root, base):
     assert milan24().returncode == milan24('smt').returncode == 0
     assert milan24('nosmt').returncode == milan24('smt', 'smt').returncode == 2
     assert milan24('smt', profile='epyc7373x').returncode == 2
-    # EPYC 9124: three ACPI levels up to its 3.0 GHz base and TSC, no SMT option.
+    # EPYC 9124: three ACPI levels up to its 3.0 GHz base and TSC.
     def genoa(*extra, levels='1500000,2200000,3000000', target='3000000', tsc='2999.9', profile='epyc9124'):
         return subprocess.run([str(binary), 'latency-only-pilot', '1500000', target, profile,
                                levels, tsc, *extra],
                               text=True, capture_output=True, env=dict(os.environ, CASE='genoa'), timeout=8)
     assert genoa().returncode == 0
-    assert genoa('smt').returncode == genoa(tsc='3080').returncode == 2
+    assert genoa('smt').returncode == 0
+    assert genoa('smt',profile='epyc7373x',tsc='3050').returncode == 0
+    assert genoa('invalid').returncode == genoa(tsc='3080').returncode == 2
     assert genoa(levels='1500000,2200000,3050000', target='3050000').returncode == 2
     assert genoa(levels='1500000,2200000,3050000', target='3050000', tsc='3049.9',
                  profile='epyc7373x').returncode == 0

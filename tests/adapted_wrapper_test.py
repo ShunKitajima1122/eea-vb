@@ -203,7 +203,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             assert (dest/'EPYC-20MS-ja.md').exists()
             settings=(dest/'settings.txt').read_text().splitlines()
             assert {'method=epyc_trace_v2','warmup_us=40000','scope=all','boost=off',
-                    f'online_cpus=0-{count-1}','smt=on' if count==48 else 'smt=off'} <= set(settings)
+                    f'online_cpus=0-{count-1}','smt=on' if count in (32,48) else 'smt=off'} <= set(settings)
             assert {p.name for p in (dest/mode).iterdir()}=={f'{a}-to-{b}' for a in levels for b in levels if a!=b}
             for d in (dest/mode).iterdir():
                 start,target=map(int,d.name.split('-to-'))
@@ -685,3 +685,52 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (policy/'scaling_available_frequencies').write_text('2501000 2500000 2200000 1500000')
     assert generic('--latency-only',pilot,base/'wrong-generic').returncode
     print('PASS: generic AMD ACPI two/three levels, two sockets, SMT, pilot/main and incompatible pilot')
+
+    # The other named profiles all use 16 cores. Reuse 32 fixture policies.
+    for i in range(32,48):
+        (sysroot/f'cpufreq/policy{i}').rename(sysroot/f'unused{i}')
+    (sysroot/'online').write_text('0-31')
+    def layout(adjacent):
+        for i in range(32):
+            topo=sysroot/f'cpu{i}/topology'
+            group=f'{i//2*2}-{i//2*2+1}' if adjacent else f'{i%16},{i%16+16}'
+            (topo/'physical_package_id').write_text('0')
+            (topo/'core_id').write_text(str(i//2 if adjacent else i%16))
+            (topo/'thread_siblings_list').write_text(group)
+            (sysroot/f'cpufreq/policy{i}/freqdomain_cpus').write_text(group)
+    for model,family,signature,high in [('9175F',26,2,4200),('7373X',25,1,3050),('9124',25,17,3000)]:
+        layout(model!='7373X')
+        (base/'cpuinfo').write_text(f'processor : 2\nvendor_id : AuthenticAMD\ncpu family : {family}\n'
+                                    f'model : {signature}\nmodel name : AMD EPYC {model} 16-Core Processor\n')
+        for p in sysroot.glob('cpufreq/policy*'):
+            (p/'scaling_max_freq').write_text(str(high*1000))
+            (p/'scaling_available_frequencies').write_text(f'{high*1000} 2200000 1500000')
+        for mode in ('--latency-only-check','--trace-20ms-check'):
+            result=latency('--epyc'+model.lower(),mode)
+            sibling=18 if model=='7373X' else 3
+            assert result.returncode==0 and f'policies=32 CPU2_sibling=CPU{sibling} ' in result.stdout,result.stderr
+    # Only the two sibling threads in the affinity mask: no controller available.
+    original=wrapper.read_text()
+    wrapper.write_text(original.replace('a={0,2}','a={2,3}'))
+    assert 'control CPU' in genoa('--latency-only-check').stderr
+    wrapper.write_text(original)
+    for path,bad in [('cpu3/topology/thread_siblings_list','3'),('cpu3/topology/core_id','8'),
+                     ('cpufreq/policy3/related_cpus','2 3'),('cpufreq/policy2/freqdomain_cpus','2 3 4')]:
+        attr=sysroot/path
+        good=attr.read_text()
+        attr.write_text(bad)
+        assert genoa('--trace-20ms-check').returncode
+        attr.write_text(good)
+    pilot=base/'genoa-smt'
+    result=genoa('--latency-only-pilot',pilot)
+    assert result.returncode==0,result.stderr
+    trace=test_trace(genoa,(1500,2200,3000),'genoa-smt',32)
+    for folder in (pilot,trace):
+        assert 'cpu2_sibling=3' in (folder/'identity.txt').read_text().splitlines()
+        assert 'cpu2_sibling=3' in (folder/'settings.txt').read_text().splitlines()
+    layout(False)
+    calls=(base/'called').read_text()
+    assert genoa('--latency-only',pilot,base/'changed-siblings').returncode
+    assert genoa('--trace-20ms',trace,base/'changed-trace-siblings').returncode
+    assert calls==(base/'called').read_text()
+    print('PASS: 32-policy EPYC profiles, sibling numbering, affinity, domain and mismatched pilot checks')

@@ -24,7 +24,9 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
            'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
 
 
-MILAN = {'epyc7373x': (16, 3050000), 'epyc7443p': (24, 2850000)}
+# Zen 3 (7373X, 7443P) and Zen 4 (9124) profiles: cores and highest level (kHz),
+# with three levels chosen from the common ACPI table.
+MILAN = {'epyc7373x': (16, 3050000), 'epyc7443p': (24, 2850000), 'epyc9124': (16, 3000000)}
 # Profiles whose latency and 20 ms runs also accept SMT on (two threads per core,
 # sibling of CPU i is i+cores, one acpi-cpufreq policy per logical CPU).
 SMT_PROFILES = ('epyc7443p',)

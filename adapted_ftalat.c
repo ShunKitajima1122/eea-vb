@@ -373,15 +373,15 @@ int main(int argc,char **argv) {
             if(f[i]%1000)return 2;
         }
         unsigned low=f[0]<f[1]?f[0]:f[1], high=f[0]<f[1]?f[1]:f[0];
-        int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f");
-        if(!p24 && !f16 && strcmp(argv[4],"epyc7373x"))return 2;
+        int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f"),g16=!strcmp(argv[4],"epyc9124");
+        if(!p24 && !f16 && !g16 && strcmp(argv[4],"epyc7373x"))return 2;
         if(argc==7 && (!p24 || strcmp(argv[6],"smt")))return 2;
         unsigned a,b,c;char tail;
         if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
            low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
         if(f16) {
             if(a!=1500000 || b!=2800000 || c!=4200000)return 2;
-        } else if(a<1000000 || a>2000000 || c<2800000 || c>(p24?2850000U:3050000U) ||
+        } else if(a<1000000 || a>2000000 || c<2800000 || c>(p24?2850000U:g16?3000000U:3050000U) ||
                   b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000)return 2;
         trace_online=argc==7?"0-47":p24?"0-23":"0-15";
         background_requested=a;

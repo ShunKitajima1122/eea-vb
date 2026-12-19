@@ -13,9 +13,10 @@ allow_global=0
 latency=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p ]];then
+if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p || ${1:-} == --epyc9124 ]];then
  profile=${1#--}
  if [[ $profile == epyc7443p ]];then cpu_count=24;base_mhz=2850;fi
+ if [[ $profile == epyc9124 ]];then base_mhz=3000;fi
  shift
  if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
  if [[ ${1:-} != --latency-only* ]];then
@@ -101,7 +102,7 @@ if [[ ${1:-} == --latency-only* ]];then
  case "$1:$#" in
   --latency-only-pilot:2) set -- "$1" "" "$2" ;;
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
-  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x|--epyc7443p --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
+  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x|--epyc7443p|--epyc9124 --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
  ((allow_global)) || die "Latency measurements change all $online_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
  latency=1

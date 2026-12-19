@@ -166,7 +166,7 @@ SIX_WAY = (TRACE_V2, 'epyc7373x_matched_trace_v1')
 LEGACY_TRACES = {'epyc7373x_trace_v1': 'epyc7373x', 'epyc7443p_trace_v1': 'epyc7443p',
                  'epyc7373x_matched_trace_v1': 'epyc7373x'}
 PROFILE_TRACES = (*LEGACY_TRACES, TRACE_V2)
-BASE_MHZ = {'epyc9175f': 4200, 'epyc7373x': 3050, 'epyc7443p': 2850}
+BASE_MHZ = {'epyc9175f': 4200, 'epyc7373x': 3050, 'epyc7443p': 2850, 'epyc9124': 3000}
 
 
 def read_trace(folder):

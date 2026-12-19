@@ -33,6 +33,7 @@ static unsigned long loop(void){
     clock_ns+=500;
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
     if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
+    if(!strcmp(scenario,"genoa"))return 3240000000UL/khz+j%2;
     unsigned long d=khz==1500000?3024:khz==2800000?1596:1092;
     if(!strcmp(scenario,"slow") && khz==1500000)d=3528;
     if(!strcmp(scenario,"badq"))return d+1;
@@ -96,3 +97,13 @@ def build_and_check(root, base):
     assert milan24().returncode == milan24('smt').returncode == 0
     assert milan24('nosmt').returncode == milan24('smt', 'smt').returncode == 2
     assert milan24('smt', profile='epyc7373x').returncode == 2
+    # EPYC 9124: three ACPI levels up to its 3.0 GHz base and TSC, no SMT option.
+    def genoa(*extra, levels='1500000,2200000,3000000', target='3000000', tsc='2999.9', profile='epyc9124'):
+        return subprocess.run([str(binary), 'latency-only-pilot', '1500000', target, profile,
+                               levels, tsc, *extra],
+                              text=True, capture_output=True, env=dict(os.environ, CASE='genoa'), timeout=8)
+    assert genoa().returncode == 0
+    assert genoa('smt').returncode == genoa(tsc='3080').returncode == 2
+    assert genoa(levels='1500000,2200000,3050000', target='3050000').returncode == 2
+    assert genoa(levels='1500000,2200000,3050000', target='3050000', tsc='3049.9',
+                 profile='epyc7373x').returncode == 0

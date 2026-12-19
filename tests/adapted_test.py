@@ -92,6 +92,12 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x','1500000,2400000,3050000'],
                            env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
+    def genoa_trace(levels,target):
+        return subprocess.run([str(binary),'trace-20ms',target,'1500000','epyc9124',levels],
+                              env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
+    genoa_pmu=genoa_trace('1500000,2200000,3000000','3000000')
+    assert genoa_pmu.returncode==1 and 'incomplete PMU coverage' in genoa_pmu.stderr
+    assert genoa_trace('1500000,2200000,3050000','3050000').returncode==2
     def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False,post=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')

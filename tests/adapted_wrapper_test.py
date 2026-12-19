@@ -441,6 +441,31 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
     print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 6000 latency trials')
 
+    # EPYC 9124 (Zen 4) uses the same path with a 3.0 GHz base and its own ACPI table.
+    def genoa(*args, **flags):
+        return latency('--epyc9124','--allow-global',*args,**dict(dict(TEST_RATE='2999.9',CASE='milan',
+                       TEST_BACKGROUND='1500000'),**flags))
+    assert genoa('--latency-only-check').returncode
+    cpuinfo7373=(base/'cpuinfo').read_text()
+    (base/'cpuinfo').write_text(cpuinfo7373.replace('model : 1\n','model : 17\n').replace('7373X','9124'))
+    for table in tables:table.write_text('3713151 3000000 2200000 1500000')
+    assert milan('--latency-only-check').returncode
+    p=genoa('--latency-only-check')
+    assert p.returncode==0 and 'levels_khz=1500000,2200000,3000000' in p.stdout,(p.stdout,p.stderr)
+    assert 'background_khz=1500000 scope=all' in genoa('--trace-20ms-check').stdout
+    called=(base/'called').read_text()
+    assert genoa('--latency-only-pilot',base/'genoa-bad-rate',TEST_RATE='3080').returncode
+    assert (base/'called').read_text()==called
+    pilot=base/'genoa-pilot'
+    p=genoa('--latency-only-pilot',pilot)
+    assert not p.returncode,(p.stdout,p.stderr)
+    check_latency_output(pilot,'epyc9124','1500000,2200000,3000000')
+    assert 'tsc_ticks_per_ns=2.999900000' in (pilot/'settings.txt').read_text()
+    assert len(list(pilot.glob('*-to-*/batch-0/latency.csv')))==6
+    (base/'cpuinfo').write_text(cpuinfo7373)
+    for table in tables:table.write_text('3050000 2450000 1600000')
+    print('PASS: 9124 CPU gate, ACPI levels, TSC base and latency pilot')
+
     def p24(*args, **flags):
         return latency('--epyc7443p',*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
                        TEST_BACKGROUND='1500000',TEST_TRACE_CASE='19'),**flags))

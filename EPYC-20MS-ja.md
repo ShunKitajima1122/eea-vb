@@ -1,4 +1,4 @@
-# EPYC 9175F・7373X・7443Pで周波数要求直後から20 msの応答を記録する
+# EPYC 9175F・7373X・7443P・9124で周波数要求直後から20 msの応答を記録する
 
 CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方向の応答を記録する。目標周波数の**書き込み完了を0 µs**とし、要求前5ブロックと要求後20 msの実効周波数・実行時間・ΔTSCを保存する。CPU電源電圧は別コアで並行して読み、同じ時刻に合わせる。全機種で方式は `epyc_trace_v2`、予備は各方向2試行（計12試行）、本測定は各方向10試行（計60試行）。方向の順序は遅延測定と同じ固定シードで決め、各測定の `plan.txt` に保存する。
 
@@ -9,6 +9,7 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 | EPYC 9175F | 0～15、16 policy | 1.50・2.80・4.20（固定） |
 | EPYC 7373X | 0～15、16 policy | 共通ACPI表から選択。例 1.50・2.40・3.05 |
 | EPYC 7443P | 0～23、24 policy または 0～47、48 policy | 共通ACPI表から選択。例 1.50・2.20・2.85 |
+| EPYC 9124 | 0～15、16 policy | 共通ACPI表から選択。例 1.50・2.20・3.00 |
 
 - SMT有効は7443Pの48 policy構成に限る。CPU *n* とCPU *n*+24が同じコアで、各論理CPUに独立したpolicyが必要。CPU2の相方CPU26にも最低値を要求する。制御と電圧読み取りはCPU2・26を避ける。
 - 遅延測定の後に行う場合は、全方向で復元エラー0、測定前後の `cpufreq.txt` の差分なしを確認する。版と結果の場所を控え、新しい `OUT` を用意する。手順1の `levels_khz`、`background_khz`、SMT構成を遅延測定の記録と照合する。
@@ -23,6 +24,7 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 | EPYC 9175F | `runner=(bash experiment_adapted.sh --epyc9175f)` |
 | EPYC 7373X | `runner=(bash experiment_adapted.sh --epyc7373x)` |
 | EPYC 7443P | `runner=(bash experiment_adapted.sh --epyc7443p)` |
+| EPYC 9124 | `runner=(bash experiment_adapted.sh --epyc9124)` |
 
 読み取り専用の事前確認には `--allow-global` は不要。全機種で手順2・3の実行時にだけ明示する。
 
@@ -62,7 +64,7 @@ printf 'OUT=%s\n' "$OUT"
 
 `--trace-20ms-check` は読み取り専用。CPU2の機種名・ベンダー・family・model、表のオンラインCPU範囲、CPU2と制御用CPUのaffinity、単独policy、SMT相方、`acpi-cpufreq`、userspace、周波数表、上下限、チェックサムを確認する。後続の準備でもCPU設定は変更しない。初回作図にはuvとネットワークが必要。
 
-全機種で全policyと各CPUの `/dev/cpu/N/msr` が必要。9175FはCPU2で3点、他CPUで1.5 GHzを要求可能なことを確認する。7373X・7443Pでは1ソケットを確認し、全policy共通のACPI表のうち1,000 MHz以上、機種上限（7373Xは3,050 MHz、7443Pは2,850 MHz）以下の整数MHzから最低・最高と両者の中央に最も近い内側の1点を選ぶ。最低は2,000 MHz以下、最高は2,800 MHz以上、隣り合う2点の差は200 MHz以上が必要。周波数表が足りない場合は停止する。
+全機種で全policyと各CPUの `/dev/cpu/N/msr` が必要。9175FはCPU2で3点、他CPUで1.5 GHzを要求可能なことを確認する。7373X・7443P・9124では1ソケットを確認し、全policy共通のACPI表のうち1,000 MHz以上、機種上限（7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzから最低・最高と両者の中央に最も近い内側の1点を選ぶ。最低は2,000 MHz以下、最高は2,800 MHz以上、隣り合う2点の差は200 MHz以上が必要。周波数表が足りない場合は停止する。
 
 ### 1a. 既設ヘルパーと一致しない場合
 
@@ -75,7 +77,7 @@ readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufre
 
 ## 2. 6方向の予備測定
 
-3機種とも手順1の `runner` を使う。`$OUT/check` と手順3の `$OUT/response` はプログラムが新規作成する。事前に作成しない。
+4機種とも手順1の `runner` を使う。`$OUT/check` と手順3の `$OUT/response` はプログラムが新規作成する。事前に作成しない。
 
 ```bash
 (
@@ -145,8 +147,8 @@ readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufre
 | ファイル | 内容 |
 |---|---|
 | `trace-frequency` | コアサイクル増分÷スレッドCPU時間（µs）で求めた実効MHz。破線は開始・目標の要求値 |
-| `trace-20ms` | ADD列の平均実行時間（ns）。平均ΔTSCを9175Fでは4.2 tick/ns、7373X・7443Pでは実測のTSC増加率で割る |
-| `trace-ticks` | ADD列のΔTSC中央値。9175Fで観測した42 tick刻みは7373X・7443Pで仮定しない |
+| `trace-20ms` | ADD列の平均実行時間（ns）。平均ΔTSCを9175Fでは4.2 tick/ns、7373X・7443P・9124では実測のTSC増加率で割る |
+| `trace-ticks` | ADD列のΔTSC中央値。9175Fで観測した42 tick刻みは7373X・7443P・9124で仮定しない |
 | `trace-latency-ticks` | ブロック内の中央値の2倍を超えるΔTSCを取り除き、90標本以上残った場合の平均。CSVの `latency_ticks` は200 µs超または標本不足で空欄。図と100 µs集計には有効ブロックだけを使う |
 | `probe.csv` | 要求開始・完了、ブロック開始・終了の絶対ns、スレッドCPU時間差、サイクル数、生ΔTSC各100個。ブロック−5～−1は要求前 |
 | `trace-blocks.csv` | 相対µs、隙間、実効MHz（`cycles_per_thread_us`）、実行時間、ΔTSC、valid |

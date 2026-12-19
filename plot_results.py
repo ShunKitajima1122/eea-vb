@@ -183,12 +183,9 @@ def read_trace(folder):
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
     if s['method'] in SIX_WAY:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
-        if profile == 'epyc9175f':
-            levels = sweep['DEFAULTS']
-            if tuple(map(int, s['levels_khz'].split(','))) != levels or rate != 4.2:
-                raise ValueError('unexpected 9175F trace settings')
-        else:
-            levels = sweep['milan_levels'](s['levels_khz'], profile)
+        levels = sweep['acpi_levels'](s['levels_khz'], profile)
+        if profile == 'epyc9175f' and rate != 4.2:
+            raise ValueError('unexpected 9175F trace clock')
         if low == high or low not in levels or high not in levels:
             raise ValueError('unexpected matched trace pair')
     elif not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000:

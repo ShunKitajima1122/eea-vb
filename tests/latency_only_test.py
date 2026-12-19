@@ -34,6 +34,7 @@ static unsigned long loop(void){
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
     if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
     if(!strcmp(scenario,"genoa"))return 3240000000UL/khz+j%2;
+    if(!strcmp(scenario,"turin"))return (108000000UL/khz+j%2)*42;
     unsigned long d=khz==1500000?3024:khz==2800000?1596:1092;
     if(!strcmp(scenario,"slow") && khz==1500000)d=3528;
     if(!strcmp(scenario,"badq"))return d+1;
@@ -60,7 +61,8 @@ def build_and_check(root, base):
                     '-x', 'c', '-', '-o', str(binary)], input=source, text=True, check=True)
 
     def run(case, target='4200000'):
-        return subprocess.run([str(binary), 'latency-only', '1500000', target],
+        return subprocess.run([str(binary), 'latency-only', '1500000', target,
+                               'epyc9175f', '1500000,2800000,4200000', '4199.99'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
     for case, expected in [('ok', 1050), ('noisy', 1100), ('gap', 1450),
@@ -76,6 +78,13 @@ def build_and_check(root, base):
             else:
                 assert r['accepted']=='0' and r['arrival_us']=='' and r['reason']==case
     assert run('badq').returncode and run('flat').returncode
+    def turin(*extra, rate='4200', top='4100000', case='turin'):
+        return subprocess.run([str(binary),'latency-only-pilot','1600000',top,
+                               'epyc9175f','1600000,2700000,'+top,rate,*extra],
+                              text=True,capture_output=True,env=dict(os.environ,CASE=case),timeout=8)
+    assert turin(rate='4179').returncode == turin(rate='4221').returncode == 0
+    assert turin('smt').returncode == turin(rate='4222').returncode == turin(top='4201000').returncode == 2
+    assert 'unexpected TSC quantum' in turin(case='badq').stderr
     def fixed(proc):
         rows = [dict(kv.split('=', 1) for kv in line.split()[1:])
                 for line in proc.stderr.splitlines() if line.startswith('LATENCY_FIXED ')]

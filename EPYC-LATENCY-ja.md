@@ -7,8 +7,8 @@ CPU2に3つの周波数を要求し、上昇3方向・下降3方向で、目標�
 | 条件 | EPYC 9175F | EPYC 7373X | EPYC 7443P | EPYC 9124 |
 |---|---|---|---|---|
 | オンラインCPU | 0～15 | 0～15 | 0～23（SMT有効時は0～47） | 0～15 |
-| CPU2に要求する3点 | 1.5、2.8、4.2 GHz | 全policy共通のACPI表から選択。例 1.5、2.4、3.05 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、2.85 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、3.0 GHz |
-| 非対象CPUへの要求 | 1.5 GHz | 選択した最低値 | 選択した最低値 | 選択した最低値 |
+| CPU2に要求する3点 | 全policy共通のACPI表から選択。例 1.5、2.8、4.2 GHz | 全policy共通のACPI表から選択。例 1.5、2.4、3.05 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、2.85 GHz | 全policy共通のACPI表から選択。例 1.5、2.2、3.0 GHz |
+| 非対象CPUへの要求 | 選択した最低値 | 選択した最低値 | 選択した最低値 | 選択した最低値 |
 | TSC増加率の許容範囲 | 4,200 tick/µsの±0.5% | 3,050 tick/µsの±2%（暫定） | 2,850 tick/µsの±2%（暫定） | 3,000 tick/µsの±2%（暫定） |
 | ΔTSCの刻み | 42 tickの倍数を確認 | 固定値を仮定せず、校正時の最大公約数を記録 | 校正時の最大公約数を記録 | 校正時の最大公約数を記録 |
 
@@ -25,11 +25,13 @@ CPU2に3つの周波数を要求し、上昇3方向・下降3方向で、目標�
 
 全機種で、遅延測定の復元確認後に[同じ3周波数・6方向の20 ms観測](EPYC-20MS-ja.md)を行える。20 ms観測用の予備測定が別途必要になる。
 
-## 1. 取得と事前確認
+## 1. 取得・事前確認とヘルパーの準備
 
 [取得手順](GIT-SERVER-ja.md)でこのリポジトリのmainを用意し、対象ホストで**次のうち該当する1行だけ**を実行する。以降は同じ一般ユーザーのBashで手順1～3を実行し、エラー時には先へ進まない。
 
 実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
+
+**手順1の最後に共有ヘルパーを照合し、必要なら自動でインストールする。** 更新が許可され、他の測定や未復元状態がないときに実行する。一致時はメッセージを表示してsudoを使わず終了する。不一致時は旧版とSHA256SUMSを `build/helper-backup.XXXXXXXX/` に退避し、未設置時も含めてヘルパーだけをsudoで導入する。更新後の再照合に失敗したら先へ進まない。更新は実験後も残る。[退避と復旧](OPERATIONS-ja.md#epycの共有ヘルパー更新)を参照。
 
 | 機種 | 選択コマンド |
 |---|---|
@@ -54,15 +56,14 @@ cd "$(git rev-parse --show-toplevel)"
   "${runner[@]}" --latency-only-check
   bash plot_results.sh --check
   bash plot_results.sh --offline --check
-  bash run_ftalat.sh --self-test
   bash build_adapted_ftalat.sh --latency-only
-  cmp build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
+  bash run_ftalat.sh --self-test --install-helper
 )
 ```
 
 - CPU型番・署名、CPU2と制御用CPUのaffinity、全CPUのpolicy共有範囲・SMT相方・ドライバ・周波数範囲、配布ファイルのハッシュを検査する。各CPUの `/dev/cpu/N/msr` がない場合は管理者に確認する。機種、`levels_khz`、`background_khz`、6方向の実行計画が意図どおりか確認する。
-- 7373Xは16コア、[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コアとし、どちらも1ソケット、SMT無効、family 25、model 1を検査する。[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)は16コア、1ソケット、SMT無効、[family 25、model 17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)を検査する。[7443Pの構成例](https://www.spec.org/cpu2017/results/res2021q3/cpu2017-20210510-26200.html)のとおり、7443PのSMT無効時だけCPU 0～23を想定する。7373X・9124はCPU 0～15を使用する。7443PのSMT有効構成ではCPU 0～47と[上記](#epyc-7443pのsmt有効構成)の対応を検査し、`--latency-only-check` が `SMT=on online=0-47 policies=48 CPU2_sibling=CPU26` を表示する。手順1の `online` は `0-47` になる。1,000 MHzから機種ごとの上限（7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）までの整数MHzから最低・最高と、その中点に最も近い中間値を選ぶ。低域は2,000 MHz以下、高域は2,800 MHz以上、隣接差は200 MHz以上が必要。値は実機の表に従う。
-- 最後の `cmp` で相違があれば測定を止める。今回のヘルパーには `--no-cycles` が必要。旧版とバージョン表示が同じでも完全一致を要求する。[ヘルパーの一致確認と更新](EPYC9175F-ja.md#3-ヘルパーの一致確認)に従い、管理者が許可し、実行中の測定や未復元状態がなく、旧版とハッシュを保管した場合のみ `bash run_ftalat.sh --install-helper` を行い、再度 `cmp` する。共有ファイルの更新は実験後も残る。戻す場合は管理者が保管済みの旧版を復元しハッシュを確認する。
+- 9175Fは1ソケット・16コア、SMT無効、family 26、model 2を検査する。7373Xは16コア、[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コアとし、どちらも1ソケット、SMT無効、family 25、model 1を検査する。[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)は16コア、1ソケット、SMT無効、[family 25、model 17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)を検査する。[7443Pの構成例](https://www.spec.org/cpu2017/results/res2021q3/cpu2017-20210510-26200.html)のとおり、7443PのSMT無効時だけCPU 0～23を想定する。9175F・7373X・9124はCPU 0～15を使用する。7443PのSMT有効構成ではCPU 0～47と[上記](#epyc-7443pのsmt有効構成)の対応を検査し、`--latency-only-check` が `SMT=on online=0-47 policies=48 CPU2_sibling=CPU26` を表示する。手順1の `online` は `0-47` になる。
+- 全4機種で全policyの `scaling_available_frequencies` の共通部分から、1,000 MHz以上かつ機種上限（9175Fは4,200 MHz、7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzを抽出する。最低・最高とその中点に最も近い内側の1点を選ぶ。同距離なら低い方を使う。最低は2,000 MHz以下、最高は2,800 MHz以上、隣接差は200 MHz以上が必要。3点を選べない場合や要求がpolicyの上下限を外れる場合は停止する。
 - 測定プロセスには周波数要求用FD 3だけを委譲する。ヘルパーのperfイベントの事前オープンと測定プロセス用のオープンをどちらも省く。従来の測定モードでは引き続きFD 4を使う。
 
 ## 2. 予備測定（各方向10試行）
@@ -70,8 +71,9 @@ cd "$(git rev-parse --show-toplevel)"
 ここから全CPUに影響する。結果はリポジトリの外の新規ディレクトリに保存する。`pilot` と `main` はプログラムが作成するため、事前に作成しない。別実験の定常確認や旧版の予備結果は流用できない。
 
 ```bash
+# runner の機種名を使う。例 epyc9175f-latency.XXXXXXXX
 mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
-OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc-latency.XXXXXXXX")
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/${runner[2]#--}-latency.XXXXXXXX")
 printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
@@ -165,7 +167,7 @@ diff -u "$D/before/cpufreq.txt" "$OUT/recovered/cpufreq.txt"
 
 ### 4.3 1試行の流れ
 
-例として9175Fの1.5 → 4.2 GHzを示す。7373Xで1.5 → 3.05 GHzを測る場合は目標に `3050000` kHzを指定し、3.05 GHzの校正範囲を使う。7443Pで最高値が2.85 GHzなら `2850000` kHzを要求し、その実測校正範囲を使う。
+以下は9175Fの共通表で1.5・2.8・4.2 GHzが選択された場合の1.5 → 4.2 GHzの例。7373Xで1.5 → 3.05 GHzを測る場合は目標に `3050000` kHzを指定し、3.05 GHzの校正範囲を使う。7443Pで最高値が2.85 GHzなら `2850000` kHzを要求し、その実測校正範囲を使う。
 
 | 順序 | CPU2で行う操作 | 判定と時刻 |
 |---|---|---|

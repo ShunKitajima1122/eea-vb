@@ -24,10 +24,14 @@ def check(root, fixtures, base):
             (cpu/'topology/thread_siblings_list').write_text(str(i))
             for key in ('related_cpus','affected_cpus','freqdomain_cpus'):
                 (p/key).write_text(str(i))
+        (cpu/'topology/physical_package_id').write_text('0')
+        (cpu/'topology/core_id').write_text(str(i))
+        (p/'boost').write_text('1')
         for key,value in dict(scaling_available_frequencies='4200000 2800000 1500000',
                               scaling_min_freq='1500000',scaling_max_freq='4200000',
                               scaling_driver='acpi-cpufreq',scaling_available_governors='userspace').items():
             (p/key).write_text(value)
+    (sysroot/'cpufreq/boost').write_text('1')
     (sysroot/'online').write_text('0-15\n')
     (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\nmodel name : AMD EPYC 9175F 16-Core Processor\n')
     (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo',str(base/'cpuinfo')))
@@ -225,10 +229,25 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
                 assert (d/'trace-frequency.png').stat().st_size>0
         print('PASS: shared EPYC 20 ms pilot and main, six directions',tag)
         return pilot
+    # Policy 15 removes all three old defaults. CPU2 alone has more choices.
+    for i in range(16):
+        table=sysroot/f'cpufreq/policy{i}/scaling_available_frequencies'
+        table.write_text('4201000 4100000 2700000 2200000 1600000' +
+                         (' 4200000 2800000 1500000' if i!=15 else ''))
+    for mode in ('--trace-20ms-check','--latency-only-check'):
+        result=trace9175(mode)
+        assert result.returncode==0 and 'levels_khz=1600000,2700000,4100000 background_khz=1600000' in result.stdout
+    common=table.read_text()
+    table.write_text('4100000 1600000')
+    assert trace9175('--trace-20ms-check').returncode and trace9175('--latency-only-check').returncode
+    table.write_text(common)
     def run9175(*args):
         return subprocess.run(['bash',str(wrapper),'--epyc9175f','--allow-global',*map(str,args)],
-            env=dict(env,TEST_BACKGROUND='1500000',TEST_TRACE_CASE='20'),capture_output=True,text=True,timeout=180)
-    pilot9175=test_trace(run9175,(1500,2800,4200),'9175',16)
+            env=dict(env,TEST_BACKGROUND='1600000',TEST_TRACE_CASE='20'),capture_output=True,text=True,timeout=180)
+    pilot9175=test_trace(run9175,(1600,2700,4100),'9175',16)
+    for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
+        table.write_text('4200000 2800000 1500000')
+    assert run9175('--trace-20ms',pilot9175,base/'changed-table').returncode
     p=subprocess.run(['bash',str(wrapper),'--rt-priority','99','--trace-20ms',str(checkdir),str(base/'bad-rt')],
                      env=env,capture_output=True,text=True)
     assert p.returncode and not (base/'bad-rt').exists()
@@ -302,8 +321,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert latency('--latency-only-pilot',short).returncode
     assert latency('--latency-only-check').returncode==0
     assert 'levels_khz=1500000,2800000,4200000' in latency('--epyc9175f','--latency-only-check').stdout
+    for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
+        table.write_text('4201000 4100000 2700000 2200000 1600000')
     def latency9175(*args,**flags):
-        return latency('--epyc9175f','--allow-global',*args,**flags)
+        return latency('--epyc9175f','--allow-global',*args,CASE='turin',TEST_BACKGROUND='1600000',**flags)
     assert latency9175('--latency-only-check').returncode==0
     assert latency9175('--latency-only',pilot,base/'wrong-pilot').returncode
     assert (base/'called').read_text()==called
@@ -318,7 +339,8 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         rows=list(csv.DictReader(stream))
     assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
     for folder,n in [(short,10),(base/'short-full',1000)]:
-        check_latency_output(folder,'epyc9175f','1500000,2800000,4200000')
+        check_latency_output(folder,'epyc9175f','1600000,2700000,4100000')
+        assert 'expected_q=42' in (folder/'settings.txt').read_text().splitlines()
         assert f'trials_per_condition={n}' in (folder/'settings.txt').read_text().splitlines()
         paths=list(folder.glob('*-to-*/batch-0/latency.csv'))
         assert len(paths)==6
@@ -328,7 +350,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     called=(base/'called').read_text().count('called')
     assert latency9175('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
     assert (base/'called').read_text().count('called')==called+1
-    raw=short/'1500-to-4200/batch-0/latency.csv'
+    raw=short/'1600-to-4100/batch-0/latency.csv'
     original=raw.read_bytes()
     raw.write_text('truncated')
     assert latency9175('--latency-only',short,base/'truncated').returncode

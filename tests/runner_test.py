@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Test actual runner preflight with fake sysfs; never invoke sudo/build."""
+"""Test runner preflight and helper setup without privileges or system changes."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
@@ -35,3 +36,92 @@ with tempfile.TemporaryDirectory(prefix="ftalat-runner-") as td:
     (policy / "scaling_available_governors").write_text("performance powersave")
     case([], False, "userspace governor unavailable")
 print("PASS: actual runner preflight: table/range/explicit pair/bounds/unsupported mode")
+
+with tempfile.TemporaryDirectory(prefix="ftalat-helper-") as td:
+    base = Path(td)
+    (base/'build').mkdir()
+    built = base/'build/ftalat_cpufreq_helper'
+    built.write_bytes(b'new helper')
+    helper = base/'installed'
+    script = base/'runner.sh'
+    runner = (root/'run_ftalat.sh').read_text()
+    runner = runner.replace('/usr/local/libexec/ftalat-cpufreq-helper',str(helper))
+    runner = runner.replace('/run/vb-cpufreq-',td+'/vb-cpufreq-')
+    # Substitute only the build, trusted directory, ownership and sudo boundary.
+    runner = runner[:runner.index('build(){')] + r'''
+build(){ :; }
+trusted_path(){ :; }
+stat(){
+ case $2 in
+  %u) echo 0;;
+  %u:%g:%a) echo 0:0:755;;
+  *) command stat "$@";;
+ esac
+}
+sudo(){
+ echo called >> "$ROOT/calls"
+ if [[ $1 == -v && -f $ROOT/start-job ]];then touch "$ROOT/vb-cpufreq-2.state";fi
+ [[ $1 != -v ]] || return 0
+ [[ $1 == -- && $2 == /usr/bin/install && ${!#} == "$ROOT/installed" ]] || exit 91
+ shift 2
+ [[ $1 == -D && $2 == -o && $3 == root && $4 == -g && $5 == root ]] || exit 92
+ shift 5
+ /usr/bin/install -D "$@"
+ if [[ -f $ROOT/corrupt ]];then echo corrupt > "$ROOT/installed";fi
+}
+''' + runner[runner.index('check_helper_idle(){'):]
+    script.write_text(runner)
+    calls = base/'calls'
+    (base/'tests').mkdir()
+    check = base/'tests/test.sh'
+    def setup(ok=True):
+        p = subprocess.run(['bash',str(script),'--self-test','--install-helper'],text=True,capture_output=True,timeout=5)
+        assert (p.returncode==0)==ok, (p.stdout,p.stderr)
+        return p.stdout
+    check.write_text('exit 3\n')
+    setup(False)
+    assert not calls.exists() and not helper.exists()
+    check.write_text('exit 0\n')
+    (base/'start-job').touch()
+    setup(False)
+    assert calls.read_text()=='called\n' and not helper.exists()
+    (base/'start-job').unlink()
+    (base/'vb-cpufreq-2.state').unlink()
+    assert '未設置' in setup() and helper.read_bytes()==built.read_bytes()
+    calls.unlink()
+    assert '一致しました' in setup() and not calls.exists()
+    helper.write_bytes(b'old helper')
+    pending = base/'vb-cpufreq-2.state'
+    pending.touch()
+    setup(False)
+    assert not calls.exists() and helper.read_bytes()==b'old helper'
+    pending.unlink()
+    messages=setup()
+    assert '一致しません' in messages and 'インストール後' in messages
+    backup,=(base/'build').glob('helper-backup.*')
+    assert helper.read_bytes()==built.read_bytes() and (backup/'ftalat-cpufreq-helper').read_bytes()==b'old helper'
+    subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=backup,check=True)
+    (base/'corrupt').touch()
+    built.write_bytes(b'other')
+    setup(False)
+    calls.unlink()
+    helper.unlink()
+    helper.symlink_to(built)
+    setup(False)
+    assert not calls.exists()
+print("PASS: helper match, missing, update with backup, recovery, verification and symlink gates")
+
+# Exercise the two runbooks' naming snippets, without running their measurements.
+for mode in ('latency','20ms'):
+    doc=(root/f'EPYC-{mode.upper()}-ja.md').read_text()
+    line,=[s for s in doc.splitlines() if s.startswith('OUT=$(mktemp')]
+    choices=re.findall(r'`(runner=\(bash experiment_adapted.sh --epyc[^)]+\))`',doc)
+    assert len(choices)==4 and 'bash run_ftalat.sh --self-test --install-helper' in doc
+    for runner in choices:
+        cpu=runner.split()[2].rstrip(')')[2:]
+        with tempfile.TemporaryDirectory(prefix='test results ') as folder:
+            cmd='set -eu\nRESULTS_DIR="$1"\n'+runner+'\n'+line+'\nprintf "%s" "$OUT"'
+            out=Path(subprocess.check_output(['bash','-c',cmd,'bash',folder],text=True))
+            assert out.is_dir() and out.parent==Path(folder)
+            assert re.fullmatch(cpu+'-'+mode+r'\.[a-zA-Z0-9]{8}',out.name)
+print("PASS: CPU-specific result directories for both EPYC runbooks")

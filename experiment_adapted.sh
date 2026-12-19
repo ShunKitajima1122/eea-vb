@@ -50,7 +50,7 @@ sweep_preflight(){
   selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
   levels=$selected
-  if [[ $profile != epyc9175f ]];then level_args=("$levels" "$profile");fi
+  level_args=("$levels" "$profile")
   BACKGROUND=${levels%%,*}
   check_msr_devices
   echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
@@ -373,7 +373,7 @@ for strategy in "${methods[@]}";do
    if ((threads==2));then child_args+=(smt);fi
   elif ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
-   if [[ $profile != epyc9175f ]];then child_args+=("$profile" "$levels" "$ticks");fi
+   child_args+=("$profile" "$levels" "$ticks")
    if ((threads==2));then child_args+=(smt);fi
   fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi

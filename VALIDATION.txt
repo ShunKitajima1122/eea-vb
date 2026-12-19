@@ -1,3 +1,8 @@
+EPYC common ACPI selection and helper setup / WSL Ubuntu x86-64:
+PASS: both adapted builds and bash run_ftalat.sh --self-test for the measurement changes. The 9175F simulation selected 1600/2700/4100 MHz with 1600 MHz background, ran both pilots, 60 main traces and 6000 main latency trials, and checked plots, restoration and rejection of changed or insufficient common levels. The 4200 tick/us and 42-tick gates remain in force.
+PASS: separate runner and partial-runner tests after changing setup. Verified all eight CPU-specific output names. Simulated sudo in a temporary directory, including matching, absent, different, backup, failed self-test, pending recovery before and during authentication, post-install verification failure and symlink refusal.
+No physical EPYC measurements, privileged installation or CPU settings changed.
+
 EPYC 9124 / WSL Ubuntu x86-64:
 PASS: both adapted builds and bash run_ftalat.sh --self-test. Simulated 16-policy pilot and main runs covered six directions, 60 main 20 ms traces and 6000 main latency trials. Checked restoration, model, frequency table and TSC gates, mixed pilot rejection and trace quality boundaries at 250 us and 90% coverage.
 PASS: read-only preflight snapshot checked for home paths, numeric user and group IDs, user cgroup paths and root filesystem UUID.

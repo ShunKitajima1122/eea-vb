@@ -4,7 +4,7 @@
 #define FTALAT_COMPANION_NO_MAIN
 static const char *latency_online="0-15";
 #define FTALAT_ONLINE_EXPECTED latency_online
-static unsigned background_khz=1500000;
+static unsigned background_khz;
 #define FTALAT_BACKGROUND_REQUEST background_khz
 #include "settling_probe.c"
 
@@ -152,7 +152,7 @@ static void trial(unsigned start,unsigned target,struct band a,struct band b,
     verify_environment();
 }
 
-static unsigned levels[3]={1500000,2800000,4200000};
+static unsigned levels[3];
 
 static unsigned endpoint(const char *arg) {
     for(unsigned i=0;i<3;i++){
@@ -164,27 +164,31 @@ static unsigned endpoint(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if((argc==7 || argc==8) && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p") ||
-                                     !strcmp(argv[4],"epyc9124"))){
+    if(argc!=7 && argc!=8)return 2;
+    {
         int p24=!strcmp(argv[4],"epyc7443p"),g16=!strcmp(argv[4],"epyc9124");
+        int f16=!strcmp(argv[4],"epyc9175f");
+        if(!p24 && !g16 && !f16 && strcmp(argv[4],"epyc7373x"))return 2;
         if(p24)latency_online="0-23";
         /* EPYC 7443P with SMT on: CPUs 0-47 online, sibling of CPU n is n+24. */
         if(argc==8){
             if(!p24 || strcmp(argv[7],"smt"))return 2;
             latency_online="0-47";
         }
-        unsigned base=p24?2850:g16?3000:3050;
+        unsigned base=f16?4200:p24?2850:g16?3000:3050;
         char tail;
         if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||
            levels[0]<1000000 || levels[0]>2000000 || levels[2]<2800000 || levels[2]>base*1000U ||
            levels[1]<levels[0]+200000 || levels[2]<levels[1]+200000 ||
            levels[0]%1000 || levels[1]%1000 || levels[2]%1000)return 2;
         char *end;
-        tsc_mhz=strtod(argv[6],&end);
-        if(*end || !isfinite(tsc_mhz) || tsc_mhz<base*.98 || tsc_mhz>base*1.02)return 2;
+        double measured=strtod(argv[6],&end);
+        double tolerance=f16?21.:base*.02;
+        if(*end || !isfinite(measured) || fabs(measured-base)>tolerance)return 2;
         background_khz=levels[0];
-        quantum=0;
-    }else if(argc!=4)return 2;
+        /* The 9175F keeps its 42-tick and nominal 4200 tick/us calibration. */
+        if(!f16){quantum=0;tsc_mhz=measured;}
+    }
     unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;
     unsigned start=endpoint(argv[2]),target=endpoint(argv[3]);
     if(!n || !start || !target || start==target)return 2;

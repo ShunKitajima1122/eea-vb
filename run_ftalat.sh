@@ -35,7 +35,7 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --all                  Every ordered pair within the target policy limits
   --out NEW_DIRECTORY    Result directory
   --build-only           Compile as the regular user
-  --install-helper       Compile as user; sudo install the guardian only
+  --install-helper       Compare the build; sudo install only if different or missing
   --self-test            Compile and run tests with no CPUFreq changes
 Continuous-range drivers without a table need BOTH --from-khz and --to-khz.
 Modes without userspace/scaling_setspeed are unsupported; no automatic mode switch.
@@ -107,16 +107,58 @@ trusted_path(){
   mode=$(stat -c %a "$p");(( (8#$mode&0022)==0 ))||die "Writable install directory: $p"
  done
 }
+check_helper_idle(){
+ if compgen -G '/run/vb-cpufreq-*.state' >/dev/null;then
+  die 'Active measurement or pending recovery. Resolve it before installing the helper.'
+ fi
+}
+install_helper_if_needed(){
+ local built="$ROOT/build/ftalat_cpufreq_helper" mode backup=''
+ trusted_path
+ [[ ! -L $HELPER ]] || die 'Refusing a symlink at the helper path'
+ if [[ -e $HELPER ]];then
+  [[ -f $HELPER && -r $HELPER && $(stat -c %u "$HELPER") == 0 ]] || die 'Untrusted or unreadable installed helper'
+  mode=$(stat -c %a "$HELPER")
+  (( (8#$mode&06022)==0 )) || die 'Unsafe installed helper permissions'
+  if cmp -s -- "$built" "$HELPER";then
+   [[ -x $HELPER ]] || die 'Matching helper is not executable'
+   echo '既設ヘルパーはビルド結果と一致しました。インストールを省略します。'
+   return 0
+  else
+   [[ $? == 1 ]] || die 'Cannot compare installed helper'
+  fi
+  echo '既設ヘルパーはビルド結果と一致しません。旧版を保存して更新します。'
+ else
+  echo 'ヘルパーが未設置です。新規インストールします。'
+ fi
+ check_helper_idle
+ if [[ -e $HELPER ]];then
+  backup=$(mktemp -d "$ROOT/build/helper-backup.XXXXXXXX")
+  cp -- "$HELPER" "$backup/ftalat-cpufreq-helper"
+  cmp -s -- "$HELPER" "$backup/ftalat-cpufreq-helper" || die 'Helper backup verification failed'
+  (cd "$backup" && sha256sum ftalat-cpufreq-helper > SHA256SUMS && cat SHA256SUMS)
+  printf '旧版の保存先  build/%s/\n' "${backup##*/}"
+ fi
+ sudo -v
+ # A password prompt may have left time for another job or update to start.
+ check_helper_idle
+ if [[ -n $backup ]];then
+  [[ ! -L $HELPER && -f $HELPER ]] && cmp -s -- "$HELPER" "$backup/ftalat-cpufreq-helper" ||
+   die 'Installed helper changed during setup'
+ else
+  [[ ! -e $HELPER && ! -L $HELPER ]] || die 'Helper appeared during setup'
+ fi
+ # Read the home/NFS source as the caller. Root reads an anonymous pipe only.
+ cat -- "$built" | sudo -- /usr/bin/install -D -o root -g root -m 0755 -- /dev/stdin "$HELPER"
+ [[ -f $HELPER && ! -L $HELPER && -x $HELPER && $(stat -c %u:%g:%a "$HELPER") == 0:0:755 ]] ||
+  die 'Unexpected installed helper ownership or permissions'
+ cmp -s -- "$built" "$HELPER" || die 'Installed helper bytes differ from the local build'
+ echo 'インストール後のヘルパーがビルド結果と一致しました。'
+}
 if ((BUILD||INSTALL||TEST));then
  build
  if ((TEST));then bash "$ROOT/tests/test.sh";fi
- if ((INSTALL));then
-  trusted_path
-  sudo -v
-  # Read the home/NFS source as the caller. Root reads an anonymous pipe only.
-  cat -- "$ROOT/build/ftalat_cpufreq_helper" | sudo -- /usr/bin/install -D -o root -g root -m 0755 -- /dev/stdin "$HELPER"
-  cmp -s -- "$ROOT/build/ftalat_cpufreq_helper" "$HELPER" || die 'Installed helper bytes differ from the local build'
- fi
+ if ((INSTALL));then install_helper_if_needed;fi
  exit 0
 fi
 allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)

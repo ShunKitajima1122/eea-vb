@@ -24,17 +24,17 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
            'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
 
 
-# Zen 3 (7373X, 7443P) and Zen 4 (9124) profiles: cores and highest level (kHz),
-# with three levels chosen from the common ACPI table.
-MILAN = {'epyc7373x': (16, 3050000), 'epyc7443p': (24, 2850000), 'epyc9124': (16, 3000000)}
+# Cores and highest non-boost request (kHz) for the two six-direction experiments.
+ACPI_PROFILES = {'epyc9175f': (16, 4200000), 'epyc7373x': (16, 3050000),
+                 'epyc7443p': (24, 2850000), 'epyc9124': (16, 3000000)}
 # Profiles whose latency and 20 ms runs also accept SMT on (two threads per core,
 # sibling of CPU i is i+cores, one acpi-cpufreq policy per logical CPU).
 SMT_PROFILES = ('epyc7443p',)
 
 
-def milan_threads(root, profile):
+def acpi_threads(root, profile):
     """Return 1 (SMT off or nosmt) or 2 (SMT on) from the online CPU list."""
-    count = MILAN[profile][0]
+    count = ACPI_PROFILES[profile][0]
     online = (root/'online').read_text().strip()
     if online == f'0-{count-1}':
         return 1
@@ -44,11 +44,11 @@ def milan_threads(root, profile):
                      + (f' (or 0-{2*count-1} with SMT on)' if profile in SMT_PROFILES else ''))
 
 
-def milan_levels(text, profile='epyc7373x'):
+def acpi_levels(text, profile='epyc7373x'):
     levels = tuple(map(int, text.split(',')))
     if (len(levels) != 3 or any(v%1000 for v in levels)
             or not 1000000 <= levels[0] <= 2000000
-            or not 2800000 <= levels[2] <= MILAN[profile][1]
+            or not 2800000 <= levels[2] <= ACPI_PROFILES[profile][1]
             or min(levels[1]-levels[0], levels[2]-levels[1]) < 200000):
         raise ValueError(f'unsupported {profile} frequency plan: {text}')
     return levels
@@ -56,18 +56,19 @@ def milan_levels(text, profile='epyc7373x'):
 
 def pairs_for(cfg):
     model = cfg.get('cpu_profile', 'epyc9175f')
-    if model == 'epyc9175f':
+    # Historical sweeps and early latency results had no saved profile.
+    if model == 'epyc9175f' and ('cpu_profile' not in cfg or cfg.get('method') != 'latency_only_v1'):
         if 'levels_khz' in cfg and cfg['levels_khz'] != ','.join(map(str, DEFAULTS)):
             raise ValueError('unexpected EPYC 9175F frequencies')
         return PAIRS
-    if model not in MILAN or cfg['method'] != 'latency_only_v1':
+    if model not in ACPI_PROFILES or cfg['method'] != 'latency_only_v1':
         raise ValueError('unexpected CPU profile')
-    return tuple(permutations(milan_levels(cfg['levels_khz'], model), 2))
+    return tuple(permutations(acpi_levels(cfg['levels_khz'], model), 2))
 
 
-def milan_profile(root, profile='epyc7373x'):
-    count, ceiling = MILAN[profile]
-    threads = milan_threads(root, profile)
+def acpi_profile(root, profile='epyc7373x'):
+    count, ceiling = ACPI_PROFILES[profile]
+    threads = acpi_threads(root, profile)
     packages = set()
     cores = set()
     common = None
@@ -93,7 +94,7 @@ def milan_profile(root, profile='epyc7373x'):
     low,high = candidates[0],candidates[-1]
     middle = min(candidates[1:-1],key=lambda v:abs(2*v-low-high))
     text = f'{low},{middle},{high}'
-    preflight(root, milan_levels(text, profile), count=count, threads=threads)
+    preflight(root, acpi_levels(text, profile), count=count, threads=threads)
     return text
 
 
@@ -447,7 +448,8 @@ def report(root):
                     or tuple(int(s[k]) for k in ('batch','start_khz','target_khz','trials')) != (batch,a,b,n)):
                 raise ValueError(f'incomplete condition {path}')
             if latency:
-                if pairs_for(s) != pairs or s['method'] != info['method'] or batch:
+                if (s.get('cpu_profile') != info.get('cpu_profile') or pairs_for(s) != pairs
+                        or s['method'] != info['method'] or batch):
                     raise ValueError('unexpected latency batch')
                 trials.extend(latency_rows(path, n))
                 continue
@@ -470,24 +472,21 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
-    if action in MILAN and not options:
-        print(milan_profile(Path(arg), profile=action))
+    if action in ACPI_PROFILES and not options:
+        print(acpi_profile(Path(arg), profile=action))
         sys.exit(0)
     if options and not ((action == 'pilot' and len(options) == 1) or
                         (action == 'plan' and (len(options) == 1 or
-                         (len(options) == 2 and options[1] in MILAN)))):
+                         (len(options) == 2 and options[1] in ACPI_PROFILES)))):
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
-    elif action == 'epyc9175f' and not options:
-        preflight(Path(arg))
-        print(','.join(map(str, DEFAULTS)))
     elif action == 'pilot':
         verify_pilot(Path(arg), *options)
     elif action == 'plan':
         if options and arg not in ('latency-only','latency-only-pilot','trace-20ms','trace-20ms-pilot'):
             sys.exit('Unexpected custom levels')
-        pairs = tuple(permutations(milan_levels(*options),2)) if options else PAIRS
+        pairs = tuple(permutations(acpi_levels(*options),2)) if options else PAIRS
         for row in plan(arg, pairs=pairs):
             print(*row)
     elif action == 'batch':

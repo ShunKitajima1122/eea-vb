@@ -2,11 +2,11 @@
 
 CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方向の応答を記録する。目標周波数の**書き込み完了を0 µs**とし、要求前5ブロックと要求後20 msの実効周波数・実行時間・ΔTSCを保存する。CPU電源電圧は別コアで並行して読み、同じ時刻に合わせる。全機種で方式は `epyc_trace_v2`、予備は各方向2試行（計12試行）、本測定は各方向10試行（計60試行）。方向の順序は遅延測定と同じ固定シードで決め、各測定の `plan.txt` に保存する。
 
-**予備・本測定は全CPUの設定変更とCPU2への連続負荷が許可された専用時間帯に限る。** 方向ごとに全policyをuserspaceにし、全体のBoostを一時無効化する。CPU2以外の全論理CPUには下表の最低値を要求する。一般ユーザー・通常優先度で実行し、全体にsudoを付けない。上下限、SMT、オンライン状態、IRQ、カーネル設定は変更しない。
+**予備・本測定は全CPUの設定変更とCPU2への連続負荷が許可された専用時間帯に限る。** 方向ごとに全policyをuserspaceにし、全体のBoostを一時無効化する。CPU2以外の全論理CPUには共通表から選択した最低値を要求する。一般ユーザー・通常優先度で実行し、全体にsudoを付けない。上下限、SMT、オンライン状態、IRQ、カーネル設定は変更しない。
 
 | 機種 | オンラインCPUとpolicy数 | CPU2の要求周波数（GHz） |
 |---|---|---|
-| EPYC 9175F | 0～15、16 policy | 1.50・2.80・4.20（固定） |
+| EPYC 9175F | 0～15、16 policy | 共通ACPI表から選択。例 1.50・2.80・4.20 |
 | EPYC 7373X | 0～15、16 policy | 共通ACPI表から選択。例 1.50・2.40・3.05 |
 | EPYC 7443P | 0～23、24 policy または 0～47、48 policy | 共通ACPI表から選択。例 1.50・2.20・2.85 |
 | EPYC 9124 | 0～15、16 policy | 共通ACPI表から選択。例 1.50・2.20・3.00 |
@@ -15,11 +15,13 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 - 遅延測定の後に行う場合は、全方向で復元エラー0、測定前後の `cpufreq.txt` の差分なしを確認する。版と結果の場所を控え、新しい `OUT` を用意する。手順1の `levels_khz`、`background_khz`、SMT構成を遅延測定の記録と照合する。
 - 20 ms観測では各100標本の前後でPMUとスレッドCPU時間を読み、その外側で壁時計を読む。開始条件は記録後に検査する。目標に到達しても観測を続ける。測定処理と判定方法に違いがあるため、遅延測定の到達時刻と直接同一視しない。
 
-## 1. 機種の選択と読み取り専用の確認
+## 1. 機種の選択・事前確認とヘルパーの準備
 
 [取得・更新手順](GIT-SERVER-ja.md)に従い、このリポジトリの `epyc_trace_v2` 対応版を用意する。以下は同じBashで実行し、失敗したら次へ進まない。対象ホストで次のうち**該当する1行だけ**を実行する。
 
 実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
+
+**手順1の最後に共有ヘルパーを照合し、必要なら自動でインストールする。** 更新が許可され、他の測定や未復元状態がないときに実行する。一致時はメッセージを表示してsudoを使わず終了する。不一致時は旧版とSHA256SUMSを `build/helper-backup.XXXXXXXX/` に退避し、未設置時も含めてヘルパーだけをsudoで導入する。更新後の再照合に失敗したら先へ進まない。更新は実験後も残る。[退避と復旧](OPERATIONS-ja.md#epycの共有ヘルパー更新)を参照。
 
 | 機種 | 選択コマンド |
 |---|---|
@@ -41,8 +43,9 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 ```bash
 export EPYC_VOLTAGE=required
 cd "$(git rev-parse --show-toplevel)"
+# runner の機種名を使う。例 epyc9175f-20ms.XXXXXXXX
 mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
-OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc-20ms.XXXXXXXX")
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/${runner[2]#--}-20ms.XXXXXXXX")
 printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
@@ -57,24 +60,14 @@ printf 'Run=%s\n' "${OUT##*/}"
   cat /sys/devices/system/clocksource/clocksource0/current_clocksource
   bash plot_results.sh --check
   bash plot_results.sh --offline --check
-  bash run_ftalat.sh --self-test
   bash build_adapted_ftalat.sh
-  cmp build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
+  bash run_ftalat.sh --self-test --install-helper
 )
 ```
 
-`--trace-20ms-check` は読み取り専用。CPU2の機種名・ベンダー・family・model、表のオンラインCPU範囲、CPU2と制御用CPUのaffinity、単独policy、SMT相方、`acpi-cpufreq`、userspace、周波数表、上下限、チェックサムを確認する。後続の準備でもCPU設定は変更しない。初回作図にはuvとネットワークが必要。
+`--trace-20ms-check` は読み取り専用。CPU2の機種名・ベンダー・family・model、表のオンラインCPU範囲、CPU2と制御用CPUのaffinity、単独policy、SMT相方、`acpi-cpufreq`、userspace、周波数表、上下限、チェックサムを確認する。CPU設定の変更は手順2から。手順1で共有ファイルを変更するのはヘルパーの導入時だけ。初回作図にはuvとネットワークが必要。
 
-全機種で全policyと各CPUの `/dev/cpu/N/msr` が必要。9175FはCPU2で3点、他CPUで1.5 GHzを要求可能なことを確認する。7373X・7443P・9124では1ソケットを確認し、全policy共通のACPI表のうち1,000 MHz以上、機種上限（7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzから最低・最高と両者の中央に最も近い内側の1点を選ぶ。最低は2,000 MHz以下、最高は2,800 MHz以上、隣り合う2点の差は200 MHz以上が必要。周波数表が足りない場合は停止する。
-
-### 1a. 既設ヘルパーと一致しない場合
-
-`cmp` の不一致や未設置時は測定を止める。コンパイラ更新によって同一ソースでもバイナリが異なる場合がある。次のコマンドと[ヘルパーの確認・更新手順](EPYC9175F-ja.md#3-ヘルパーの一致確認)を参照する。管理者が更新を許可し、使用中の実験や未復元の状態がなく、旧版を保管した場合だけ更新する。完全一致を確認するまで測定しない。
-
-```bash
-sha256sum build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
-readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
-```
+全機種で1ソケットと全policy、各CPUの `/dev/cpu/N/msr` を確認する。全4機種で全policyの `scaling_available_frequencies` の共通部分から、1,000 MHz以上かつ機種上限（9175Fは4,200 MHz、7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzを抽出する。最低・最高とその中点に最も近い内側の1点を選ぶ。同距離なら低い方を使う。最低は2,000 MHz以下、最高は2,800 MHz以上、隣接差は200 MHz以上が必要。3点を選べない場合や要求がpolicyの上下限を外れる場合は停止する。
 
 ## 2. 6方向の予備測定
 

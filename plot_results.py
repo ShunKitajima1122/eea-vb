@@ -203,6 +203,11 @@ def read_trace(folder):
     return blocks
 
 
+# One invalid block (valid blocks are at most 200 us) plus the gaps beside it.
+# At 1.5 GHz a block lasts about 94 us, so 100 us rejected any single loss.
+MAX_UNOBSERVED_US = 250
+
+
 def matched_quality(run, start, target):
     """Include invalid blocks and both edges when measuring unobserved time."""
     good = [r for r in run if r['valid']]
@@ -213,7 +218,7 @@ def matched_quality(run, start, target):
     coverage = sum(r['end_us']-r['begin_us'] for r in post)/20000
     hits = sum(r['block'] < 0 and abs(r['cycles_per_thread_us']/start-1)<=.05 for r in good)
     tail = [r['cycles_per_thread_us'] for r in post if r['begin_us'] >= 18000]
-    ok = hits >= 4 and len(tail) >= 10 and abs(median(tail)/target-1)<=.05 and coverage >= .90 and gap <= 100
+    ok = hits >= 4 and len(tail) >= 10 and abs(median(tail)/target-1)<=.05 and coverage >= .90 and gap <= MAX_UNOBSERVED_US
     return dict(start_hits=hits, max_unobserved_us=gap, coverage_fraction=coverage,
                 tail_blocks=len(tail), tail_median_mhz=median(tail) if tail else '', quality_ok=int(ok))
 

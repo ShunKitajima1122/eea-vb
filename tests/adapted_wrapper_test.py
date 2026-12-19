@@ -394,13 +394,23 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         bad=matched('--trace-20ms-pilot',base/failure,**{failure:'1'})
         assert bad.returncode and (base/'called').read_text()==calls+'called\n',(bad.stdout,bad.stderr)
     check=test_trace(matched,(1600,2450,3050),'7373',16)
-    # Remove PMU coverage in just one trial. The other trial is still valid.
-    probe=check/'trace-20ms-pilot/1600-to-2450/probe.csv'
+    # Remove PMU coverage in just one trial. One lost block is tolerated;
+    # losses spanning more than the unobserved-time limit fail the pilot.
+    plots=runpy.run_path(str(root/'plot_results.py'))
+    folder=check/'trace-20ms-pilot/1600-to-2450'
+    probe=folder/'probe.csv'
     with probe.open() as f:
         rows=list(csv.reader(f))
-    for r in rows[1:]:
-        if r[0]=='1' and r[1]=='1':
-            r[7]='0'
+    lost=[r for r in rows[1:] if r[0]=='1' and int(r[1])>=1]
+    lost[0][7]='0'
+    with probe.open('w') as f:
+        csv.writer(f).writerows(rows)
+    plots['validate_trace'](folder)
+    for r in lost:
+        r[7]='0'
+        if (int(r[5])-int(lost[0][4]))/1000>plots['MAX_UNOBSERVED_US']:break
+    else:
+        raise AssertionError('fake trace too short to exceed the unobserved-time limit')
     with probe.open('w') as f:
         csv.writer(f).writerows(rows)
     calls=(base/'called').read_text()

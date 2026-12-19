@@ -98,18 +98,29 @@ static void summarize(struct row *r,const struct reference *ref,unsigned n) {
     if(ref){r->ref_low=ref->low;r->ref_high=ref->high;
         r->overlap=!(r->high<ref->low || r->low>ref->high);}
 }
+/* 20 ms traces read the wall clock outside the counter reads. An interrupt
+ * next to a counter read then falls inside both the CPU-time and wall-clock
+ * spans instead of inflating CPU time alone. Other probes keep the old order. */
+#ifdef FTALAT_TIMED_CYCLES
+#define FTALAT_BRACKET_COUNTERS (FTALAT_TIMED_CYCLES)
+#else
+#define FTALAT_BRACKET_COUNTERS 0
+#endif
 /* Shared acquisition call site for calibration blocks, controls and checks.
  * GCC must not inline/clone a specialized version for each caller. The optional
  * detected sample predates these counter/clock windows. */
 static __attribute__((noinline,noclone)) void collect_samples(struct row *r,unsigned n,
                                                               int have_first,unsigned long first) {
+    const int bracket=FTALAT_BRACKET_COUNTERS;
+    if(bracket)r->start_ns=now_ns(CLOCK_MONOTONIC_RAW);
     uint64_t c0=cycles_read(),t0=now_ns(CLOCK_THREAD_CPUTIME_ID);
-    r->start_ns=now_ns(CLOCK_MONOTONIC_RAW);
+    if(!bracket)r->start_ns=now_ns(CLOCK_MONOTONIC_RAW);
     unsigned i=0;
     if(have_first)samples[i++]=first;
     for(;i<n;i++)samples[i]=loop();
-    r->end_ns=now_ns(CLOCK_MONOTONIC_RAW);
+    if(!bracket)r->end_ns=now_ns(CLOCK_MONOTONIC_RAW);
     uint64_t t1=now_ns(CLOCK_THREAD_CPUTIME_ID),c1=cycles_read();
+    if(bracket)r->end_ns=now_ns(CLOCK_MONOTONIC_RAW);
     if(t1>t0)r->cpu_ns=t1-t0;
     if(c1>=c0)r->cycles=c1-c0;
     r->first=samples[0];

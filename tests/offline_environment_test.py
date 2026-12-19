@@ -32,7 +32,6 @@ with tempfile.TemporaryDirectory(prefix='offline-environment-') as temporary:
 static unsigned cpu=2,requested=2800000;
 static const char *expected_online;
 #define FTALAT_ONLINE_EXPECTED expected_online
-#define FTALAT_POLICY_TRACE (!strcmp(expected_online,"policy2"))
 #define FTALAT_BACKGROUND_REQUEST 1500000U
 static void ftalat_abort(const char *s){fprintf(stderr,"%s\n",s);exit(2);}
 static int sched_getcpu(void){return 2;}
@@ -49,40 +48,12 @@ int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verif
         if error:
             assert error in result.stderr, result.stderr
     check('0-15')
-    # The 7373X trace checks the requested policy even with Boost on and
-    # other governors unchanged. A shared domain or changed request must fail.
-    (sysroot/'cpu2/topology').mkdir(parents=True)
-    target=policies/'policy2'
-    (sysroot/'cpu2/cpufreq').symlink_to(target)
-    siblings=sysroot/'cpu2/topology/thread_siblings_list'
-    write(siblings,'2\n')
-    write(target/'related_cpus','2\n')
-    write(target/'freqdomain_cpus','2\n')
-    write(policies/'boost','1\n')
-    write(policies/'policy0/scaling_governor','schedutil\n')
-    check('policy2')
-    write(siblings,'2,10\n')
-    check('policy2','SMT changed')
-    write(siblings,'2\n')
-    for attr,bad in [('freqdomain_cpus','2 3'),('scaling_setspeed','1500000'),('scaling_governor','schedutil')]:
-        old=(target/attr).read_text()
-        write(target/attr,bad)
-        check('policy2','policy membership, governor or request changed')
-        write(target/attr,old)
-    # nosmt: ACPI lists the offline SMT sibling, which must read online=0.
-    write(target/'freqdomain_cpus','2 26\n')
-    check('policy2','policy membership, governor or request changed')
-    (sysroot/'cpu26').mkdir()
-    write(sysroot/'cpu26/online','1\n')
-    check('policy2','policy membership, governor or request changed')
-    write(sysroot/'cpu26/online','0\n')
-    check('policy2')
-    write(target/'freqdomain_cpus','3 26\n')
-    check('policy2','policy membership, governor or request changed')
-    write(target/'freqdomain_cpus','2\n')
-    write(policies/'boost','0\n')
-    write(policies/'policy0/scaling_governor','userspace\n')
-    print('PASS: policy-only 7373X checks CPU2 and leaves global Boost and other governors alone')
+    for attr,bad in [('scaling_setspeed','1500000'),('scaling_governor','schedutil'),('boost','1')]:
+        path=policies/'policy2'/attr
+        old=path.read_text()
+        write(path,bad)
+        check('0-15','governor/request/Boost changed')
+        write(path,old)
     write(sysroot/'online', '0,2\n')
     # Reproduce an offline affected_cpus attribute returning EOF. The old code
     # aborted before calibration; the validator must never read inactive attrs.

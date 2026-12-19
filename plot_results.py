@@ -161,23 +161,34 @@ def latency(folder):
     save_figure(fig, folder, 'latency-trials', plt)
 
 
-MATCHED = 'epyc7373x_matched_trace_v1'
-MILAN_TRACES = {'epyc7373x_trace_v1': ('epyc7373x', 3050), 'epyc7443p_trace_v1': ('epyc7443p', 2850),
-                MATCHED: ('epyc7373x', 3050)}
+TRACE_V2 = 'epyc_trace_v2'
+SIX_WAY = (TRACE_V2, 'epyc7373x_matched_trace_v1')
+LEGACY_TRACES = {'epyc7373x_trace_v1': 'epyc7373x', 'epyc7443p_trace_v1': 'epyc7443p',
+                 'epyc7373x_matched_trace_v1': 'epyc7373x'}
+PROFILE_TRACES = (*LEGACY_TRACES, TRACE_V2)
+BASE_MHZ = {'epyc9175f': 4200, 'epyc7373x': 3050, 'epyc7443p': 2850}
 
 
 def read_trace(folder):
     s = settings(folder)
-    if s.get('method') not in MILAN_TRACES:
+    if s.get('method') not in PROFILE_TRACES:
         return list(iter_trace(folder))
-    profile, base = MILAN_TRACES[s['method']]
+    profile = LEGACY_TRACES.get(s['method'], s.get('cpu_profile'))
+    if profile not in BASE_MHZ:
+        raise ValueError('unexpected EPYC CPU profile')
+    base = BASE_MHZ[profile]
     rate = float(s['tsc_ticks_per_ns'])
     trials = int(s['trials'])
     expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
-    if s['method'] == MATCHED:
+    if s['method'] in SIX_WAY:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
-        levels = sweep['milan_levels'](s['levels_khz'], profile)
+        if profile == 'epyc9175f':
+            levels = sweep['DEFAULTS']
+            if tuple(map(int, s['levels_khz'].split(','))) != levels or rate != 4.2:
+                raise ValueError('unexpected 9175F trace settings')
+        else:
+            levels = sweep['milan_levels'](s['levels_khz'], profile)
         if low == high or low not in levels or high not in levels:
             raise ValueError('unexpected matched trace pair')
     elif not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000:
@@ -185,7 +196,8 @@ def read_trace(folder):
     if (s.get('cpu_profile') != profile or trials != expected.get(s['strategy'])
             or not base*98/100000 <= rate <= base*102/100000 or low%1000 or high%1000):
         raise ValueError(f'invalid {profile} trace settings')
-    blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate))
+    blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate,
+                             capacity=1024 if s['method'] == TRACE_V2 else 768))
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
         raise ValueError('no valid post-request frequency measurements')
     return blocks
@@ -209,7 +221,7 @@ def matched_quality(run, start, target):
 def validate_trace(folder):
     blocks = read_trace(folder)
     s = settings(folder)
-    if s.get('method') == MATCHED and s['strategy'] == 'trace-20ms-pilot':
+    if s.get('method') in SIX_WAY and s['strategy'] == 'trace-20ms-pilot':
         for t in range(int(s['trials'])):
             report = matched_quality([r for r in blocks if r['trial']==t],
                                      int(s['start_khz'])/1000, int(s['target_khz'])/1000)
@@ -267,13 +279,13 @@ def trace(folder, dest=None):
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
     plt, np = plot_modules()
     blocks = read_trace(folder)
-    milan = s.get('method') in MILAN_TRACES
-    trials = int(s['trials']) if milan else 10
-    rate = float(s['tsc_ticks_per_ns']) if milan else TSC_TICKS_PER_NS
-    if milan:
+    profile_trace = s.get('method') in PROFILE_TRACES
+    trials = int(s['trials']) if profile_trace else 10
+    rate = float(s['tsc_ticks_per_ns']) if profile_trace else TSC_TICKS_PER_NS
+    if profile_trace:
         for row in blocks:
             del row['ticks_1638'], row['ticks_1680']
-            if s['method'] == MATCHED:
+            if s['method'] in SIX_WAY:
                 row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
                                         and row['end_us']-row['begin_us'] <= 200 else '')
     calibrated = s.get('method') == 'grid_latency_v1'
@@ -290,7 +302,7 @@ def trace(folder, dest=None):
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
     if calibrated:
         metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
-    if s.get('method') == MATCHED:
+    if s.get('method') in SIX_WAY:
         metrics.append(('latency_ticks', 'Trimmed mean ΔTSC (ticks)   ·   ≥ 90 samples'))
     bins = defaultdict(lambda: defaultdict(list))
     summaries = []
@@ -312,7 +324,7 @@ def trace(folder, dest=None):
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)/start-1)<=.05),
                               tail_ok=int(len(tail)>=10 and abs(median(tail)/target-1)<=.05)))
-        if s.get('method') == MATCHED:
+        if s.get('method') in SIX_WAY:
             summaries[-1].update(matched_quality(run,start,target))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
@@ -327,9 +339,9 @@ def trace(folder, dest=None):
         aggregate.append(point)
     write_csv(dest / 'trace-100us.csv', aggregate)
     stems = ['trace-20ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
-    if milan:
+    if profile_trace:
         stems[1] = 'trace-frequency'
-    if s.get('method') == MATCHED:
+    if s.get('method') in SIX_WAY:
         stems[3] = 'trace-latency-ticks'
     mid_ms = np.array([(r['begin_us']+r['end_us'])/2000 for r in blocks])
     valid = np.array([bool(r['valid']) for r in blocks]) & (mid_ms >= -.5)
@@ -340,13 +352,13 @@ def trace(folder, dest=None):
     from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
     for stem, (key, label) in zip(stems, metrics):
         fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
-        model = 'EPYC '+s['cpu_profile'][4:].upper() if milan else 'Request response'
+        model = 'EPYC '+s['cpu_profile'][4:].upper() if profile_trace else 'Request response'
         fig.suptitle(f'{model}    |    {start:g} → {target:g} MHz    ·    CPU 2    ·    n = {trials}', weight='bold')
         values = np.array([r[key] if r[key] != '' else np.nan for r in blocks])
         # Fall back to automatic intervals for a very wide range or test fixtures.
         span = np.ptp(values[valid]) if valid.any() else 0
         unit = {'cycles_per_thread_us': 200, 'estimated_mhz': 200, 'median_ticks': 210}.get(key)
-        if milan and key == 'median_ticks':
+        if profile_trace and key == 'median_ticks':
             unit = None
         if unit and 3*unit < span < 10*unit:
             ax.yaxis.set_major_locator(MultipleLocator(unit))
@@ -460,7 +472,7 @@ def main():
             if 'fixed-path' not in folder.name:
                 latency(folder)
                 count += 1
-        elif (folder / 'probe.csv').exists() and settings(folder).get('method') in ('request_trace_v1', 'grid_latency_v1', *MILAN_TRACES):
+        elif (folder / 'probe.csv').exists() and settings(folder).get('method') in ('request_trace_v1', 'grid_latency_v1', *PROFILE_TRACES):
             trace(folder)
             if settings(folder)['method'] == 'grid_latency_v1':
                 grid_plot(folder)

@@ -8,9 +8,21 @@ CPU2で2.8 → 1.5 GHz、1.5 → 2.8 GHzを各10試行する。目標周波数�
 
 **全16コアのpolicyを一時的にuserspaceにし、非対象CPUに1.5 GHzを要求して全体のBoostを無効にする。** 背景条件を従来の20 ms実験とそろえるため、これらが許可された実験枠だけで実施する。測定は通常優先度で行う。CPUのオフライン化、IRQやカーネル設定の変更は行わない。
 
-1. [取得・更新手順](GIT-SERVER-ja.md)で対象リポジトリのmainを更新する。一般ユーザーのBashで、[20 ms共通手順書](EPYC-20MS-ja.md)で9175Fを選択して**手順1**を実行する。CPU名、ベンダー、ファミリーとモデル番号、CPU2のaffinity、SMT相方、policy共有範囲、ドライバと周波数表、チェックサム、uvの作図、自己テスト、ヘルパーの一致を確認し、コミットを `$OUT/git-commit.txt` に保存する。CPU設定に書き込まない。ヘルパー不一致時は同資料の手順1aで停止・確認する。
-2. 許可された時間に同資料の**手順2**を実行し、新しい `$OUT/check` を作る。負荷上限25秒、MSR監視20秒。3段すべて9/10窓以上、STATIC_CHECKとMSR_STATIC_CHECKのpass=1、両復元エラー0、設定差分なしが必要。旧版や再起動前の結果は使わない。
-3. 同じシェルで次節を実行する。通常の20 ms手順の手順3は不要。実験全体にsudoを付けない。特権操作は権限分離ヘルパーと事前のMSR読出しに限定する。
+1. [取得・更新手順](GIT-SERVER-ja.md)で対象リポジトリのmainを更新する。一般ユーザーのBashで、[20 ms共通手順書](EPYC-20MS-ja.md)で9175Fを選択して**手順1**を実行する。電圧を使わないため `export EPYC_VOLTAGE=auto` としてよい。CPU名、ベンダー、ファミリーとモデル番号、CPU2のaffinity、SMT相方、policy共有範囲、ドライバと周波数表、チェックサム、uvの作図、自己テスト、ヘルパーの一致を確認し、コミットを `$OUT/git-commit.txt` に保存する。CPU設定に書き込まない。ヘルパー不一致時は同資料の手順1aで停止・確認する。
+2. 許可された時間に下記の定常確認を実行し、新しい `$OUT/check` を作る。負荷上限25秒、MSR監視20秒。3段すべて9/10窓以上、STATIC_CHECKとMSR_STATIC_CHECKのpass=1、両復元エラー0、設定差分なしが必要。旧版や再起動前の結果は使わない。
+
+```bash
+(
+  set -eu
+  test -z "$(git status --porcelain)"
+  test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
+  bash experiment_background_low.sh --check "$OUT/check"
+  grep -E 'STATIC_STAGE|STATIC_CHECK|RESTORATION' "$OUT/check/helper.log"
+  cat "$OUT/check/msr-check.txt"
+  diff -u "$OUT/check/"{before,after}/cpufreq.txt
+)
+```
+3. 同じシェルで次節を実行する。通常の20 ms手順の手順2・3は不要。実験全体にsudoを付けない。特権操作は権限分離ヘルパーと事前のMSR読出しに限定する。
 
 ## 2. 測定
 

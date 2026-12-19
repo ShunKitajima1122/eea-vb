@@ -1,9 +1,9 @@
 # EPYC 7373Xで周波数要求直後から20 msの実効周波数を記録する
 
-手順書を[EPYC 9175F・7373X共通の20 ms測定手順](EPYC-20MS-ja.md)に統合しました。手順1で次の行を選び、同じBashで手順2・3へ進んでください。
+[EPYC 9175F・7373X・7443P共通の20 ms測定手順](EPYC-20MS-ja.md)で、手順1の機種選択に次の行を使います。
 
 ```bash
 runner=(bash experiment_adapted.sh --epyc7373x)
 ```
 
-変更はCPU2の単独policyだけです。他CPUとBoostを維持し、予備測定は各方向2試行、本測定は各方向10試行です。実効周波数は `trace-frequency.png` で確認できます。
+**予備・本測定は全16 policyを変更し、全体のBoostを一時無効化します。** 許可された専用時間帯に共通手順2・3の `--allow-global` 付きコマンドを実行してください。3周波数・6方向で予備は各2試行、本測定は各10試行です。実効周波数は各方向の `trace-frequency.png` で確認できます。

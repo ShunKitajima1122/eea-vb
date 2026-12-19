@@ -33,6 +33,7 @@ static unsigned long loop(void){
  fake_ns+=1000;calls++;unsigned long base=fake_khz==1500000?200:100;
  if(test_case==17)return 3294000000UL/fake_khz;
  if(test_case==19)return 3078000000UL/fake_khz;
+ if(test_case==20)return 4536000000UL/fake_khz;
  if(test_case==16){
     if(requests>2 && !(requests%2) && fake_ns-last_request<27000000)return 2100;
     return (fake_khz==1500000?3024:fake_khz==2800000?1638:1092)+(calls%4==0?42:0);
@@ -60,7 +61,7 @@ static unsigned long loop(void){
  return base;
 }
 void setFreq(unsigned c,unsigned khz){assert(c==2);fake_khz=khz;requests++;calls=0;fake_ns+=2000;last_request=fake_ns;}
-void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz && !policy_trace);}
+void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz && !trace20);}
 void ftalat_port_init(unsigned c){
  assert(c==2);test_case=(unsigned)atoi(getenv("ADAPTED_TEST_CASE"));
  if(test_case==7){struct rlimit limit={1024,1024};assert(!setrlimit(RLIMIT_FSIZE,&limit));signal(SIGXFSZ,SIG_IGN);}
@@ -72,7 +73,7 @@ void ftalat_failure_snapshot(const char *p,unsigned c){(void)p;(void)c;}
 void ftalat_abort(const char *p){fprintf(stderr,"TEST_ABORT=%s\n",p);exit(1);}
 ''' +counter+core[b:]
 a=core.index('static int read_word(');b=core.index('static void finish_reference(',a)
-core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(policy_trace || FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
+core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
 adapted=(root/'adapted_ftalat.c').read_text().replace('#include "settling_probe.c"',core)
 # Fake loop needs strategy declared before the shared core (definition below
 # is a compatible tentative definition).
@@ -88,8 +89,8 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x'],
-                           env=dict(os.environ,ADAPTED_TEST_CASE='18'),capture_output=True,text=True,timeout=5)
+    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x','1500000,2400000,3050000'],
+                           env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
     def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False,post=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
@@ -198,7 +199,7 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     for start,target,direction in [('2800000','1500000','forward'),('1500000','2800000','reverse')]:
         directory=fixture_dir/('trace-20ms-'+direction)
         directory.mkdir()
-        proc=subprocess.run([str(binary),'trace-20ms',start,target],
+        proc=subprocess.run([str(binary),'trace-20ms',start,target,'epyc9175f','1500000,2800000,4200000'],
             env=dict(os.environ,ADAPTED_TEST_CASE='14',TEST_BACKGROUND='1500000'),
             capture_output=True,text=True,timeout=10,check=True)
         assert 'TEST_REQUESTS=20' in proc.stderr and 'TRACE_COMPLETE trials=10' in proc.stderr

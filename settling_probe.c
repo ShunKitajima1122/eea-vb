@@ -140,49 +140,17 @@ static int read_word(const char *path,char *value,size_t n) {
     if(!ok)return -1;
     value[strcspn(value,"\r\n")]=0;return 0;
 }
-#ifdef FTALAT_POLICY_TRACE
-/* With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
-   Accept a domain containing CPU2 whose other members all read online=0. */
-static int private_domain(const char *list) {
-    char copy[128],path[128],state[8];int self=0;
-    if(strlen(list)>=sizeof(copy))return 0;
-    strcpy(copy,list);
-    for(char *s=strtok(copy," ,");s;s=strtok(NULL," ,")) {
-        if(strspn(s,"0123456789")!=strlen(s))return 0;
-        if(!strcmp(s,"2")){self=1;continue;}
-        snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%s/online",s);
-        if(read_word(path,state,sizeof(state)) || strcmp(state,"0"))return 0;
-    }
-    return self;
-}
-#endif
 static void verify_environment(void) {
     char value[128],path[512];glob_t g={0};
-#ifdef FTALAT_POLICY_TRACE
-    if(FTALAT_POLICY_TRACE) {
-        char speed[32];snprintf(speed,sizeof(speed),"%u",requested);
-        const char *attrs[]={"affected_cpus","related_cpus","freqdomain_cpus","scaling_governor","scaling_setspeed"};
-        const char *wants[]={"2","2","2","userspace",speed};
-        if(sched_getcpu()!=2 || read_word("/sys/devices/system/cpu/cpu2/topology/thread_siblings_list",value,sizeof(value)) || strcmp(value,"2"))
-            ftalat_abort("CPU2 affinity or SMT changed");
-        for(unsigned i=0;i<sizeof(attrs)/sizeof(attrs[0]);i++) {
-            snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu2/cpufreq/%s",attrs[i]);
-            if(read_word(path,value,sizeof(value)) ||
-               (!strcmp(attrs[i],"freqdomain_cpus") ? !private_domain(value) : strcmp(value,wants[i])))
-                ftalat_abort("CPU2 policy membership, governor or request changed");
-        }
-        return;
-    }
-#endif
     if(read_word("/sys/devices/system/cpu/cpufreq/boost",value,sizeof(value)) || strcmp(value,"0"))
         ftalat_abort("diagnostic global Boost changed");
 #ifdef FTALAT_ONLINE_EXPECTED
-    if(read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,FTALAT_ONLINE_EXPECTED))
+    const char *online=FTALAT_ONLINE_EXPECTED;
+    if(online && (read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,online)))
         ftalat_abort("experimental online topology changed");
-    const int reduced=!strcmp(FTALAT_ONLINE_EXPECTED,"0,2");
-    /* 0-47: EPYC 7443P with SMT on. Each logical CPU still has its own policy. */
-    const unsigned count=!strcmp(FTALAT_ONLINE_EXPECTED,"0-23")?24U:!strcmp(FTALAT_ONLINE_EXPECTED,"0-47")?48U:16U;
-    if(!reduced && count==16 && strcmp(FTALAT_ONLINE_EXPECTED,"0-15"))
+    const int reduced=online && !strcmp(online,"0,2");
+    const unsigned count=!online?0U:!strcmp(online,"0-23")?24U:!strcmp(online,"0-47")?48U:16U;
+    if(!reduced && count==16 && strcmp(online,"0-15"))
         ftalat_abort("unsupported experimental online topology");
     const unsigned long long required=reduced?5ULL:(1ULL<<count)-1;
     unsigned long long seen=0;
@@ -193,16 +161,16 @@ static void verify_environment(void) {
         unsigned id;const char *base=strrchr(g.gl_pathv[i],'/');
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
 #ifdef FTALAT_ONLINE_EXPECTED
-        if(id>=count || (seen&(1ULL<<id)))ftalat_abort("unexpected experimental policy");
-        seen|=1ULL<<id;
-        /* Inactive policy attributes may return EOF or a kernel error. Decide
-           membership from the already verified online topology, not by reading
-           affected_cpus on an offline policy. Preflight requires one CPU/policy. */
-        if(reduced && id!=0 && id!=2)continue;
-        snprintf(path,sizeof(path),"%s/affected_cpus",g.gl_pathv[i]);
-        char active[32];snprintf(active,sizeof(active),"%u",id);
-        if(read_word(path,value,sizeof(value)) || strcmp(value,active))
-            ftalat_abort("active policy CPU membership changed");
+        if(online) {
+            if(id>=count || (seen&(1ULL<<id)))ftalat_abort("unexpected experimental policy");
+            seen|=1ULL<<id;
+            /* Offline policies can return EOF. Do not read their attributes. */
+            if(reduced && id!=0 && id!=2)continue;
+            snprintf(path,sizeof(path),"%s/affected_cpus",g.gl_pathv[i]);
+            char active[32];snprintf(active,sizeof(active),"%u",id);
+            if(read_word(path,value,sizeof(value)) || strcmp(value,active))
+                ftalat_abort("active policy CPU membership changed");
+        }
 #endif
         const char *attrs[]={"scaling_governor","scaling_setspeed","boost"};
         char expected[32];snprintf(expected,sizeof(expected),"%u",id==cpu?requested:FTALAT_BACKGROUND_REQUEST);

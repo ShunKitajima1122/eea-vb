@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
     source = discover(hwmon,str(input0))
     (dev/'in1_label').write_text('CPU VID')
     assert source==discover(hwmon,'required') and source['update_interval_ms']=='1000'
+    assert api['sampler_cpu']({0,2,26}, True)==0
+    with raises(ValueError):
+        api['sampler_cpu']({2,26}, True)
     (folder/'voltage-source.json').write_text(json.dumps(source))
     capture = [sys.executable,'-I','-B',str(module),'capture',tmp,sys.executable,'-c']
     child = ('import os,time; print(sorted(os.sched_getaffinity(0))); '

@@ -6,9 +6,13 @@
 #define FTALAT_COMPANION_CAPACITY 768U
 #define FTALAT_COMPANION_TAG "# version=9; supporting diagnostics for adapted latency; not the author runTest"
 static unsigned background_requested=1500000;
-static int policy_trace,matched_trace;
-#define FTALAT_TIMED_CYCLES (policy_trace || matched_trace)
-#define FTALAT_POLICY_TRACE policy_trace
+static int trace20;
+static const char *trace_online;
+#define FTALAT_TIMED_CYCLES trace20
+/* offline_probe.c supplies its own online CPU set, including reduced runs. */
+#ifndef FTALAT_ONLINE_EXPECTED
+#define FTALAT_ONLINE_EXPECTED trace_online
+#endif
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
 #include <sys/resource.h>
@@ -231,7 +235,8 @@ static void run_pilot(void) {
 /* Continuous observation, independent of the v9 hit/return detector.
  * Keep the original ADD loop and collect_samples counter boundaries. */
 #define TRACE_PRE 5
-#define TRACE_CAP 768
+/* 4.2 GHz can yield more than 768 blocks of 100 ADD sequences in 20 ms. */
+#define TRACE_CAP 1024
 #define SWEEP_CAP 2048
 struct trace_block {
     struct row window;
@@ -306,11 +311,10 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
         struct request_trace *t=&data[i];
         t->count=0;
         request_frequency(start);
-        /* A boosted policy may never enter the nominal +/-5% band. Record
-         * the actual baseline without selecting trials by observed speed. */
-        if(!FTALAT_TIMED_CYCLES)waitCurFreq(cpu,start);
-        if(matched_trace)t->extra_wait_us=random_wait()%1000U;
-        active_us(matched_trace?40000U+t->extra_wait_us:(sweep?40000U:30000U));
+        /* The 20 ms pilot checks the baseline after recording all trials. */
+        if(!trace20)waitCurFreq(cpu,start);
+        if(trace20)t->extra_wait_us=random_wait()%1000U;
+        active_us(trace20?40000U+t->extra_wait_us:(sweep?40000U:30000U));
         if(fixed) {
             t->extra_wait_us=random_wait()%1000U;
             active_us(t->extra_wait_us);
@@ -330,7 +334,7 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
     putchar('\n');
     for(unsigned i=0;i<n;i++) {
         const struct request_trace *t=&data[i];
-        if(fixed || matched_trace)fprintf(stderr,"GRID_WAIT trial=%u extra_us=%u\n",i,t->extra_wait_us);
+        if(fixed || trace20)fprintf(stderr,"GRID_WAIT trial=%u extra_us=%u\n",i,t->extra_wait_us);
         for(int j=0;j<t->count;j++) {
             const struct trace_block *b=&t->blocks[j];
             const struct row *r=&b->window;
@@ -359,8 +363,7 @@ static unsigned sweep_khz(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(((argc==5 && (!strcmp(argv[4],"epyc7373x") || !strcmp(argv[4],"epyc7443p"))) ||
-        (argc==6 && !strcmp(argv[4],"epyc7373x"))) &&
+    if((argc==6 || argc==7) &&
        (!strcmp(argv[1],"trace-20ms") || !strcmp(argv[1],"trace-20ms-pilot"))) {
         unsigned f[2];
         for(int i=0;i<2;i++) {
@@ -370,19 +373,19 @@ int main(int argc,char **argv) {
             if(f[i]%1000)return 2;
         }
         unsigned low=f[0]<f[1]?f[0]:f[1], high=f[0]<f[1]?f[1]:f[0];
-        unsigned ceiling=!strcmp(argv[4],"epyc7443p")?2850000:3050000;
-        if(argc==6) {
-            unsigned a,b,c;char tail;
-            if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
-               a<1000000 || a>2000000 || c<2800000 || c>ceiling ||
-               b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000 ||
-               low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
-            background_requested=a;
-            matched_trace=1;
-        } else {
-            if(low<1000000 || low>2000000 || high<2800000 || high>ceiling)return 2;
-            policy_trace=1;
-        }
+        int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f");
+        if(!p24 && !f16 && strcmp(argv[4],"epyc7373x"))return 2;
+        if(argc==7 && (!p24 || strcmp(argv[6],"smt")))return 2;
+        unsigned a,b,c;char tail;
+        if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
+           low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
+        if(f16) {
+            if(a!=1500000 || b!=2800000 || c!=4200000)return 2;
+        } else if(a<1000000 || a>2000000 || c<2800000 || c>(p24?2850000U:3050000U) ||
+                  b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000)return 2;
+        trace_online=argc==7?"0-47":p24?"0-23":"0-15";
+        background_requested=a;
+        trace20=1;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
         return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-20ms")?TRIALS:2U,0);
     }
@@ -393,12 +396,11 @@ int main(int argc,char **argv) {
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
         return trace_requests(start,target,argv[4],pilot?10U:100U,1);
     }
-    if(((argc==4 && !strcmp(argv[1],"trace-20ms")) ||
-        (argc==5 && !strcmp(argv[1],"grid-latency"))) &&
+    if(argc==5 && !strcmp(argv[1],"grid-latency") &&
        ((!strcmp(argv[2],"2800000") && !strcmp(argv[3],"1500000")) ||
         (!strcmp(argv[2],"1500000") && !strcmp(argv[3],"2800000")))) {
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
-        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argc==5?argv[4]:NULL,TRIALS,0);
+        return trace_requests((unsigned)atoi(argv[2]),(unsigned)atoi(argv[3]),argv[4],TRIALS,0);
     }
     const char *post_path=NULL;
     if(argc==10 && !strcmp(argv[1],"wait-5ms") && !strcmp(argv[7],"1500000") &&

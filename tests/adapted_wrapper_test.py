@@ -38,15 +38,10 @@ def check(root, fixtures, base):
     helper=base/'helper'
     executable(helper,'''#!/usr/bin/env bash
 [[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
-if [[ ${TEST_POLICY:-0} == 1 ]];then
- [[ " $* " == *' --scope policy '* && " $* " == *' --cycles-times '* && " $* " != *' --background-khz '* && " $* " != *' --boost-off-all '* ]] || exit 91
- echo 'HELPER pid=1 caller_uid=1000 scope=policy policies=1 recovery=test' >&2
-else
- [[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
- if [[ ${TEST_MATCH:-0} == 1 ]];then
-  [[ " $* " == *' --cycles-times '* ]] || exit 91
-  echo 'HELPER pid=1 caller_uid=1000 scope=all policies=16 recovery=test' >&2
- fi
+[[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
+if [[ " $* " == *' --cycles-times '* ]];then
+ online=$(cat "$TEST_BASE/sys/online")
+ echo "HELPER pid=1 caller_uid=1000 scope=all policies=$((${online#*-}+1)) recovery=test" >&2
 fi
 rt=${TEST_RT:-0}
 [[ " $* " == *" --rt-priority $rt "* ]] || exit 92
@@ -59,7 +54,7 @@ while [[ $1 != -- ]];do shift;done
 shift
 printf '%s\n' "${*:2}" >> "$TEST_BASE/child-args"
 "$@";rc=$?
-if [[ ${TEST_POLICY:-0} != 1 ]];then echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2;fi
+echo "BOOST_RESTORATION errors=${TEST_RESTORE_FAIL:-0}" >&2
 echo "HELPER_RESTORATION errors=${TEST_POLICY_FAIL:-0} child_status=$rc" >&2
 exit "$rc"
 ''')
@@ -78,7 +73,7 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
-if [[ ${TEST_POLICY:-0} == 1 || ${TEST_MATCH:-0} == 1 ]];then
+if [[ $1 == trace-20ms* ]];then
  export ADAPTED_TEST_CASE=${TEST_TRACE_CASE:-17}
  exec "$TEST_BASE/../pilot" "$@"
 fi
@@ -88,13 +83,9 @@ if [[ $1 == grid-sweep* ]];then
 fi
 direction=forward;[[ $2 != 1500000 ]] || direction=reverse
 source_dir="$TEST_FIXTURES/$1-$direction"
-if [[ $1 == trace-20ms || $1 == grid-latency ]];then
- if [[ $1 == grid-latency ]];then
-  [[ $# == 4 ]] || exit 94
-  cp "$source_dir/grid-control.csv" "$4" || exit 95
- else
-  [[ $# == 3 ]] || exit 94
- fi
+if [[ $1 == grid-latency ]];then
+ [[ $# == 4 ]] || exit 94
+ cp "$source_dir/grid-control.csv" "$4" || exit 95
  cat "$source_dir/probe.csv"
  echo "TRACE_COMPLETE trials=10 start_khz=$2 target_khz=$3 duration_us=20000" >&2
  exit 0
@@ -148,20 +139,16 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     def trace9175(*args):
         return subprocess.run(['bash',str(wrapper),'--epyc9175f',*map(str,args)],
                               env=env,capture_output=True,text=True,timeout=60)
-    (base/'experiment_background_low.sh').write_text('''set -eu
-[[ $# == 2 && $1 == --check ]]
-cp -R "$TEST_BASE/check" "$2"
-''')
     static=base/'static'
     table=policy/'scaling_available_frequencies'
     table.write_text('2800000 1500000')
-    assert trace9175('--trace-20ms-check').returncode==0
+    assert trace9175('--trace-20ms-check').returncode
     assert trace9175('--trace-20ms-pilot',static).returncode and not static.exists()
     assert trace9175('--trace-20ms',checkdir,base/'forbidden').returncode
     table.write_text('4200000 1500000')
     assert trace9175('--trace-20ms-check').returncode
     table.write_text('4200000 2800000 1500000')
-    p=trace9175('--allow-global','--trace-20ms-pilot',static)
+    p=trace9175('--trace-20ms-check')
     assert p.returncode==0 and not (base/'called').exists(),(p.stdout,p.stderr)
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
     assert not (base/'called').exists()
@@ -204,18 +191,43 @@ cp -R "$TEST_BASE/check" "$2"
     (base/'cpuinfo').write_text(cpuinfo.replace('model : 2','model : 3'))
     assert run('bad-model','--grid-latency').returncode and not (base/'bad-model').exists()
     (base/'cpuinfo').write_text(cpuinfo)
-    p=trace9175('--allow-global','--trace-20ms',static,base/'request')
-    assert p.returncode==0,(p.stderr,p.stdout)
-    for d in ('forward','reverse'):
-        folder=base/'request/trace-20ms'/d
-        graph=ET.parse(folder/'trace-20ms.svg')
-        assert 'Matplotlib' in (folder/'trace-20ms.svg').read_text()
-        assert '100 µs median across trials' in ''.join(graph.getroot().itertext())
-        assert (folder/'trace-20ms.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
-        with (folder/'trace-trials.csv').open() as stream:
-            trials=list(csv.DictReader(stream))
-        assert len(trials)==10 and all(r['start_ok']==r['tail_ok']=='1' for r in trials)
-        assert len((folder/'trace-100us.csv').read_text().splitlines())==201
+    def test_trace(run_trace,levels,tag,count):
+        pilot=base/(tag+'-trace-pilot')
+        for mode,n,dest,prior in [('trace-20ms-pilot',2,pilot,[]),('trace-20ms',10,base/(tag+'-trace-main'),[pilot])]:
+            result=run_trace('--'+mode,*prior,dest)
+            assert result.returncode==0,(result.stdout,result.stderr)
+            assert (dest/'EPYC-20MS-ja.md').exists()
+            settings=(dest/'settings.txt').read_text().splitlines()
+            assert {'method=epyc_trace_v2','warmup_us=40000','scope=all','boost=off',
+                    f'online_cpus=0-{count-1}','smt=on' if count==48 else 'smt=off'} <= set(settings)
+            assert {p.name for p in (dest/mode).iterdir()}=={f'{a}-to-{b}' for a in levels for b in levels if a!=b}
+            for d in (dest/mode).iterdir():
+                start,target=map(int,d.name.split('-to-'))
+                log=(d/'helper.log').read_text()
+                assert log.count('GRID_WAIT trial=')==n and f'TEST_REQUESTS={2*n}' in log
+                assert (d/'trace-latency-ticks.png').stat().st_size>0
+                assert 'unavailable' in (d/'voltage-status.json').read_text()
+                with (d/'trace-trials.csv').open() as f:
+                    rows=list(csv.DictReader(f))
+                assert len(rows)==n and all(r['quality_ok']=='1' for r in rows)
+                assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=20000 for r in rows)
+                with (d/'trace-blocks.csv').open() as f:
+                    blocks=list(csv.DictReader(f))
+                rate=float(next(v.split('=')[1] for v in settings if v.startswith('tsc_ticks_per_ns=')))
+                assert abs(float(blocks[0]['execution_ns'])*rate-float(blocks[0]['mean_ticks']))<1e-6
+                assert blocks[-1]['valid']=='0'
+                with (d/'trace-100us.csv').open() as f:
+                    bins=list(csv.DictReader(f))
+                assert len(bins)==200 and abs(float(bins[0]['cycles_per_thread_us'])/target-1)<.05
+                title=''.join(ET.parse(d/'trace-frequency.svg').getroot().itertext())
+                assert f'{start} → {target} MHz' in title and f'n = {n}' in title
+                assert (d/'trace-frequency.png').stat().st_size>0
+        print('PASS: shared EPYC 20 ms pilot and main, six directions',tag)
+        return pilot
+    def run9175(*args):
+        return subprocess.run(['bash',str(wrapper),'--epyc9175f','--allow-global',*map(str,args)],
+            env=dict(env,TEST_BACKGROUND='1500000',TEST_TRACE_CASE='20'),capture_output=True,text=True,timeout=180)
+    pilot9175=test_trace(run9175,(1500,2800,4200),'9175',16)
     p=subprocess.run(['bash',str(wrapper),'--rt-priority','99','--trace-20ms',str(checkdir),str(base/'bad-rt')],
                      env=env,capture_output=True,text=True)
     assert p.returncode and not (base/'bad-rt').exists()
@@ -360,10 +372,10 @@ cp -R "$TEST_BASE/check" "$2"
     assert latency7373('--latency-only-pilot',base/'bad-rate',TEST_RATE='4200').returncode
     assert latency7373('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
-    assert '1600000,3050000 scope=policy2' in milan('--trace-20ms-check').stdout
+    assert 'background_khz=1600000 scope=all' in milan('--trace-20ms-check').stdout
     assert trace9175('--trace-20ms-check').returncode
-    assert milan('--allow-global','--trace-20ms-pilot',base/'forbidden').returncode
-    assert milan('--trace-20ms',static,base/'foreign-check',TEST_POLICY='1',TEST_RATE='3050').returncode
+    assert milan('--trace-20ms-pilot',base/'forbidden').returncode
+    assert milan('--match-latency','--trace-20ms-check').returncode
     for attr, bad in [('related_cpus','2 3'), ('scaling_max_freq','2800000'),
                       ('scaling_available_frequencies','3051000 2450000 1600000')]:
         path=policy/attr
@@ -371,61 +383,17 @@ cp -R "$TEST_BASE/check" "$2"
         path.write_text(bad)
         assert milan('--trace-20ms-check').returncode
         path.write_text(original)
-    assert milan('--trace-20ms',base/'trace-bad-clock',TEST_POLICY='1').returncode
-    assert (base/'called').read_text()==called
-    assert milan('--trace-20ms',base/'trace-failed',TEST_POLICY='1',TEST_RATE='3050',TEST_POLICY_FAIL='1').returncode
-    assert (base/'called').read_text().count('called')==called.count('called')+1
-    for strategy,n in [('trace-20ms-pilot',2),('trace-20ms',10)]:
-        dest=base/('milan-'+strategy)
-        prior=[base/'milan-trace-20ms-pilot'] if n==10 else []
-        p=milan('--'+strategy,*prior,dest,TEST_POLICY='1',TEST_RATE='3049.8')
-        assert p.returncode==0,(p.stdout,p.stderr)
-        assert (dest/'EPYC-20MS-ja.md').exists()
-        for side,start,target in [('forward',3050,1600),('reverse',1600,3050)]:
-            folder=dest/strategy/side
-            assert f'TEST_REQUESTS={2*n}' in (folder/'helper.log').read_text()
-            with (folder/'trace-trials.csv').open() as f:
-                rows=list(csv.DictReader(f))
-            assert len(rows)==n and all(r['start_ok']==r['tail_ok']=='1' for r in rows)
-            assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=20000 for r in rows)
-            with (folder/'trace-blocks.csv').open() as f:
-                blocks=list(csv.DictReader(f))
-            assert abs(float(blocks[0]['execution_ns'])*3.0498-float(blocks[0]['mean_ticks']))<1e-6
-            assert blocks[-1]['valid']=='0' and 'ticks_1638' not in blocks[0]
-            with (folder/'trace-100us.csv').open() as f:
-                bins=list(csv.DictReader(f))
-            assert len(bins)==200 and abs(float(bins[0]['cycles_per_thread_us'])/target-1)<.05
-            title=''.join(ET.parse(folder/'trace-frequency.svg').getroot().itertext())
-            assert f'{start} → {target} MHz' in title and f'n = {n}' in title
-            assert (folder/'trace-frequency.png').stat().st_size>0
-    called=(base/'called').read_text()
-    (prior[0]/'trace-20ms-pilot/reverse/probe.csv').write_text('truncated')
-    assert milan('--trace-20ms',*prior,base/'incomplete-check',TEST_POLICY='1',TEST_RATE='3050').returncode
-    assert (base/'called').read_text()==called
-    print('PASS: shared EPYC 20 ms check, pilot and main, scope, PMU MHz, TSC scale and restoration stop')
-    def matched(*args, **flags):
-        return latency7373('--match-latency',*args,TEST_MATCH='1',TEST_RATE='3049.8',**flags)
-    calls=(base/'called').read_text()
-    assert milan('--match-latency','--trace-20ms-check').returncode==0
-    assert milan('--match-latency','--trace-20ms-pilot',base/'forbidden-match').returncode
+    def matched(*args,**flags):
+        return latency7373(*args,TEST_RATE='3049.8',**flags)
+    assert latency7373('--trace-20ms-pilot',base/'trace-bad-clock',TEST_RATE='4200').returncode
     assert matched('--trace-20ms',base/'no-pilot').returncode
-    assert matched('--trace-20ms',prior[0],base/'wrong-pilot').returncode
-    assert (base/'called').read_text()==calls
-    bad=matched('--trace-20ms-pilot',base/'restore-match',TEST_RESTORE_FAIL='1')
-    assert bad.returncode and (base/'called').read_text()==calls+'called\n',(bad.stdout,bad.stderr)
-    check=base/'matched-check'
-    for mode,n,dest,extra in [('trace-20ms-pilot',2,check,[]),('trace-20ms',10,base/'matched-main',[check])]:
-        result=matched('--'+mode,*extra,dest)
-        assert result.returncode==0,(result.stdout,result.stderr)
-        assert 'warmup_us=40000' in (dest/'settings.txt').read_text()
-        levels=(1600,2450,3050)
-        assert {p.name for p in (dest/mode).iterdir()}=={f'{a}-to-{b}' for a in levels for b in levels if a!=b}
-        for d in (dest/mode).iterdir():
-            assert (d/'trace-latency-ticks.png').stat().st_size>0
-            assert (d/'helper.log').read_text().count('GRID_WAIT trial=')==n
-            with (d/'trace-trials.csv').open() as f:
-                rows=list(csv.DictReader(f))
-            assert len(rows)==n and all(row['quality_ok']=='1' for row in rows)
+    assert matched('--trace-20ms',pilot9175,base/'wrong-pilot').returncode
+    assert (base/'called').read_text()==called
+    for failure in ('TEST_POLICY_FAIL','TEST_RESTORE_FAIL'):
+        calls=(base/'called').read_text()
+        bad=matched('--trace-20ms-pilot',base/failure,**{failure:'1'})
+        assert bad.returncode and (base/'called').read_text()==calls+'called\n',(bad.stdout,bad.stderr)
+    check=test_trace(matched,(1600,2450,3050),'7373',16)
     # Remove PMU coverage in just one trial. The other trial is still valid.
     probe=check/'trace-20ms-pilot/1600-to-2450/probe.csv'
     with probe.open() as f:
@@ -501,22 +469,16 @@ cp -R "$TEST_BASE/check" "$2"
     (p/'related_cpus').write_text('22 23')
     assert p24('--latency-only-check').returncode
     (p/'related_cpus').write_text('23')
-    assert '1500000,2850000 scope=policy2' in p24('--trace-20ms-check').stdout
+    assert '1500000,2200000,2850000' in p24('--trace-20ms-check').stdout
     assert p24('--trace-20ms-check',EPYC_VOLTAGE='required').returncode
-    assert p24('--allow-global','--trace-20ms-pilot',base/'unexpected').returncode
+    assert p24('--trace-20ms-pilot',base/'unexpected').returncode
     calls=(base/'called').read_text()
     assert p24('--allow-global','--latency-only',pilot,base/'foreign24').returncode
-    assert p24('--trace-20ms-pilot',base/'wrong-rate24',TEST_RATE='3050').returncode
+    assert p24('--allow-global','--trace-20ms-pilot',base/'wrong-rate24',TEST_RATE='3050').returncode
     assert calls==(base/'called').read_text()
-    for mode,prior in [('trace-20ms-pilot',[]),('trace-20ms',[base/'trace-20ms-pilot'])]:
-        dest=base/mode
-        result=p24('--'+mode,*prior,dest,TEST_POLICY='1')
-        assert result.returncode==0,(result.stdout,result.stderr)
-        for side in ('forward','reverse'):
-            folder=dest/mode/side
-            assert 'EPYC 7443P' in (folder/'trace-frequency.svg').read_text()
-            assert 'unavailable' in (folder/'voltage-status.json').read_text()
-            assert 'tsc_ticks_per_ns=2.849900000' in (folder/'settings.txt').read_text()
+    def run7443(*args):
+        return p24('--allow-global',*args)
+    trace24=test_trace(run7443,(1500,2200,2850),'7443',24)
     pilot=base/'pilot24'
     for dest,cmd in [(pilot,['--latency-only-pilot']), (base/'full24',['--latency-only',pilot])]:
         result=p24('--allow-global',*cmd,dest)
@@ -525,7 +487,7 @@ cp -R "$TEST_BASE/check" "$2"
         with (dest/'difference-summary.csv').open() as stream:
             rows=list(csv.DictReader(stream))
         assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot else 1000) for row in rows)
-    print('PASS: EPYC 7443P 24 policies, both 20 ms directions and six latency pairs')
+    print('PASS: EPYC 7443P 24 policies and six latency pairs')
 
     # EPYC 7443P with SMT on: CPUs 0-47, sibling of CPU n is n+24, one policy per CPU.
     for i in range(48):
@@ -549,9 +511,10 @@ cp -R "$TEST_BASE/check" "$2"
     assert 'SMT=on online=0-47 policies=48 CPU2_sibling=CPU26 sibling_request_khz=1500000' in smt.stdout
     assert 'Requires all 48 policies' in smt.stdout and '1500000,2200000,2850000' in smt.stdout
     trace=p24('--trace-20ms-check')
-    assert trace.returncode and 'SMT sibling' in trace.stderr,(trace.stdout,trace.stderr)
+    assert trace.returncode==0 and 'SMT=on' in trace.stdout,(trace.stdout,trace.stderr)
     calls=(base/'called').read_text()
     assert p24('--trace-20ms-pilot',base/'smt-trace').returncode
+    assert run7443('--trace-20ms',trace24,base/'wrong-smt').returncode
     # A pilot recorded with nosmt cannot be continued with SMT on.
     assert p24('--allow-global','--latency-only',pilot,base/'smt-from-nosmt').returncode
     assert calls==(base/'called').read_text()
@@ -562,7 +525,9 @@ cp -R "$TEST_BASE/check" "$2"
         original=path.read_text()
         path.write_text(bad)
         assert p24('--allow-global','--latency-only-check').returncode,path
+        assert p24('--trace-20ms-check').returncode,path
         path.write_text(original)
+    test_trace(run7443,(1500,2200,2850),'7443-smt',48)
     pilot48=base/'pilot48'
     args_before=len((base/'child-args').read_text().splitlines())
     for dest,cmd in [(pilot48,['--latency-only-pilot']), (base/'full48',['--latency-only',pilot48])]:
@@ -578,4 +543,4 @@ cp -R "$TEST_BASE/check" "$2"
     child=(base/'child-args').read_text().splitlines()[args_before:]
     assert len(child)==12 and all(line.endswith(' epyc7443p 1500000,2200000,2850000 2849.9 smt') for line in child),child
     assert all('smt=off' in (folder/'identity.txt').read_text() for folder in (pilot,base/'full24'))
-    print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, no 20 ms trace, no nosmt pilot reuse')
+    print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, six 20 ms traces, no nosmt pilot reuse')

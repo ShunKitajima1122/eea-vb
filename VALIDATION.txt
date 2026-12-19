@@ -1,3 +1,6 @@
+AMD latency 10,000 trials per direction / WSL Ubuntu x86-64:
+PASS: both adapted builds, 12 grid tests, shell syntax and runbook command checks. Targeted simulated wrapper tests covered 60,000 named-profile trials and 20,000 generic trials, plots, restoration stop, unchanged pilot and 20 ms counts. Checked offline reading of prior 1,000-trial batches. No physical CPU settings changed.
+
 AMD acpi-cpufreq and latency_only_v2 / WSL Ubuntu x86-64:
 PASS: both adapted builds, bash run_ftalat.sh --self-test, and shell syntax checks for both runbooks.
 Simulated return detection, 5 ms plus jitter, moving 20-sample means with five disjoint windows, first-window timing, 4/5 validation, gaps, timeouts and independent fixed PMU checks. Tested the four named profiles, a generic two-socket SMT topology, two-level pilot and main runs, rejection of incompatible pilots, controller/sampler separation and a 128-policy environment check. An extra generic three-level fixture completed both pilot and main runs in all six directions.

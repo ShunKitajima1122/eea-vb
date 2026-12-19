@@ -382,8 +382,17 @@ fi
 printf 'strategy,direction,state\n' > "$OUT/comparison.csv"
 scope_args=(--scope all --background-khz "$BACKGROUND" --boost-off-all)
 if ((trace20));then scope_args+=(--cycles-times);fi
-sudo -v
-overall=0;deadline=$((SECONDS+1800))
+budget=1800
+if [[ $1 == --latency-only ]];then
+ # Ten times the pilot binary's alarm, plus one minute between directions.
+ wall=1200
+ if ((generic));then wall=2100;fi
+ budget=$((directions*(wall+60)))
+ printf 'direction_limit_s=%s\nsweep_budget_s=%s\n' "$wall" "$budget" >> "$OUT/settings.txt"
+else
+ sudo -v
+fi
+overall=0;deadline=$((SECONDS+budget))
 for strategy in "${methods[@]}";do
  if ((SWEEP));then
   mapfile -t tasks < "$OUT/plan.txt"
@@ -407,6 +416,12 @@ for strategy in "${methods[@]}";do
   fi
   if ((SWEEP));then
    ((SECONDS<deadline)) || die 'Sweep time budget exhausted before next batch'
+   if [[ $strategy == latency-only ]];then
+    # The previous batch can outlast the sudo timestamp. Recheck only
+    # between restored batches, before changing any CPU settings.
+    sudo -v
+    ((SECONDS<deadline)) || die 'Sweep time budget exhausted during authentication'
+   fi
    direction="$((start/1000))-to-$((target/1000))/batch-$batch"
    dir=$OUT/$direction
    mkdir -p -- "${dir%/*}"

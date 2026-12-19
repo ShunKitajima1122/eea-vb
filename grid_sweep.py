@@ -250,12 +250,18 @@ def verify_pilot(root, method='grid_sweep_v1'):
                 raise ValueError(f'inconsistent latency pilot: {folder}')
 
 
-def plan(mode, *, legacy=False, pairs=PAIRS):
-    # Legacy latency runs used one batch of 100 per direction. Historical
-    # 1,000-trial grid sweeps instead used ten batches of 100.
+LATENCY_TRIALS = 10000
+
+
+def plan(mode, *, legacy=False, pairs=PAIRS, recorded_trials=None):
+    # Preserve single-batch 100- and 1,000-trial latency archives.
+    # Only offline readers supply a recorded size. New plans always use 10,000.
+    latency_n = 100 if legacy else LATENCY_TRIALS
+    if mode == 'latency-only' and recorded_trials in (100, 1000, LATENCY_TRIALS):
+        latency_n = recorded_trials
     sizes = {'grid-sweep-pilot': 10, 'grid-sweep': 100,
              'trace-20ms-pilot': 2, 'trace-20ms': 10,
-             'latency-only-pilot': 10, 'latency-only': 100 if legacy else 1000}
+             'latency-only-pilot': 10, 'latency-only': latency_n}
     if mode not in sizes:
         raise ValueError('unexpected sweep mode')
     n = sizes[mode]
@@ -358,8 +364,8 @@ def latency_rows(folder, n):
 def analyze_batch(folder):
     s = settings(folder)
     start, target, batch, n = (int(s[k]) for k in ('start_khz', 'target_khz', 'batch', 'trials'))
-    legacy = batch > 0 or (s['strategy'] == 'latency-only' and n == 100)
-    if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy, pairs=pairs_for(s)):
+    legacy = batch > 0
+    if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy, pairs=pairs_for(s), recorded_trials=n):
         raise ValueError('unexpected condition')
     if s.get('method') in LATENCY:
         if batch or s['strategy'] not in ('latency-only-pilot', 'latency-only'):
@@ -533,9 +539,9 @@ def report(root):
     if latency != (mode in ('latency-only', 'latency-only-pilot')):
         raise ValueError('measurement method and strategy disagree')
     total = int(info['trials_per_condition'])
-    legacy = (mode == 'grid-sweep' and total == 1000) or (mode == 'latency-only' and total == 100)
+    legacy = mode == 'grid-sweep' and total == 1000
     pairs = pairs_for(info)
-    tasks = list(plan(mode, legacy=legacy, pairs=pairs))
+    tasks = list(plan(mode, legacy=legacy, pairs=pairs, recorded_trials=total))
     if sum(n for _, _, _, n in tasks) != len(pairs) * total:
         raise ValueError('unexpected trials per condition')
     # Use the same bins and axis limits for all directions of a latency run.

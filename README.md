@@ -11,7 +11,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 | Intelで依存ADDのΔTSCを連続取得し、2 msの周波数変化を推定する | [PMU事前確認・100 MHz刻みの校正・TSCのみの測定（非対象800 MHz）](INTEL-TSC-ja.md) |
 | Intel 3機種で周波数要求直後の2 msに中間段があるか調べる（全非対象CPUに800 MHzを要求） | [実効周波数とΔTSCの同時観測、固定対照、方向別の図](INTEL-RESPONSE-ja.md) |
 | AMD CPU（acpi-cpufreq）で周波数要求直後から20 msの実効周波数・実行性能・CPU電源電圧（対応センサーが必要）を測る | [汎用とEPYC 4機種の共通手順。遅延測定と同じ2または6方向、全policy変更、Boost一時無効化](EPYC-20MS-ja.md) |
-| AMD CPU（acpi-cpufreq）で周波数遷移遅延を測る | [復帰確認＋5 ms＋乱数待機、20標本の移動平均。各方向1,000試行、全policyを変更しBoostを一時無効化](EPYC-LATENCY-ja.md) |
+| AMD CPU（acpi-cpufreq）で周波数遷移遅延を測る | [復帰確認＋5 ms＋乱数待機、20標本の移動平均。各方向10,000試行、全policyを変更しBoostを一時無効化](EPYC-LATENCY-ja.md) |
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
 | Intelで固定周波数要求と実効周波数を照合する | `experiment_intel_static.py`、[運用手順](OPERATIONS-ja.md) |

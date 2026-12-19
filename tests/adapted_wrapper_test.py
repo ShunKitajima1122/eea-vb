@@ -337,8 +337,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert p.returncode==0,(p.stdout,p.stderr)
     with (base/'short-full/difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
-    assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
-    for folder,n in [(short,10),(base/'short-full',1000)]:
+    assert len(rows)==6 and all(r['attempted']==r['accepted']=='10000' for r in rows)
+    assert 'direction_limit_s=1200' in (base/'short-full/settings.txt').read_text()
+    assert 'sweep_budget_s=7560' in (base/'short-full/settings.txt').read_text()
+    for folder,n in [(short,10),(base/'short-full',10000)]:
         check_latency_output(folder,'epyc9175f','1600000,2700000,4100000')
         assert 'expected_q=42' in (folder/'settings.txt').read_text().splitlines()
         assert f'trials_per_condition={n}' in (folder/'settings.txt').read_text().splitlines()
@@ -457,13 +459,13 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert not p.returncode,(p.stdout,p.stderr)
     with (full/'difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
-    assert len(rows)==6 and all(row['accepted']=='1000' for row in rows)
+    assert len(rows)==6 and all(row['accepted']=='10000' for row in rows)
     assert {float(row['steps']) for row in rows}=={6,8.5,14.5}
     assert len(list(full.glob('*-to-*/grid-histogram.png')))==6
     for folder in (pilot,full):
         check_latency_output(folder,'epyc7373x','1600000,2450000,3050000')
     assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
-    print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 6000 latency trials')
+    print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 60000 latency trials')
 
     # EPYC 9124 (Zen 4) uses the same path with a 3.0 GHz base and its own ACPI table.
     def genoa(*args, **flags):
@@ -492,7 +494,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     check_latency_output(full,'epyc9124','1500000,2200000,3000000')
     with (full/'difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
-    assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
+    assert len(rows)==6 and all(r['attempted']==r['accepted']=='10000' for r in rows)
     assert latency('--epyc9124','--trace-20ms-pilot',base/'no-global').returncode
     trace=test_trace(genoa,(1500,2200,3000),'9124',16)
     called=(base/'called').read_text()
@@ -506,7 +508,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         assert 'fake-boot' not in (dest/'identity.txt').read_text()
     (base/'cpuinfo').write_text(cpuinfo7373)
     for table in tables:table.write_text('3050000 2450000 1600000')
-    print('PASS: 9124 CPU gate, ACPI levels, TSC, 6000 latency trials and mixed pilot rejection')
+    print('PASS: 9124 CPU gate, ACPI levels, TSC, 60000 latency trials and mixed pilot rejection')
 
     def p24(*args, **flags):
         return latency('--epyc7443p',*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
@@ -563,7 +565,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         check_latency_output(dest,'epyc7443p','1500000,2200000,2850000')
         with (dest/'difference-summary.csv').open() as stream:
             rows=list(csv.DictReader(stream))
-        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot else 1000) for row in rows)
+        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot else 10000) for row in rows)
     print('PASS: EPYC 7443P 24 policies and six latency pairs')
 
     # EPYC 7443P with SMT on: CPUs 0-47, sibling of CPU n is n+24, one policy per CPU.
@@ -616,7 +618,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             assert 'online_cpus=0-47' in fields and 'smt=on' in fields,path
         with (dest/'difference-summary.csv').open() as stream:
             rows=list(csv.DictReader(stream))
-        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot48 else 1000) for row in rows)
+        assert len(rows)==6 and all(int(row['accepted'])==(10 if dest==pilot48 else 10000) for row in rows)
     child=(base/'child-args').read_text().splitlines()[args_before:]
     assert len(child)==12 and all(line.endswith(' epyc7443p 1500000,2200000,2850000 2849.9 smt') for line in child),child
     assert all('smt=off' in (folder/'identity.txt').read_text() for folder in (pilot,base/'full24'))
@@ -666,7 +668,13 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         assert result.returncode==0,(result.stdout,result.stderr)
         check_latency_output(dest,'amd-acpi','1500000,2500000')
         assert 'method=latency_only_v2' in (dest/'settings.txt').read_text()
-        assert len((dest/'difference-summary.csv').read_text().splitlines())==3
+        with (dest/'difference-summary.csv').open() as stream:
+            rows=list(csv.DictReader(stream))
+        n='10' if dest==pilot else '10000'
+        assert len(rows)==2 and all(r['attempted']==r['accepted']==n for r in rows)
+        if dest!=pilot:
+            assert 'direction_limit_s=2100' in (dest/'settings.txt').read_text()
+            assert 'sweep_budget_s=4320' in (dest/'settings.txt').read_text()
         assert len((dest/'difference-fit.csv').read_text().splitlines())==1
     for key in ('window_samples','required_hits'):
         path=pilot/'settings.txt'

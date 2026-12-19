@@ -12,7 +12,7 @@ static unsigned background_khz;
 #include "settling_probe.c"
 #include "amd_acpi.h"
 
-#define MAX_TRIALS 1000
+#define MAX_TRIALS 10000
 static uint64_t limit_ns=40000000ULL;
 #define WINDOW 20U
 #define MATCHES 5U
@@ -265,6 +265,8 @@ int main(int argc,char **argv) {
     if(!n || !start || !target || start==target)return 2;
     cpu=2;
     ftalat_port_init(cpu);
+    /* Keep the short pilot alarm. Only the 10,000-trial batch gets more time. */
+    if(n==MAX_TRIALS)alarm(10U*FTALAT_WALL_SECONDS);
     pinCPU(cpu);
     if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
         ftalat_abort("expected normal scheduling and delegated CPU2");
@@ -282,7 +284,7 @@ int main(int argc,char **argv) {
     struct band l=make_band(low,dl,slope,&ctrl[0]);
     struct band h=make_band(high,dh,slope,&ctrl[1]);
     if(l.low<=h.high)ftalat_abort("overlapping latency bands");
-    struct result results[MAX_TRIALS]={0};
+    static struct result results[MAX_TRIALS];
     unsigned long x=123456789,y=362436069,z=521288629;
     for(unsigned i=0;i<n;i++) {
         x^=x<<16;x^=x>>5;x^=x<<1;

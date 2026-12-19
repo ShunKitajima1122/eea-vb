@@ -16,6 +16,12 @@ FAKE = r"""
 #include <sched.h>
 #include <assert.h>
 #define BLOCK_N 100
+#ifdef FTALAT_ACPI_PMU
+#define FTALAT_WALL_SECONDS 210
+#else
+#define FTALAT_WALL_SECONDS 120
+#endif
+static void alarm(unsigned seconds){assert(seconds==10U*FTALAT_WALL_SECONDS);}
 static unsigned cpu,khz,requests,count;
 static uint64_t clock_ns;
 static const char *scenario;
@@ -71,7 +77,8 @@ def build_and_check(root, base):
                     '-I'+str(root), '-x', 'c', '-', '-o', str(binary)], input=source, text=True, check=True)
 
     def run(case, target='4200000'):
-        return subprocess.run([str(binary), 'latency-only', '1500000', target,
+        mode='latency-only' if case=='ok' else 'latency-only-pilot'
+        return subprocess.run([str(binary), mode, '1500000', target,
                                'epyc9175f', '1500000,2800000,4200000', '4199.99'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
@@ -81,8 +88,9 @@ def build_and_check(root, base):
         proc = run(case)
         assert proc.returncode == 0, proc.stderr
         rows = list(csv.DictReader(io.StringIO(proc.stdout)))
-        assert len(rows) == 1000 and len(proc.stdout) < 160000
-        assert [int(row['trial']) for row in rows] == list(range(1000))
+        n=10000 if case=='ok' else 10
+        assert len(rows)==n and len(proc.stdout)<160*n+256
+        assert [int(row['trial']) for row in rows] == list(range(n))
         for r in rows:
             if expected:
                 assert float(r['confirmed_us'])==expected+40 and float(r['end_us'])==expected+90

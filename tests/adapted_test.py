@@ -34,6 +34,7 @@ static unsigned long loop(void){
  if(test_case==17)return 3294000000UL/fake_khz;
  if(test_case==19)return 3078000000UL/fake_khz;
  if(test_case==20)return 4536000000UL/fake_khz;
+ if(test_case==21)return 3240000000UL/fake_khz;
  if(test_case==16){
     if(requests>2 && !(requests%2) && fake_ns-last_request<27000000)return 2100;
     return (fake_khz==1500000?3024:fake_khz==2800000?1638:1092)+(calls%4==0?42:0);

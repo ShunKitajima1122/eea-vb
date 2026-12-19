@@ -50,7 +50,7 @@ sweep_preflight(){
   selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
   levels=$selected
-  if [[ $profile != epyc9175f ]];then level_args=("$levels");fi
+  if [[ $profile != epyc9175f ]];then level_args=("$levels" "$profile");fi
   BACKGROUND=${levels%%,*}
   check_msr_devices
   echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
@@ -182,7 +182,17 @@ on_exit(){ local rc=$?;if ((!finalized));then
 fi; }
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
-{ uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
+if ((trace20 || latency));then
+ # Bind the pilot to this boot, helper and source without storing local paths.
+ {
+  uname -r
+  sha256sum < /proc/sys/kernel/random/boot_id
+  sha256sum < "$HELPER"
+  sha256sum < "$ROOT/SHA256SUMS"
+ } > "$OUT/identity.txt"
+else
+ { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
+fi
 if ((trace20));then
  printf 'cpu_profile=%s\nmethod=%s\nlevels_khz=%s\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$method" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/identity.txt"
  cp -- "$ROOT/grid_latency.py" "$OUT/"
@@ -201,8 +211,9 @@ else
  sed "s/^rt_priority=0$/rt_priority=$RT/" "$OUT/check-conditions.txt" > "$OUT/conditions.txt"
  cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/METHODS-ja.md" "$OUT/"
 fi
-gcc --version > "$OUT/compiler.txt";sha256sum "$OUT/$program" "$HELPER" > "$OUT/binaries.sha256"
-if ((!latency)) && command -v objdump >/dev/null;then objdump -d "$OUT/adapted_ftalat" > "$OUT/adapted_ftalat.disassembly.txt";fi
+gcc --version > "$OUT/compiler.txt"
+(cd "$OUT" && sha256sum "$program" "$HELPER") > "$OUT/binaries.sha256"
+if ((!latency)) && command -v objdump >/dev/null;then (cd "$OUT" && objdump -d adapted_ftalat) > "$OUT/adapted_ftalat.disassembly.txt";fi
 bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/before"
 if ((trace20));then
  cp -- "$ROOT/EPYC-20MS-ja.md" "$ROOT/voltage_trace.py" "$OUT/"
@@ -217,19 +228,27 @@ trace_direction(){
  elif (($1>$2));then echo forward
  else echo reverse;fi
 }
+if ((trace20 || latency)) && [[ -n $2 ]];then
+ for key in "cpu_profile=$profile" "levels_khz=$levels" "online_cpus=0-$((online_count-1))" "smt=$smt_state" "background_khz=$BACKGROUND" scope=all boost=off;do
+  grep -Fxq "$key" "$2/settings.txt" || die "Pilot settings mismatch: $key"
+ done
+ cmp -s "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" || die 'Pilot final restoration mismatch'
+fi
 if ((trace20)) && [[ -n $2 ]];then
  cmp -s "$2/identity.txt" "$OUT/identity.txt" &&
   cmp -s "$2/voltage-source.json" "$OUT/voltage-source.json" &&
-  cmp -s "$2/before/cpufreq.txt" "$2/after/cpufreq.txt" &&
   cmp -s "$2/after/cpufreq.txt" "$OUT/before/cpufreq.txt" &&
   grep -qx 'state=complete' "$2/comparison-status.txt" &&
   grep -qx "method=$method" "$2/comparison-status.txt" ||
    die "A completed $profile pilot from this source, boot and CPU configuration is required"
  trace_plan trace-20ms-pilot > "$OUT/pilot-plan.txt"
+ cmp -s "$2/plan.txt" "$OUT/pilot-plan.txt" || die 'Pilot plan mismatch'
  while read -r batch start target n;do
   direction=$(trace_direction "$start" "$target")
   previous=$2/trace-20ms-pilot/$direction
-  grep -qx "levels_khz=$levels" "$previous/settings.txt" &&
+  grep -qx "cpu_profile=$profile" "$previous/settings.txt" &&
+   grep -qx "online_cpus=0-$((online_count-1))" "$previous/settings.txt" &&
+   grep -qx "levels_khz=$levels" "$previous/settings.txt" &&
    grep -qx "smt=$smt_state" "$previous/settings.txt" &&
    grep -q "^HELPER .* scope=all policies=$online_count " "$previous/helper.log" &&
    grep -q '^MEASUREMENT .* fd_cycles=4$' "$previous/helper.log" &&
@@ -377,21 +396,28 @@ for strategy in "${methods[@]}";do
   "${monitor[@]}" sudo -n -- "$HELPER" "${helper_args[@]}" --cpu 2 --from-khz "$start" --to-khz "$target" "${scope_args[@]}" \
    --rt-priority "$RT" --watch-pid "$$" -- \
    "$OUT/$program" "${child_args[@]}" > "$dir/$raw" 2> "$dir/helper.log" || rc=$?
+  scheduling_ok=0
+  grep -Eq "^MEASUREMENT uid=[1-9][0-9]* euid=[1-9][0-9]* cpu=2 scheduler=$((RT>0)) priority=$RT " "$dir/helper.log" && scheduling_ok=1
+  if ((trace20 || latency));then
+   # Keep the recovery PID and privilege check, omit local account numbers.
+   sed -Ei 's/(caller_uid|euid|uid)=[1-9][0-9]*/\1=nonroot/g' "$dir/helper.log"
+  fi
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
   bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
   grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison. See helper.log for Recovery needed and --recover PID'
-  if ((trace20));then
+  if ((trace20 || latency));then
    grep -q "^HELPER .* scope=all policies=$online_count " "$dir/helper.log" &&
-    grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" &&
-    grep -q '^MEASUREMENT .* fd_cycles=4$' "$dir/helper.log" ||
-    die 'Unexpected trace scope, PMU or Boost restoration'
-  else
-   grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" || die 'Boost restoration failed. See helper.log for Recovery needed and --recover PID'
+    grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log" || die 'Unexpected policy count or Boost restoration failure. Check helper.log before continuing.'
+  elif ! grep -qx 'BOOST_RESTORATION errors=0' "$dir/helper.log";then
+   die 'Boost restoration failed. See helper.log for Recovery needed and --recover PID'
+  fi
+  if ((trace20));then
+   grep -q '^MEASUREMENT .* fd_cycles=4$' "$dir/helper.log" || die 'Unexpected trace PMU'
   fi
   ((rc==0)) || die 'Measurement child failed; stop comparison'
   grep -qx "SCHEDULING requested_rt_priority=$RT" "$dir/helper.log" &&
-   grep -Eq "^MEASUREMENT uid=[1-9][0-9]* euid=[1-9][0-9]* cpu=2 scheduler=$((RT>0)) priority=$RT " "$dir/helper.log" ||
+   ((scheduling_ok)) ||
    die 'Requested and observed scheduling do not match'
   if ((TRACE));then
    cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"

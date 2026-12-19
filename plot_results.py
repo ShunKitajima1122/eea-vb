@@ -77,7 +77,7 @@ def save_figure(fig, folder, stem, plt):
         for ext in ('svg', 'png'):
             path = folder / f'{stem}.{ext}'
             fig.savefig(path, dpi=160, facecolor='white')
-            print('Graph', path)
+            print('Graph', path.parent.name, path.name)
     finally:
         plt.close(fig)
 
@@ -212,15 +212,29 @@ def matched_quality(run, start, target):
     """Include invalid blocks and both edges when measuring unobserved time."""
     good = [r for r in run if r['valid']]
     post = [r for r in good if r['block'] >= 0]
-    ends = [0] + [r['end_us'] for r in post]
-    begins = [r['begin_us'] for r in post] + [20000]
-    gap = max(b-e for b,e in zip(begins, ends))
-    coverage = sum(r['end_us']-r['begin_us'] for r in post)/20000
-    hits = sum(r['block'] < 0 and abs(r['cycles_per_thread_us']/start-1)<=.05 for r in good)
+    # Use the clock's native ns for exact 250 us and 90% boundary checks.
+    ends = [0] + [round(r['end_us']*1000) for r in post]
+    begins = [round(r['begin_us']*1000) for r in post] + [20000000]
+    left,right = max(zip(ends,begins),key=lambda p:p[1]-p[0])
+    gap = (right-left)/1000
+    coverage = sum(e-b for b,e in zip(begins,ends[1:]))/20000000
+    hits = sum(r['block'] < 0 and abs(r['cycles_per_thread_us']-start)<=start*.05 for r in good)
     tail = [r['cycles_per_thread_us'] for r in post if r['begin_us'] >= 18000]
-    ok = hits >= 4 and len(tail) >= 10 and abs(median(tail)/target-1)<=.05 and coverage >= .90 and gap <= MAX_UNOBSERVED_US
+    failures = []
+    if hits < 4:
+        failures.append('start_hits<4')
+    if len(tail) < 10:
+        failures.append('tail_blocks<10')
+    elif abs(median(tail)-target)>target*.05:
+        failures.append('tail_error>5%')
+    if coverage < .90:
+        failures.append('coverage<90%')
+    if gap > MAX_UNOBSERVED_US:
+        failures.append(f'gap>{MAX_UNOBSERVED_US}us')
     return dict(start_hits=hits, max_unobserved_us=gap, coverage_fraction=coverage,
-                tail_blocks=len(tail), tail_median_mhz=median(tail) if tail else '', quality_ok=int(ok))
+                unobserved_begin_us=left/1000, unobserved_end_us=right/1000,
+                tail_blocks=len(tail), tail_median_mhz=median(tail) if tail else '',
+                quality_ok=int(not failures), quality_failures=';'.join(failures))
 
 
 def validate_trace(folder):
@@ -231,7 +245,7 @@ def validate_trace(folder):
             report = matched_quality([r for r in blocks if r['trial']==t],
                                      int(s['start_khz'])/1000, int(s['target_khz'])/1000)
             if not report['quality_ok']:
-                raise ValueError(f'{folder}: trial {t} failed matched pilot: {report}')
+                raise ValueError(f'{folder.name}: trial {t} failed matched pilot: {report}')
 
 
 def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS):
@@ -327,8 +341,8 @@ def trace(folder, dest=None):
                               valid_coverage=coverage/20000, baseline_n=len(baseline), tail_n=len(tail),
                               baseline_mhz=median(baseline) if baseline else '',
                               tail_mhz=median(tail) if tail else '',
-                              start_ok=int(len(baseline)>=3 and abs(median(baseline)/start-1)<=.05),
-                              tail_ok=int(len(tail)>=10 and abs(median(tail)/target-1)<=.05)))
+                              start_ok=int(len(baseline)>=3 and abs(median(baseline)-start)<=start*.05),
+                              tail_ok=int(len(tail)>=10 and abs(median(tail)-target)<=target*.05)))
         if s.get('method') in SIX_WAY:
             summaries[-1].update(matched_quality(run,start,target))
     write_csv(dest / 'trace-trials.csv', summaries)

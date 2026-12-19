@@ -39,7 +39,7 @@ def check(root, fixtures, base):
     executable(helper,'''#!/usr/bin/env bash
 [[ $1 == --version ]] && { echo ftalat-privsep-3-background;exit; }
 [[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
-if [[ " $* " == *' --cycles-times '* ]];then
+if [[ " $* " == *' --cycles-times '* || " $* " == *' --no-cycles '* ]];then
  online=$(cat "$TEST_BASE/sys/online")
  echo "HELPER pid=1 caller_uid=1000 scope=all policies=$((${online#*-}+1)) recovery=test" >&2
 fi
@@ -204,6 +204,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             for d in (dest/mode).iterdir():
                 start,target=map(int,d.name.split('-to-'))
                 log=(d/'helper.log').read_text()
+                assert 'uid=nonroot euid=nonroot' in log and 'uid=1000' not in log
                 assert log.count('GRID_WAIT trial=')==n and f'TEST_REQUESTS={2*n}' in log
                 assert (d/'trace-latency-ticks.png').stat().st_size>0
                 assert 'unavailable' in (d/'voltage-status.json').read_text()
@@ -294,7 +295,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             assert 'cpu_profile='+profile in fields and 'levels_khz='+levels in fields
         for path in folder.glob('*-to-*/grid-histogram.svg'):
             assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
-    for model in ('--epyc9175f','--epyc7373x','--epyc7443p'):
+    for model in ('--epyc9175f','--epyc7373x','--epyc7443p','--epyc9124'):
         for command in [('--latency-only-pilot',short),('--latency-only',short,base/'blocked')]:
             p=latency(model,*command)
             assert p.returncode and '--allow-global' in p.stderr
@@ -416,6 +417,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     calls=(base/'called').read_text()
     result=matched('--trace-20ms',check,base/'bad-gap')
     assert result.returncode and 'failed matched pilot' in result.stderr and (base/'called').read_text()==calls
+    assert 'gap>250us' in result.stderr and 'unobserved_begin_us' in result.stderr
     print('PASS: matched 7373X pilot and main, all six traces, restoration and pilot isolation')
     pilot=base/'milan-pilot'
     full=base/'milan-full'
@@ -443,8 +445,8 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
 
     # EPYC 9124 (Zen 4) uses the same path with a 3.0 GHz base and its own ACPI table.
     def genoa(*args, **flags):
-        return latency('--epyc9124','--allow-global',*args,**dict(dict(TEST_RATE='2999.9',CASE='milan',
-                       TEST_BACKGROUND='1500000'),**flags))
+        return latency('--epyc9124','--allow-global',*args,**dict(dict(TEST_RATE='2999.9',CASE='genoa',
+                       TEST_BACKGROUND='1500000',TEST_TRACE_CASE='21'),**flags))
     assert genoa('--latency-only-check').returncode
     cpuinfo7373=(base/'cpuinfo').read_text()
     (base/'cpuinfo').write_text(cpuinfo7373.replace('model : 1\n','model : 17\n').replace('7373X','9124'))
@@ -462,9 +464,27 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     check_latency_output(pilot,'epyc9124','1500000,2200000,3000000')
     assert 'tsc_ticks_per_ns=2.999900000' in (pilot/'settings.txt').read_text()
     assert len(list(pilot.glob('*-to-*/batch-0/latency.csv')))==6
+    full=base/'genoa-full'
+    p=genoa('--latency-only',pilot,full)
+    assert not p.returncode,(p.stdout,p.stderr)
+    check_latency_output(full,'epyc9124','1500000,2200000,3000000')
+    with (full/'difference-summary.csv').open() as stream:
+        rows=list(csv.DictReader(stream))
+    assert len(rows)==6 and all(r['attempted']==r['accepted']=='1000' for r in rows)
+    assert latency('--epyc9124','--trace-20ms-pilot',base/'no-global').returncode
+    trace=test_trace(genoa,(1500,2200,3000),'9124',16)
+    called=(base/'called').read_text()
+    for dest,mode,settings in [(trace,'--trace-20ms','trace-20ms-pilot/1500-to-2200/settings.txt'),
+                               (pilot,'--latency-only','1500-to-2200/batch-0/settings.txt')]:
+        path=dest/settings
+        path.write_text(path.read_text().replace('epyc9124','epyc7373x'))
+        assert genoa(mode,dest,base/('mixed'+mode)).returncode
+        assert called==(base/'called').read_text()
+        assert str(base) not in (dest/'identity.txt').read_text()
+        assert 'fake-boot' not in (dest/'identity.txt').read_text()
     (base/'cpuinfo').write_text(cpuinfo7373)
     for table in tables:table.write_text('3050000 2450000 1600000')
-    print('PASS: 9124 CPU gate, ACPI levels, TSC base and latency pilot')
+    print('PASS: 9124 CPU gate, ACPI levels, TSC, 6000 latency trials and mixed pilot rejection')
 
     def p24(*args, **flags):
         return latency('--epyc7443p',*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',

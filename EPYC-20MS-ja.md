@@ -17,7 +17,9 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 
 ## 1. 機種の選択と読み取り専用の確認
 
-[取得・更新手順](GIT-SERVER-ja.md)に従い `ShunKitajima1122/eea-vb` の `epyc_trace_v2` 対応版を用意する。以下は同じBashで実行し、失敗したら次へ進まない。対象ホストで次のうち**該当する1行だけ**を実行する。
+[取得・更新手順](GIT-SERVER-ja.md)に従い、このリポジトリの `epyc_trace_v2` 対応版を用意する。以下は同じBashで実行し、失敗したら次へ進まない。対象ホストで次のうち**該当する1行だけ**を実行する。
+
+実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
 
 | 機種 | 選択コマンド |
 |---|---|
@@ -30,7 +32,7 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 
 ### 電圧センサーの選択
 
-下の手順では `export EPYC_VOLTAGE=required` で電圧を必須にする。一般ユーザーが読める[Linux hwmonの電圧入力](https://docs.kernel.org/hwmon/sysfs-interface.html)（`inN_input`、mV）を使う。自動選択ではチップ名とラベルからCPUコア電源の候補を絞り、候補が1個で0 mV超、2,000 mV以下の場合に使う。事前確認で表示される `chip`、`label`、`path` が対象機のCPU電源に対応することを確認する。電圧の設定変更やドライバの追加は行わない。
+下の手順では `export EPYC_VOLTAGE=required` で電圧を必須にする。一般ユーザーが読める[Linux hwmonの電圧入力](https://docs.kernel.org/hwmon/sysfs-interface.html)（`inN_input`、mV）を使う。自動選択ではチップ名とラベルからCPUコア電源の候補を絞り、候補が1個で0 mV超、2,000 mV以下の場合に使う。電圧入力の有無はマザーボードやドライバにも依存する。事前確認で表示される `chip`、`label`、`path` が対象機のCPU電源に対応することを確認する。電圧の設定変更やドライバの追加は行わない。
 
 - 候補が複数ある場合などは、配線や機器資料でCPU電源と確認した入力に限り、下の設定を例のように `export EPYC_VOLTAGE=/sys/class/hwmon/hwmon3/in0_input` に置き換える。番号は起動ごとに変わり得る。センサーを特定できない場合はここで止める。
 - 従来どおり電圧が取得できない機器で周波数測定を続ける場合は `export EPYC_VOLTAGE=auto`（変数未設定時の既定）を使う。取得不能なら理由を保存し、電圧は欠測にする。周波数や要求VIDからの推定値は使わない。
@@ -38,17 +40,16 @@ CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ3周波数を使い、全6方�
 
 ```bash
 export EPYC_VOLTAGE=required
-cd ~/eea/v-b/eea-vb
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc-20ms.XXXXXXXX")
-printf 'OUT=%s\n' "$OUT"
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc-20ms.XXXXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
   test -d "$OUT"
   test -z "$(git status --porcelain)"
   git log -1 --oneline
   git rev-parse HEAD > "$OUT/git-commit.txt"
-  hostname
   taskset -pc $$
   "${runner[@]}" --trace-20ms-check
   bash production_cpu_preflight.sh --cpu 2 --out "$OUT/pre"
@@ -94,7 +95,7 @@ readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufre
     diff -u "$OUT/check/before/cpufreq.txt" "$d/after/cpufreq.txt"
     cat "$d/trace-trials.csv" "$d/voltage-status.json"
     if [[ -f "$d/voltage-trials.csv" ]]; then cat "$d/voltage-trials.csv"; fi
-    echo "$d/trace-frequency.png"
+    echo "${d##*/}/trace-frequency.png"
   done
 )
 ```
@@ -108,6 +109,8 @@ readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufre
 - 要求前5ブロック中4個以上が有効で、各実効MHzが開始値の±5%以内。
 - 要求後18～20 msに有効10ブロック以上。その実効MHz中央値が目標値の±5%以内。
 - 0～20 msの有効ブロック合計時間が90%以上。無効ブロックと観測区間の両端を含め、有効な観測がない連続時間は最大250 µs。1.5 GHzでは1ブロックが約94 µsあるため、無効ブロック1個（最長200 µs）とその前後の隙間までを許容する。
+
+`quality_failures` は不合格の条件を示す。最長の欠測区間の始点と終点は `unobserved_begin_us`、`unobserved_end_us` に記録する。時刻の単位は要求完了からのµs。不合格時は元の結果を残し、復元を確認してから手順1で新しい `OUT` を用意する。以前の上限100 µsで停止した場合も、新版で手順1・2をやり直す。旧版の予備測定を新しい閾値で合格扱いにしない。
 
 本測定でも各試行の `quality_ok`、`start_hits`、`max_unobserved_us` などを `trace-trials.csv` に残す。終盤の未到達などを事後に除外せず、図と併せて確認する。
 
@@ -129,12 +132,12 @@ readelf -p .comment build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufre
     diff -u "$D/before/cpufreq.txt" "$d/after/cpufreq.txt"
     cat "$d/trace-trials.csv" "$d/voltage-status.json"
     if [[ -f "$d/voltage-trials.csv" ]]; then cat "$d/voltage-trials.csv"; fi
-    ls "$d"/trace-*.png
+    (cd "$d" && printf '%s\n' trace-*.png)
   done
 )
 ```
 
-1. 予備確認の版・起動ID・設定・復元結果を照合する。全機種で全方向の予備記録と電圧入力の一致も再検査する。CPU2でTSC増加率を約200 msずつ5回測る。最大と最小の差が中央値の1%以内、中央値が9175Fで4,200 tick/µsの±0.5%、7373Xで3,050、7443Pで2,850 tick/µsの各±2%以内であることを確認する。
+1. 予備確認の版・起動ID・設定・復元結果を照合する。全機種で全方向の予備記録と電圧入力の一致も再検査する。CPU2でTSC増加率を約200 msずつ5回測る。最大と最小の差が中央値の1%以内、中央値が9175Fで4,200 tick/µsの±0.5%、7373Xで3,050、7443Pで2,850、9124で3,000 tick/µsの各±2%以内であることを確認する。
 2. 電圧取得時は一般ユーザーの別プロセスを測定コア以外に固定し、読み取りの前後をCLOCK_MONOTONIC_RAWで記録する。権限分離ヘルパーは測定コア以外で方向ごとに監督する。全policyのガバナー・上下限・元がuserspaceの場合の要求値とBoostの状態を保存し、Boostを無効にして各CPUのMSRで確認する。各policyをuserspaceにして背景CPUに最低値を要求する。一般ユーザーの測定子はCPU2に固定され、FD 3で周波数を要求し、FD 4で自身のコアサイクル数を読む。
 3. 試行ごとにCPU2へ開始値を要求し、40 ms＋0～999 µsの負荷をかける。追加時間は `helper.log` の `GRID_WAIT` に記録する。設定の検査後、要求前5ブロックを記録する。
 4. 目標の書き込み開始・完了をCLOCK_MONOTONIC_RAWで記録する。**書き込み完了を0 µs**とし、直後から終了が20 ms以上になる最初のブロックまで測る。書き込み中は観測できない。1ブロックは依存ADD 1,024回のΔTSCを100標本。初回到達の検出、到達後の待機、試行の採否判定や補充は行わない。

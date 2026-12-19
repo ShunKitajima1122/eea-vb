@@ -10,7 +10,7 @@
 
 ## 2. ソースの準備（設定変更なし）
 
-[GIT-SERVER-ja.md](GIT-SERVER-ja.md)に従って取得・更新し、`~/eea/v-b/eea-vb`へ移動する。git、gcc、make、bash、python3、sha256sum、sudoが必要。不足するパッケージは管理者と調整して導入する。以下は実験ユーザーとして実行する。
+[GIT-SERVER-ja.md](GIT-SERVER-ja.md)に従って取得・更新し、リポジトリのルートへ移動する。git、gcc、make、bash、python3、sha256sum、sudoが必要。不足するパッケージは管理者と調整して導入する。以下は実験ユーザーとして実行する。
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -29,11 +29,11 @@ bash run_ftalat.sh --install-helper
 測定結果はソースの外へ保存する。以下はbashで実行し、このシェルのRESULTを後続のv9測定で使う。git statusに変更がある場合は内容を確認してから進む。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git diff --exit-code HEAD --
 git status --short
 RUN=$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)
-RESULT="$HOME/eea/v-b/results/$RUN"
+RESULT="${RESULTS_DIR:-$(dirname "$PWD")/results}/$RUN"
 mkdir -p "$RESULT"
 git rev-parse HEAD > "$RESULT/git-commit.txt"
 git status --porcelain=v1 > "$RESULT/git-status.txt"
@@ -103,7 +103,7 @@ grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/help
 専用のftalat-hotplug-helperを使う。未導入、または実行時にヘルパーのバイト不一致が報告された場合は、本書の専用ヘルパー導入手順を実行する。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 sha256sum -c SHA256SUMS
 bash run_ftalat.sh --self-test
@@ -115,8 +115,8 @@ bash experiment_frequency_response.sh --check
 全オンラインでの実行：
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-RESPONSE_OUT="$HOME/eea/v-b/results/frequency-response-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+RESPONSE_OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/frequency-response-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 bash experiment_frequency_response.sh --run "$RESPONSE_OUT"
 ```
 
@@ -154,13 +154,13 @@ state=completeは全条件の取得・復元・解析が完了した意味。適
 更新後に専用ヘルパーを再インストールする。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 sha256sum -c SHA256SUMS
 bash build_offline_probe.sh --install-helper
 bash experiment_frequency_response.sh --check
-mkdir -p "$HOME/eea/v-b/results"
-C2_OUT="$HOME/eea/v-b/results/c2-1500-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+C2_OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/c2-1500-$(date +%Y%m%d-%H%M%S)"
 bash experiment_frequency_response.sh --run "$C2_OUT" --background-idle compare
 ```
 
@@ -181,7 +181,7 @@ idle-evidence.jsonとresponse-summary.csvのidle_evidence_okは、浅い条件�
 準備（一般ユーザー）：
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 sha256sum -c SHA256SUMS
 bash run_ftalat.sh --self-test
@@ -200,8 +200,8 @@ bash experiment_offline_contrast.sh --plan
 実験の実行：
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-OFFLINE_OUT="$HOME/eea/v-b/results/offline-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OFFLINE_OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/offline-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 bash experiment_offline_contrast.sh --run "$OFFLINE_OUT"
 ```
 
@@ -235,9 +235,9 @@ VBSTATE3の復旧は専用ヘルパーで行う。通常v3ヘルパーへ渡さ�
 計測器を大きく変更する前の対照実験。手順1・2の実験時間確保、checksum/self-test、必要なヘルパー導入を済ませてから、一般ユーザーで実行する。通常ヘルパーv3では従来のCPUFreq操作を維持する。全オンラインpolicyとBoostを操作する。
 
 ```bash
-cd ~/eea/v-b/eea-vb
-mkdir -p "$HOME/eea/v-b/results"
-DEPENDENCY="$HOME/eea/v-b/results/dependency-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+DEPENDENCY="${RESULTS_DIR:-$(dirname "$PWD")/results}/dependency-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 bash experiment_background_dependency.sh --run "$DEPENDENCY"
 ```
 
@@ -345,10 +345,10 @@ bash experiment_background_low.sh --diagnose \
 `Xeon Gold 6326` のCPU2で、実験枠内に背景1.5 GHz要求、RT0、下降100試行を比較する。例では各条件を3回ずつ、順序を変えて実行する。既存の通常ヘルパーがビルドと一致している場合、再設置は不要。
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
 python3 -I -B cpu_identity.py gold6326 2 || exit 1
-OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-cal-warmup.XXXXXX")
-printf 'OUT=%s\n' "$OUT"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/gold6326-cal-warmup.XXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 git rev-parse HEAD > "$OUT/git-commit.txt"
 i=0
 for us in 0 5000 20000 5000 20000 0 20000 0 5000; do
@@ -385,13 +385,13 @@ done
 `--fixed-timestamps` は既存のループが戻った直後にTSCを追加で読み取る。時刻採取の影響を判断するため、時刻あり・なしを両方実施する。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 bash ./run_ftalat.sh --self-test
-mkdir -p "$HOME/eea/v-b/results"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
 python3 -I -B cpu_identity.py gold6326 2 || exit 1
-OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-fixed1500.XXXXXX")
-printf 'OUT=%s\n' "$OUT"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/gold6326-fixed1500.XXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 git rev-parse HEAD > "$OUT/git-commit.txt"
 
 i=0
@@ -424,14 +424,14 @@ done
 各周波数の校正10,000サンプルから連続100サンプル単位の中央値を100個取り、昇順の2番目と99番目を採否範囲とする。到達後・復帰後の両中央値がそれぞれの範囲に入れば中央値方式で有効。到達・復帰の試行上限は共通。復帰不能の試行で子が停止した場合は通常と同じく失敗として扱う。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 bash ./run_ftalat.sh --self-test
-mkdir -p "$HOME/eea/v-b/results"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
 python3 -I -B cpu_identity.py gold6326 2 || exit 1
-OUT=$(mktemp -d "$HOME/eea/v-b/results/gold6326-median-pilot.XXXXXX")
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/gold6326-median-pilot.XXXXXX")
 git rev-parse HEAD > "$OUT/git-commit.txt"
-printf 'OUT=%s\n' "$OUT"
+printf 'Run=%s\n' "${OUT##*/}"
 
 for start in 2800000 1500000; do
   if [[ "$start" == 2800000 ]]; then to=1500000; else to=2800000; fi
@@ -476,7 +476,7 @@ sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 ```bash
 bash run_ftalat.sh --install-helper
 python3 experiment_intel_static.py --check --turbostat /usr/sbin/turbostat
-STATIC_OUT="$HOME/eea/v-b/results/intel-static-$(date +%Y%m%d-%H%M%S)"
+STATIC_OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-static-$(date +%Y%m%d-%H%M%S)"
 python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/turbostat
 ```
 
@@ -511,7 +511,7 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 
-OUT="$HOME/eea/v-b/results/intel-ftalat-e2136.XXXXXX"  # 実際の出力先に合わせる
+OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-ftalat-e2136.XXXXXX"  # 実際の出力先に合わせる
 for direction in down up; do
   if [ "$direction" = down ]; then
     pair=2800000-to-1500000

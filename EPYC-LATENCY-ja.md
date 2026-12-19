@@ -14,10 +14,10 @@ CPU2に3つの周波数を要求し、上昇3方向・下降3方向で、目標�
 
 ### EPYC 7443PのSMT有効構成
 
-7443Pでは遅延測定と20 ms観測の両方で、SMT無効（UEFIまたは `nosmt`）に加えてSMT有効の構成も受け付ける。wce31では `nosmt` の構成でCPU2の要求周波数がΔTSCに反映されなかった（1.5・2.1 GHzとも中央値1,092.98 tick）。原因として、オフラインのSMT相方（CPU26）の周波数要求がコアの周波数を決めている可能性を疑い、`nosmt` を外し `amd_pstate=disable`（acpi-cpufreqを使用）で測る。この原因は未確定であり、SMT有効構成で `LATENCY_FIXED` の中央値が端点ごとに変わるかで確かめる。
+7443Pでは遅延測定と20 ms観測の両方で、SMT無効（UEFIまたは `nosmt`）に加えてSMT有効の構成も受け付ける。ある測定環境では `nosmt` の構成でCPU2の要求周波数がΔTSCに反映されなかった（1.5・2.1 GHzとも中央値1,092.98 tick）。原因として、オフラインのSMT相方（CPU26）の周波数要求がコアの周波数を決めている可能性を疑い、`nosmt` を外し `amd_pstate=disable`（acpi-cpufreqを使用）で測る。この原因は未確定であり、SMT有効構成で `LATENCY_FIXED` の中央値が端点ごとに変わるかで確かめる。
 
 - オンラインCPUが0～47で、CPU *n* とCPU *n*+24が同じコア（`thread_siblings_list` が `n,n+24`）、各CPUが独自のpolicyを持ち（`related_cpus`・`affected_cpus` が自CPUだけ）、`freqdomain_cpus` が同じコアの2CPUに収まることを検査する。共有policyになる構成は拒否する。
-- CPU2の相方CPU26を含む非対象の47 CPUに最低値を要求する。CPU26には負荷をかけないが、OSの他の処理がCPU26で動く可能性は残り、同じコアのCPU2の計時に影響し得る。この点はSMT無効の9175F・7373Xや `nosmt` の7443Pと条件が異なる。
+- CPU2の相方CPU26を含む非対象の47 CPUに最低値を要求する。CPU26には負荷をかけないが、OSの他の処理がCPU26で動く可能性は残り、同じコアのCPU2の計時に影響し得る。この点はSMT無効の9175F・7373X・9124や `nosmt` の7443Pと条件が異なる。
 - `identity.txt` と `settings.txt` に `online_cpus` と `smt` を記録する。予備測定と本測定でSMTの状態が異なる場合は本測定を拒否する。`nosmt` で取得した予備結果は流用できない。
 - [20 ms観測](EPYC-20MS-ja.md)でもCPU26に最低値を要求し、電圧の読み取りはCPU2・26以外で行う。
 
@@ -27,7 +27,9 @@ CPU2に3つの周波数を要求し、上昇3方向・下降3方向で、目標�
 
 ## 1. 取得と事前確認
 
-[取得手順](GIT-SERVER-ja.md)で `ShunKitajima1122/eea-vb` のmainを用意し、対象ホストで**次のうち該当する1行だけ**を実行する。以降は同じ一般ユーザーのBashで手順1～3を実行し、エラー時には先へ進まない。
+[取得手順](GIT-SERVER-ja.md)でこのリポジトリのmainを用意し、対象ホストで**次のうち該当する1行だけ**を実行する。以降は同じ一般ユーザーのBashで手順1～3を実行し、エラー時には先へ進まない。
+
+実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
 
 | 機種 | 選択コマンド |
 |---|---|
@@ -39,13 +41,13 @@ CPU2に3つの周波数を要求し、上昇3方向・下降3方向で、目標�
 手順1ではCPU設定を書き換えない。読み取り専用の `--latency-only-check` は `--allow-global` を省略できる。旧手順を使っていた場合も、予備・本測定には機種名と `--allow-global` を明示する。初回の作図環境準備はuvとネットワークが必要。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 (
   set -eu
   test -z "$(git status --porcelain)"
+  test "$(git branch --show-current)" = main
   git pull --ff-only origin main
   git log -1 --oneline
-  hostname
   taskset -pc $$
   cat /sys/devices/system/cpu/online
   cat /sys/devices/system/cpu/cpufreq/policy2/{scaling_driver,scaling_available_frequencies}
@@ -59,7 +61,7 @@ cd ~/eea/v-b/eea-vb
 ```
 
 - CPU型番・署名、CPU2と制御用CPUのaffinity、全CPUのpolicy共有範囲・SMT相方・ドライバ・周波数範囲、配布ファイルのハッシュを検査する。各CPUの `/dev/cpu/N/msr` がない場合は管理者に確認する。機種、`levels_khz`、`background_khz`、6方向の実行計画が意図どおりか確認する。
-- 7373Xは16コア、[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コアとし、どちらも1ソケット、SMT無効、family 25、model 1を検査する。9124は16コア、1ソケット、SMT無効、family 25、model 17を検査する。[7443Pの構成例](https://www.spec.org/cpu2017/results/res2021q3/cpu2017-20210510-26200.html)と同様にCPU 0～23を想定する。7443PのSMT有効構成ではCPU 0～47と[上記](#epyc-7443pのsmt有効構成)の対応を検査し、`--latency-only-check` が `SMT=on online=0-47 policies=48 CPU2_sibling=CPU26` を表示する。手順1の `online` は `0-47` になる。1,000 MHzから機種ごとの上限（7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）までの整数MHzから最低・最高と、その中点に最も近い中間値を選ぶ。低域は2,000 MHz以下、高域は2,800 MHz以上、隣接差は200 MHz以上が必要。値は実機の表に従う。
+- 7373Xは16コア、[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コアとし、どちらも1ソケット、SMT無効、family 25、model 1を検査する。[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)は16コア、1ソケット、SMT無効、[family 25、model 17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)を検査する。[7443Pの構成例](https://www.spec.org/cpu2017/results/res2021q3/cpu2017-20210510-26200.html)のとおり、7443PのSMT無効時だけCPU 0～23を想定する。7373X・9124はCPU 0～15を使用する。7443PのSMT有効構成ではCPU 0～47と[上記](#epyc-7443pのsmt有効構成)の対応を検査し、`--latency-only-check` が `SMT=on online=0-47 policies=48 CPU2_sibling=CPU26` を表示する。手順1の `online` は `0-47` になる。1,000 MHzから機種ごとの上限（7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）までの整数MHzから最低・最高と、その中点に最も近い中間値を選ぶ。低域は2,000 MHz以下、高域は2,800 MHz以上、隣接差は200 MHz以上が必要。値は実機の表に従う。
 - 最後の `cmp` で相違があれば測定を止める。今回のヘルパーには `--no-cycles` が必要。旧版とバージョン表示が同じでも完全一致を要求する。[ヘルパーの一致確認と更新](EPYC9175F-ja.md#3-ヘルパーの一致確認)に従い、管理者が許可し、実行中の測定や未復元状態がなく、旧版とハッシュを保管した場合のみ `bash run_ftalat.sh --install-helper` を行い、再度 `cmp` する。共有ファイルの更新は実験後も残る。戻す場合は管理者が保管済みの旧版を復元しハッシュを確認する。
 - 測定プロセスには周波数要求用FD 3だけを委譲する。ヘルパーのperfイベントの事前オープンと測定プロセス用のオープンをどちらも省く。従来の測定モードでは引き続きFD 4を使う。
 
@@ -68,9 +70,9 @@ cd ~/eea/v-b/eea-vb
 ここから全CPUに影響する。結果はリポジトリの外の新規ディレクトリに保存する。`pilot` と `main` はプログラムが作成するため、事前に作成しない。別実験の定常確認や旧版の予備結果は流用できない。
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc-latency.XXXXXXXX")
-printf 'OUT=%s\n' "$OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc-latency.XXXXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
   test -d "$OUT"
@@ -80,7 +82,7 @@ printf 'OUT=%s\n' "$OUT"
   python3 -I -B grid_sweep.py pilot "$OUT/pilot" latency_only_v1
   diff -u "$OUT/pilot/"{before,after}/cpufreq.txt
   cat "$OUT/pilot/"{settings.txt,tsc.txt,plan.txt,difference-summary.csv}
-  grep -HE '^(MEASUREMENT|LATENCY_FIXED|LATENCY_CONTROL|LATENCY_TSC)' "$OUT/pilot/"*-to-*/batch-0/helper.log
+  (cd "$OUT/pilot" && grep -HE '^(MEASUREMENT|LATENCY_FIXED|LATENCY_CONTROL|LATENCY_TSC)' *-to-*/batch-0/helper.log)
 )
 ```
 
@@ -89,7 +91,7 @@ printf 'OUT=%s\n' "$OUT"
 `implausible fixed ADD duration` で停止した場合は本測定に進まない。両端点の `LATENCY_FIXED` の `cycles` がほぼ等しく1,080から外れていれば、機種の計時コストが基準値と異なる可能性が高い。端点によって大きく異なれば、要求した周波数で動いていない可能性を疑う。どちらの場合も基準値や許容幅を変更せず、記録を添えて判断を仰ぐ。
 
 ```bash
-grep -H '^LATENCY_FIXED' "$OUT/pilot/"*-to-*/batch-0/helper.log
+(cd "$OUT/pilot" && grep -H '^LATENCY_FIXED' *-to-*/batch-0/helper.log)
 ```
 
 ## 3. 本測定（各方向1,000試行）

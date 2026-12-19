@@ -169,7 +169,9 @@ def verify_pilot(root, method='grid_sweep_v1'):
             folder = root/name(start, target)/'batch-0'
             cfg = settings(folder)
             log = (folder/'helper.log').read_text().splitlines()
-            if (pairs_for(cfg) != pairs or cfg.get('method') != method or cfg.get('strategy') != expected
+            if (cfg.get('cpu_profile') != s.get('cpu_profile') or pairs_for(cfg) != pairs
+                    or cfg.get('method') != method or cfg.get('strategy') != expected
+                    or cfg.get('trials') != '10' or cfg.get('batch') != '0'
                     or int(cfg['start_khz']) != start or int(cfg['target_khz']) != target
                     or not completed(folder/'measurement-status.txt')
                     or 'BOOST_RESTORATION errors=0' not in log
@@ -471,7 +473,9 @@ if __name__ == '__main__':
     if action in MILAN and not options:
         print(milan_profile(Path(arg), profile=action))
         sys.exit(0)
-    if options and (action not in ('pilot','plan') or len(options) != 1):
+    if options and not ((action == 'pilot' and len(options) == 1) or
+                        (action == 'plan' and (len(options) == 1 or
+                         (len(options) == 2 and options[1] in MILAN)))):
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
@@ -483,7 +487,7 @@ if __name__ == '__main__':
     elif action == 'plan':
         if options and arg not in ('latency-only','latency-only-pilot','trace-20ms','trace-20ms-pilot'):
             sys.exit('Unexpected custom levels')
-        pairs = tuple(permutations(milan_levels(options[0]),2)) if options else PAIRS
+        pairs = tuple(permutations(milan_levels(*options),2)) if options else PAIRS
         for row in plan(arg, pairs=pairs):
             print(*row)
     elif action == 'batch':

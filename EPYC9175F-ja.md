@@ -20,12 +20,12 @@
 EPYC 9175Fで一般ユーザーのBashから実行する。以下の各節は同じシェルを使う。既存の作業に変更があれば更新前に停止する。ローカル結果はGitに追加しない。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git status --short --branch
-git remote get-url origin
+git remote
 ```
 
-対象は `ShunKitajima1122/eea-vb` の main。作業ツリーがクリーンなら以下を実行する。各節でエラーが出たら次の節に進まない。
+対象は このリポジトリの main。作業ツリーがクリーンなら以下を実行する。各節でエラーが出たら次の節に進まない。
 
 ```bash
 (
@@ -43,12 +43,12 @@ git remote get-url origin
 
 ## 2. 読み取り専用の事前確認と一般ユーザーでのビルド
 
-この節ではCPU設定を変更しない。実行結果は既存の同期先と同じ `~/eea/v-b/results` の新規ディレクトリに保存する。
+この節ではCPU設定を変更しない。実行結果はリポジトリ外の新規ディレクトリに保存する。
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc9175f-scheduling.XXXXXXXX")
-printf 'OUT=%s\n' "$OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc9175f-scheduling.XXXXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
   test -n "$OUT" && test -d "$OUT"

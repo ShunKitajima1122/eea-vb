@@ -23,21 +23,20 @@ mkdir -m 0700 -- "$OUT"
 OUT=$(cd -- "$OUT" && pwd -P)
 {
     printf 'captured_utc=%s\n' "$(date -u +%FT%TZ)"
-    printf 'uid=%s\ngid=%s\nselected_cpu=%s\nallowed_cpus=%s\n' "$(id -u)" "$(id -g)" "$CPU" "$allowed"
+    printf 'selected_cpu=%s\nallowed_cpus=%s\n' "$CPU" "$allowed"
     uname -srm
     lscpu
     printf '\n=== CPU topology ===\n'
     lscpu -e=CPU,CORE,SOCKET,ONLINE
-    printf '\n=== CPU affinity ===\n'
-    if command -v taskset >/dev/null; then taskset -pc "$$"; fi
     printf '\n=== Virtualization ===\n'
     if command -v systemd-detect-virt >/dev/null; then systemd-detect-virt || :; fi
-    printf '\n=== Kernel command line ===\n'
-    cat /proc/cmdline
-    printf '\n=== Controller cgroup ===\n'
-    cat /proc/self/cgroup
+    # Do not copy boot device identifiers, paths or session information.
+    printf '\n=== CPU boot options ===\n'
+    tr ' ' '\n' < /proc/cmdline | grep -E '^(nosmt(=force)?|amd_pstate=(disable|active|passive|guided)|intel_pstate=(disable|active|passive)|nohz_full=[0-9,-]+|isolcpus=[0-9,-]+)$' || :
     printf '\n=== Tools ===\n'
-    for name in gcc make git perf tmux python3; do command -v "$name" || :; done
+    for name in gcc make git perf tmux python3; do
+        if command -v "$name" >/dev/null; then echo "$name"; fi
+    done
     printf '\n=== Realtime priority limit ===\n'
     ulimit -r
     printf '\n=== Perf and realtime kernel settings ===\n'
@@ -68,5 +67,5 @@ OUT=$(cd -- "$OUT" && pwd -P)
         if [[ -r /sys/devices/system/cpu/$name ]]; then printf '%s=%s\n' "$name" "$(cat "/sys/devices/system/cpu/$name")"; fi
     done
 } > "$OUT/cpufreq.txt"
-printf 'Saved read-only system snapshot: %s\n' "$OUT"
+printf 'Saved read-only system snapshot: %s\n' "${OUT##*/}"
 printf 'No CPU settings or services were changed. No benchmark was started.\n'

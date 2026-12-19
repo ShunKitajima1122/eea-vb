@@ -14,7 +14,7 @@
 以降は同じBashで各節の成功を確認してから次へ進む。失敗したら手順6を確認する。一般ユーザーでビルド、検証、解析する。sudoは既存の権限分離ヘルパーだけに使用する。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 CPU=2                         # Core i5-6200Uでは1
 runner=(python3 -I -B experiment_intel_response.py --cpu "$CPU")
 (
@@ -41,9 +41,9 @@ runner=(python3 -I -B experiment_intel_response.py --cpu "$CPU")
 [従来のPMU版](INTEL-RESPONSE-ja.md)を10 µs窓で1回だけ実行する。1.5、2.0、2.1 GHzと高域の固定対照各3試行、上下各10試行で、要求値への追従を別の指標で確認する。この段階だけサイクルカウンタとスレッドCPU時間を使う。以前の5 µs版や他の版の結果は流用できない。
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/intel-tsc.XXXXXXXX")
-printf 'OUT=%s\n' "$OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-tsc.XXXXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
   test -d "$OUT"

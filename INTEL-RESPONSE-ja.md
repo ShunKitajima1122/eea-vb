@@ -19,7 +19,7 @@
 対象CPUと制御CPUの物理コアを使用できる時間に、一般ユーザーの同じBashで進める。対象は上表の実機で現在の構成を確認して選ぶ。CPU名・ベンダー・ファミリー・モデルで機種を検査する。同型機の個体までは識別しない。各節で失敗したら後続に進まない。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 CPU=2                   # Core i5-6200Uでは1
 OPT=(--cpu "$CPU" --window-us 5)
 # 2.05 GHzも対照に加える場合は、ここで次の行を有効にする
@@ -50,9 +50,9 @@ OPT=(--cpu "$CPU" --window-us 5)
 作図用パッケージは事前に準備し、測定後はオフラインで作図する。結果はリポジトリ外に保存する。空き容量は最低512 MiBとし、クォータも確認する。実験用ディレクトリを使い回さない。
 
 ```bash
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/intel-response.XXXXXXXX")
-printf 'OUT=%s\n' "$OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-response.XXXXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 (
   set -eu
   test -d "$OUT"

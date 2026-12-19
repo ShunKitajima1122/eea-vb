@@ -32,6 +32,20 @@ class SignatureTest(unittest.TestCase):
 
 
 class GridTest(unittest.TestCase):
+    def test_trace_quality_boundaries(self):
+        quality=runpy.run_path(str(ROOT/'plot_results.py'))['matched_quality']
+        # Exactly 90% coverage with a 250 us gap after each group of blocks.
+        run=[dict(block=-i,valid=1,cycles_per_thread_us=3150) for i in range(1,6)]
+        for i in range(120):
+            end=(i//15)*2500+(i%15+1)*150
+            run.append(dict(block=i,valid=1,begin_us=end-150,end_us=end,cycles_per_thread_us=1425))
+        result=quality(run,3000,1500)
+        self.assertEqual((result['quality_ok'],result['coverage_fraction'],result['max_unobserved_us']),(1,.9,250))
+        run[-1]['end_us']-=.001
+        result=quality(run,3000,1500)
+        self.assertEqual(result['quality_failures'],'coverage<90%;gap>250us')
+        self.assertEqual((result['unobserved_begin_us'],result['unobserved_end_us']),(19749.999,20000))
+
     def setUp(self):
         self.refs = {1500000:dict(low_ticks=2982, high_ticks=3066, cycles_per_thread_us=1520),
                      2800000:dict(low_ticks=1596, high_ticks=1680, cycles_per_thread_us=2820)}

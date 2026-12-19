@@ -1,3 +1,8 @@
+EPYC 9124 / WSL Ubuntu x86-64:
+PASS: both adapted builds and bash run_ftalat.sh --self-test. Simulated 16-policy pilot and main runs covered six directions, 60 main 20 ms traces and 6000 main latency trials. Checked restoration, model, frequency table and TSC gates, mixed pilot rejection and trace quality boundaries at 250 us and 90% coverage.
+PASS: read-only preflight snapshot checked for home paths, numeric user and group IDs, user cgroup paths and root filesystem UUID.
+No physical EPYC 9124 run, voltage sensor validation, helper installation or CPU setting changes.
+
 Intel single-request 2 ms response / 2026-12-14, WSL Ubuntu x86-64:
 PASS: bash run_ftalat.sh --self-test including 7 Intel response tests. Virtual clock/PMU acquisition through the C observer and CSV reader, synthetic 5 us data, invalid windows, pilot gate, restoration failure and plots.
 PASS: strict C11 builds of both Intel observers. Synthetic 10 us, 100 trials per direction + 12 fixed controls produced 28 figures using uv, NumPy and Matplotlib on Windows.
@@ -12,7 +17,7 @@ Replay does not measure the change in overhead. No physical EPYC run, helper ins
 EPYC sweep model-band arrival criterion / 2026-12-13, WSL Ubuntu x86-64:
 PASS: full tests/test.sh, including the C fixture that acquires and analyzes 100 synthetic 1500 -> 4200 MHz sweep trials.
 PASS: unit tests for midpoint bands on D(f) = a + b/f (asymmetric w, w < q/2 at 4.2 GHz), mean-based arrival that rejects a 4.1 GHz plateau whose median lies in the old q band, the 80% fixed-control check, trimmed means (one interruption sample kept in band, more than 10 never in band) and trimmed calibration.
-PASS: re-analysis of a copy of epyc9175f-response.CIOiuggQ/sweep with interruption samples (> 2x block median) excluded from means: 599/600 accepted as before, 592 identical arrivals, 7 later by 32-147 us; all fixed control blocks inside the model bands.
+PASS: re-analysis of a copy of the archived EPYC 9175F sweep with interruption samples (> 2x block median) excluded from means: 599/600 accepted as before, 592 identical arrivals, 7 later by 32-147 us; all fixed control blocks inside the model bands.
 Plots were not regenerated in this check (matplotlib absent in the test environment). No CPU settings were changed.
 
 Separate RDPRU frequency response experiment / 2026-11-09, WSL Ubuntu x86-64:

@@ -7,7 +7,7 @@
 リポジトリを一般ユーザーで取得し、最新版でビルドします。対象・制御に使う物理コアの利用枠を確保してください。既定では対象の単一CPU policyを変更します。背景要求を指定すると選んだ非対象policyのgovernorと周波数要求も保存・変更・復元します。Boost、サービス、PMUのシステム設定には書き込みません。通常優先度から始めます。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 git pull --ff-only
 sha256sum -c --quiet SHA256SUMS
 bash run_ftalat.sh --self-test
@@ -22,8 +22,8 @@ if ! cmp -s build/ftalat_cpufreq_helper /usr/local/libexec/ftalat-cpufreq-helper
   bash run_ftalat.sh --install-helper
 fi
 sudo -v
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/intel-periodic.XXXXXX")
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-periodic.XXXXXX")
 printf '%s\n' "$OUT"
 ```
 
@@ -102,12 +102,12 @@ done
 準備節のビルド、読み取り専用の事前確認、既設ヘルパーの確認を済ませます。以下は全非対象policyに1.5 GHzを要求する条件です。共有サーバーではこの変更範囲が許可された実験枠で行います。既定の対象policyだけを変更する場合は `BG=()` とします。FIFO99で過去と比較するときは、固定対照から交互要求まで同じ `RT_PRIORITY=99` を指定します。
 
 ```bash
-cd "$HOME/eea/v-b/eea-vb"
+cd "$(git rev-parse --show-toplevel)"
 python3 -I -B cpu_identity.py intel-periodic 2
 git rev-parse --short HEAD
-mkdir -p "$HOME/eea/v-b/results"
-OUT=$(mktemp -d "$HOME/eea/v-b/results/intel-periodic-loop.XXXXXX")
-printf 'OUT=%s\n' "$OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-periodic-loop.XXXXXX")
+printf 'Run=%s\n' "${OUT##*/}"
 
 BG=(--background-khz 1500000 --background-scope all)
 RT_PRIORITY=0

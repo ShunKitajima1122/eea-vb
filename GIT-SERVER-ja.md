@@ -1,76 +1,74 @@
-# 研究室サーバーでの取得・更新
+# 実験サーバーでの取得・更新
 
-取得・更新をこの文書、ビルド・ヘルパー導入・測定・復旧を[OPERATIONS-ja.md](OPERATIONS-ja.md)で管理する。リポジトリは[ShunKitajima1122/eea-vb](https://github.com/ShunKitajima1122/eea-vb)。以下は研究室サーバー上の一般ユーザーで実行する。
+一般ユーザーで作業する。実験用サーバーと許可された利用範囲を端末上で確認する。ビルド、ヘルパーの導入と復旧は[運用手順](OPERATIONS-ja.md)に従う。実験手順のコマンドは取得したリポジトリ内で実行する。結果の保存先はリポジトリと同じ親にある `results`。別の場所を使う場合は、リポジトリ外の書き込み可能な絶対パスを `RESULTS_DIR` に設定する。
 
 ## 1. 初回取得
 
-gitが必要。HTTPS認証を準備し、未作成のディレクトリへcloneする。非公開リポジトリのHTTPS認証にはトークン等の資格情報を使い、トークンをURLやソースへ埋め込まない。
+保存先の親ディレクトリで、リポジトリの画面からコピーしたHTTPSまたはSSHのclone URLを入力する。URLにユーザーの認証情報やトークンを埋め込まない。SSHの初回接続時にはホスト鍵を確認する。
 
 ```bash
-mkdir -p ~/eea/v-b
-git clone https://github.com/ShunKitajima1122/eea-vb.git ~/eea/v-b/eea-vb
-cd ~/eea/v-b/eea-vb
+read -r -p 'Clone URL: ' REPO_URL
+git clone --branch main -- "$REPO_URL" eea-vb && cd eea-vb
 git log -1 --oneline
 git status --short
 ```
-
-SSH認証を設定済みなら、clone URLを`git@github.com:ShunKitajima1122/eea-vb.git`へ置き換える。初回接続のホスト鍵はGitHubの公式情報と照合する。秘密鍵はそのサーバーで管理し、Gitへ登録しない。
-
-clone完了後は[OPERATIONSの準備](OPERATIONS-ja.md#2-ソースの準備設定変更なし)へ進む。clone自体にsudoは不要。
 
 ## 2. 更新
 
-実験を停止し、作業ツリーを確認する。変更が表示された場合は内容を確認し、退避・コミットまたは別ディレクトリへのcloneを選ぶ。結果はリポジトリ外へ保存し、サーバー側でソースを編集しなければ更新しやすい。
+実験を停止し、作業ツリーに変更がないことを確認する。変更があれば更新前に内容を確認する。早送りできない場合は履歴を確認し、強制リセットで上書きしない。
 
 ```bash
-cd ~/eea/v-b/eea-vb
-git status --short
-# 変更がないことを確認してから実行
-git pull --ff-only
-git log -1 --oneline
+(
+  set -eu
+  test "$(git branch --show-current)" = main
+  test -z "$(git status --porcelain)"
+  git pull --ff-only origin main
+  git log -1 --oneline
+  sha256sum --quiet -c SHA256SUMS
+)
 ```
 
-取得後はOPERATIONSの準備からやり直す。checksum/self-test、必要なヘルパー更新、新しい定常確認を行う。文書だけの更新でもSHA256SUMSが変わるため、旧ソースで取得したcheck結果を再利用しない。`--ff-only`が失敗した場合は履歴を確認し、強制リセットで上書きしない。
+取得後は各実験の事前確認をやり直す。文書の更新でもチェックサムが変わるため、旧版の予備結果は流用できない。
 
 ## 3. bundleから取得した作業先をGitHubへ接続する
 
-既存作業先が`~/eea/v-b/ftalat-git`なら、その中で次を実行する。以後、OPERATIONSの`~/eea/v-b/eea-vb`をこの作業先へ読み替える。
+既存の作業ツリーがクリーンであることを確認してから、接続先を指定する。
 
 ```bash
-cd ~/eea/v-b/ftalat-git
-git status --short
-# 変更がないことを確認してから実行
-git remote set-url origin https://github.com/ShunKitajima1122/eea-vb.git
+read -r -p 'Clone URL: ' REPO_URL
+if git remote | grep -qx origin; then
+  git remote set-url origin "$REPO_URL"
+else
+  git remote add origin "$REPO_URL"
+fi
 git fetch origin
 git branch --set-upstream-to=origin/main main
-git pull --ff-only
 ```
+
+続いて手順2で更新する。
 
 ## 4. GitHubへ接続できない場合のbundle転送
 
-bundleは別途作成するGit履歴ファイルで、リポジトリには同梱しない。開発側で変更をコミットした後、未使用のファイル名で作成する。
+開発側で必要な変更をmainに反映し、未使用のファイル名で作成する。bundleは履歴を含むため、共有先と過去の記録に注意する。
 
 ```bash
-git bundle create ../eea-vb-transfer.bundle --all
+git bundle create ../eea-vb-transfer.bundle main
 ```
 
-scp等でサーバーのホームへ転送後、初回は次で取得できる。
+転送先のサーバーで転送済みbundleの絶対パスを入力する。初回は次の手順で取得する。
 
 ```bash
-git clone --branch main ~/eea-vb-transfer.bundle ~/eea/v-b/eea-vb
-cd ~/eea/v-b/eea-vb
-git bundle verify ~/eea-vb-transfer.bundle
+read -r -p 'Bundle: ' BUNDLE
+git clone --branch main -- "$BUNDLE" eea-vb && cd eea-vb
+git bundle verify "$BUNDLE"
 ```
 
 更新は作業ツリーに変更がないことを確認し、新しいbundleを転送してから行う。
 
 ```bash
-git bundle verify ~/eea-vb-transfer.bundle
-git fetch ~/eea-vb-transfer.bundle main
-git merge --ff-only FETCH_HEAD
+read -r -p 'Bundle: ' BUNDLE
+git bundle verify "$BUNDLE" && git fetch "$BUNDLE" main && git merge --ff-only FETCH_HEAD
 ```
-
-取得後の準備・実験はOPERATIONSに従う。
 
 ## 開発側の更新規則
 

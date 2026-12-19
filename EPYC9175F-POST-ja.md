@@ -9,12 +9,12 @@
 EPYC 9175Fで一般ユーザーのBashから実行し、各節で同一シェルの変数を引き継ぐ。各コマンドが失敗したら停止する。旧版の手順5で使ったOUTや定常確認は再利用しない。
 
 ```bash
-cd ~/eea/v-b/eea-vb
+cd "$(git rev-parse --show-toplevel)"
 git status -sb
 git log -1 --oneline
-mkdir -p "$HOME/eea/v-b/results"
-POST_OUT=$(mktemp -d "$HOME/eea/v-b/results/epyc9175f-post.XXXXXXXX")
-printf 'POST_OUT=%s\n' "$POST_OUT"
+mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+POST_OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/epyc9175f-post.XXXXXXXX")
+printf 'Run=%s\n' "${POST_OUT##*/}"
 (
   set -eu
   test -d "$POST_OUT"

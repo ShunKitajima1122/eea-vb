@@ -2,6 +2,8 @@
 
 R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,” IEEE CLUSTER 2021（[IEEE Xplore](https://ieeexplore.ieee.org/document/9556102)、[arXiv:2108.00808](https://arxiv.org/abs/2108.00808)）のV-BをAMD・Intel環境で再評価する実験リポジトリです。測定コードは同論文の[著者コード](UPSTREAM.txt)を基にしています。到達後の性能検証を行うV-B系の測定と、周波数応答を連続観測する実験があります。
 
+[取得・更新と結果の保存先](GIT-SERVER-ja.md)を確認し、対象ホストと実行範囲を確認してから、リポジトリ内で各手順を実行してください。
+
 ## 実験を選ぶ
 
 | 目的 | 入口・手順 |
@@ -21,7 +23,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
-`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
+`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。EPYC 9124は `epyc9124` を指定します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 

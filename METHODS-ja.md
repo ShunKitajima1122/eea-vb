@@ -2,6 +2,12 @@
 
 実行コマンド、共有サーバーへの影響、復旧手順は[OPERATIONS-ja.md](OPERATIONS-ja.md)に集約した。この文書は測定方法と出力の定義を管理する。
 
+## EPYCの6方向測定
+
+[20 ms観測](EPYC-20MS-ja.md)と[遷移遅延測定](EPYC-LATENCY-ja.md)の `--epyc9124` は、1ソケット・16コア・SMT無効の構成でCPU2に周波数を要求する。全policyの共通表から3,000 MHz以下の3点を選ぶ。開始前にTSC増加率が3,000 tick/µsの±2%以内であることを確認する。20 ms観測では、要求完了から最初の有効ブロックまで、隣り合う有効ブロックの間、最後の有効ブロックから20 msまでの各未観測時間をns単位で比較する。最大250 µsちょうど、合計有効時間18 msちょうどを許容する。
+
+両実験とも、予備測定と本測定で起動IDのハッシュ、ソースとヘルパー、機種、周波数表から選んだ3点、CPU構成と復元を照合する。ヘルパーのログでは非rootの実行を検査し、正のUIDを `nonroot` と表示する。復元に必要なPIDは保持する。過去の記録やエラーの出力は、外部に共有する前に識別情報を確認する。
+
 ## 著者コードと移植範囲
 
 対象論文はR. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,” IEEE CLUSTER 2021（[IEEE Xplore](https://ieeexplore.ieee.org/document/9556102)、DOI 10.1109/Cluster48925.2021.00087）。著者コードの出典は[tud-zih-energy/2021-rome-ee のftalat](https://github.com/tud-zih-energy/2021-rome-ee/tree/ee736c39894fada887200103d84ded9c5883fae1/ftalat)、固定commit `ee736c39894fada887200103d84ded9c5883fae1`。未変更の20ファイルはupstream/、Git blob SHAはUPSTREAM.txt、移植版はpatched/、差分はCHANGES.patch。

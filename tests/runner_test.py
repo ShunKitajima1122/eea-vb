@@ -115,13 +115,21 @@ print("PASS: helper match, missing, update with backup, recovery, verification a
 for mode in ('latency','20ms'):
     doc=(root/f'EPYC-{mode.upper()}-ja.md').read_text()
     line,=[s for s in doc.splitlines() if s.startswith('OUT=$(mktemp')]
-    choices=re.findall(r'`(runner=\(bash experiment_adapted.sh --epyc[^)]+\))`',doc)
-    assert len(choices)==4 and 'bash run_ftalat.sh --self-test --install-helper' in doc
+    tag=doc[doc.index('cpu_tag='):doc.index('mkdir -p',doc.index('cpu_tag='))]
+    choices=re.findall(r'`(runner=\(bash experiment_adapted.sh --(?:epyc|amd-acpi)[^)]*\))`',doc)
+    assert len(choices)==5 and 'bash run_ftalat.sh --self-test --install-helper' in doc
     for runner in choices:
         cpu=runner.split()[2].rstrip(')')[2:]
         with tempfile.TemporaryDirectory(prefix='test results ') as folder:
-            cmd='set -eu\nRESULTS_DIR="$1"\n'+runner+'\n'+line+'\nprintf "%s" "$OUT"'
-            out=Path(subprocess.check_output(['bash','-c',cmd,'bash',folder],text=True))
+            base=Path(folder)
+            if cpu=='amd-acpi':
+                cpu='ryzen97950x'
+                (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\n'
+                    'model : 97\nmodel name : AMD Ryzen 9 7950X 16-Core Processor\n'
+                    'flags : lm constant_tsc nonstop_tsc rdtscp msr\n')
+                (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo','cpuinfo'))
+            cmd='set -eu\nRESULTS_DIR="$1"\n'+runner+'\n'+tag+line+'\nprintf "%s" "$OUT"'
+            out=Path(subprocess.check_output(['bash','-c',cmd,'bash',folder],text=True,cwd=folder))
             assert out.is_dir() and out.parent==Path(folder)
             assert re.fullmatch(cpu+'-'+mode+r'\.[a-zA-Z0-9]{8}',out.name)
 print("PASS: CPU-specific result directories for both EPYC runbooks")

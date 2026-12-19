@@ -3,6 +3,7 @@
 """Bounded EPYC sweep. Analysis only, no privileged operations."""
 import csv
 from itertools import groupby, permutations
+import hashlib
 import math
 from pathlib import Path
 import random
@@ -17,6 +18,8 @@ settings = plot['settings']
 DEFAULTS = (1500000, 2800000, 4200000)
 PAIRS = tuple(permutations(DEFAULTS, 2))
 DURATION = 40000
+GENERIC = 'amd-acpi'
+LATENCY = ('latency_only_v1', 'latency_only_v2')
 BIN = 100
 METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
            'execution_ns': ('execution', 'Time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
@@ -46,6 +49,11 @@ def acpi_threads(root, profile):
 
 def acpi_levels(text, profile='epyc7373x'):
     levels = tuple(map(int, text.split(',')))
+    if profile == GENERIC:
+        if (len(levels) not in (2, 3) or any(v%1000 or not 800000 <= v < 10000000 for v in levels)
+                or any(b-a < 200000 for a,b in zip(levels,levels[1:]))):
+            raise ValueError(f'unsupported AMD frequency plan: {text}')
+        return levels
     if (len(levels) != 3 or any(v%1000 for v in levels)
             or not 1000000 <= levels[0] <= 2000000
             or not 2800000 <= levels[2] <= ACPI_PROFILES[profile][1]
@@ -57,11 +65,11 @@ def acpi_levels(text, profile='epyc7373x'):
 def pairs_for(cfg):
     model = cfg.get('cpu_profile', 'epyc9175f')
     # Historical sweeps and early latency results had no saved profile.
-    if model == 'epyc9175f' and ('cpu_profile' not in cfg or cfg.get('method') != 'latency_only_v1'):
+    if model == 'epyc9175f' and ('cpu_profile' not in cfg or cfg.get('method') not in LATENCY):
         if 'levels_khz' in cfg and cfg['levels_khz'] != ','.join(map(str, DEFAULTS)):
             raise ValueError('unexpected EPYC 9175F frequencies')
         return PAIRS
-    if model not in ACPI_PROFILES or cfg['method'] != 'latency_only_v1':
+    if model not in (*ACPI_PROFILES, GENERIC) or cfg['method'] not in LATENCY:
         raise ValueError('unexpected CPU profile')
     return tuple(permutations(acpi_levels(cfg['levels_khz'], model), 2))
 
@@ -119,7 +127,57 @@ def private_domain(root, i, text, core=None):
         return False
 
 
-def preflight(root, levels=DEFAULTS, count=16, threads=1):
+def generic_profile(root):
+    """Derive the common requests and actual sibling sets. No CPU-name lookup."""
+    online = (root/'online').read_text().strip()
+    if not online.startswith('0-') or not online[2:].isdigit() or not 2 <= int(online[2:]) < 4096:
+        raise ValueError('expected a contiguous online range starting at 0 and including CPU2')
+    count = int(online[2:])+1
+    if {p.name for p in (root/'cpufreq').glob('policy*')} != {f'policy{i}' for i in range(count)}:
+        raise ValueError('one policy per online logical CPU required')
+    if (root/'cpufreq/boost').read_text().strip() not in ('0','1'):
+        raise ValueError('cannot verify global Boost')
+    cores, topology, common = {}, [], None
+    for i in range(count):
+        topo = root/f'cpu{i}/topology'
+        package, core = (int((topo/key).read_text()) for key in ('physical_package_id','core_id'))
+        group = cpu_set((topo/'thread_siblings_list').read_text())
+        if min(package,core)<0 or i not in group or len(group)>2 or max(group)>=count:
+            raise ValueError(f'invalid topology at CPU{i}')
+        cores[i] = group
+        topology.append((package,core,sorted(group)))
+        p = root/f'cpufreq/policy{i}'
+        if (p/'scaling_driver').read_text().strip() != 'acpi-cpufreq':
+            raise ValueError(f'{p}: acpi-cpufreq required')
+        if (p/'boost').read_text().strip() not in ('0','1'):
+            raise ValueError(f'{p}: cannot verify per-policy Boost')
+        low, high = (int((p/k).read_text()) for k in ('scaling_min_freq','scaling_max_freq'))
+        if (p/'base_frequency').exists():
+            high = min(high, int((p/'base_frequency').read_text()))
+        table = set(map(int,(p/'scaling_available_frequencies').read_text().split()))
+        # Drop the +1 MHz pseudo-state even if the boost list is absent.
+        if table and max(table)-1000 in table:
+            table.remove(max(table))
+        if (p/'scaling_boost_frequencies').exists():
+            table.difference_update(map(int,(p/'scaling_boost_frequencies').read_text().split()))
+        allowed = {v for v in table if low<=v<=high and 800000<=v<10000000 and v%1000==0}
+        common = allowed if common is None else common & allowed
+    if any(topology[i]!=topology[j] for i in cores for j in cores[i]):
+        raise ValueError('inconsistent SMT siblings')
+    if len(common)<2 or max(common)-min(common)<200000:
+        raise ValueError(f'need two common ACPI levels at least 200 MHz apart: {sorted(common)}')
+    low,high = min(common),max(common)
+    inner = sorted(v for v in common if low+200000<=v<=high-200000)
+    levels = [low,high]
+    if inner:
+        levels.insert(1,min(inner,key=lambda v:abs(2*v-low-high)))
+    preflight(root, levels, count, groups=cores)
+    digest = hashlib.sha256(repr(topology).encode()).hexdigest()
+    return (','.join(map(str,levels)), count, max(map(len,cores.values())),
+            next(iter(cores[2]-{2}),-1), len({t[0] for t in topology}), digest)
+
+
+def preflight(root, levels=DEFAULTS, count=16, threads=1, groups=None):
     """Check every affected policy before invoking the existing guardian.
 
     threads=2: CPUs 0..2*count-1 online, CPU i and i+count share one core and
@@ -130,7 +188,7 @@ def preflight(root, levels=DEFAULTS, count=16, threads=1):
     for i in range(count*threads):
         base = root/f'cpu{i}'
         p = root/f'cpufreq/policy{i}'
-        core = {i} if threads == 1 else {i % count, i % count + count}
+        core = groups[i] if groups else ({i} if threads == 1 else {i % count, i % count + count})
         try:
             siblings = cpu_set((base/'topology/thread_siblings_list').read_text())
         except ValueError:
@@ -157,19 +215,29 @@ def verify_pilot(root, method='grid_sweep_v1'):
     s = settings(root)
     pairs = pairs_for(s)
     rows = read_rows(root/'difference-summary.csv')
-    expected = {'grid_sweep_v1': 'grid-sweep-pilot', 'latency_only_v1': 'latency-only-pilot'}[method]
+    expected = {'grid_sweep_v1': 'grid-sweep-pilot', **{k:'latency-only-pilot' for k in LATENCY}}[method]
     if (s.get('method') != method or s.get('strategy') != expected
             or not completed(root/'comparison-status.txt')
             or len(rows) != len(pairs)
             or {(int(r['start_mhz'])*1000,int(r['target_mhz'])*1000) for r in rows} != set(pairs)
             or any(int(r['attempted']) != 10 or not 8 <= int(r['accepted']) <= 10 for r in rows)):
         raise ValueError('pilot requires at least 8/10 accepted trials for every direction')
-    if method == 'latency_only_v1':
+    if method in LATENCY:
         for row in rows:
             start, target = (int(row[k])*1000 for k in ('start_mhz','target_mhz'))
             folder = root/name(start, target)/'batch-0'
             cfg = settings(folder)
             log = (folder/'helper.log').read_text().splitlines()
+            if method=='latency_only_v2':
+                keys = ('fixed_wait_us','window_samples','confirmation_windows','validation_windows',
+                        'required_hits','zero','timeout_us','return_timeout_us')
+                generic = s['cpu_profile']==GENERIC
+                fd = '4' if generic else 'none'
+                if (any(cfg.get(k)!=s.get(k) for k in keys)
+                        or not any(t.startswith('MEASUREMENT ') and t.endswith(' fd_cycles='+fd) for t in log)
+                        or (generic and sum(t.startswith('LATENCY_PMU ') for t in log)!=2)
+                        or f'LATENCY_COMPLETE trials=10 start_khz={start} target_khz={target}' not in log):
+                    raise ValueError(f'incompatible moving-window pilot: {folder}')
             if (cfg.get('cpu_profile') != s.get('cpu_profile') or pairs_for(cfg) != pairs
                     or cfg.get('method') != method or cfg.get('strategy') != expected
                     or cfg.get('trials') != '10' or cfg.get('batch') != '0'
@@ -228,8 +296,51 @@ def tick_bands(refs, fit, means):
     return bands
 
 
+def moving_rows(rows, folder, n, cfg):
+    fields = ('trial accepted arrival_us reason baseline_hits validation_hits jitter_us '
+              'return_candidate_us return_confirmed_us return_end_us return_hits '
+              'candidate_us confirmed_us end_us').split()
+    limit = DURATION
+    if cfg['cpu_profile'] == GENERIC:
+        levels = acpi_levels(cfg['levels_khz'], GENERIC)
+        limit = 1000*min(80,max(40,10+(levels[-1]-levels[0]+99999)//100000))
+    if (len(rows)!=n or list(rows[0])!=fields or cfg.get('timeout_us')!=str(limit)
+            or cfg.get('window_samples')!='20' or cfg.get('fixed_wait_us')!='5000'
+            or cfg.get('confirmation_windows')!='5' or cfg.get('validation_windows')!='5'
+            or cfg.get('required_hits')!='4' or cfg.get('return_timeout_us')!=str(limit)
+            or cfg.get('zero')!='write_done'):
+        raise ValueError(f'{folder}: invalid moving-window batch')
+    for i,r in enumerate(rows):
+        reason = r['reason']
+        ok = reason=='ok'
+        returning = reason in ('return_validation','return_timeout')
+        sent = not returning and reason!='baseline'
+        base,checks,back = (int(r[k]) for k in ('baseline_hits','validation_hits','return_hits'))
+        if (None in r or int(r['trial'])!=i or r['accepted']!=str(int(ok))
+                or reason not in ('ok','baseline','timeout','validation','return_timeout','return_validation')
+                or not 0<=int(r['jitter_us'])<1000 or not all(0<=k<=5 for k in (base,checks,back))
+                or (returning and base) or (sent and (base<4 or back<4))
+                or (reason=='baseline' and back<4) or (ok and checks<4)
+                or r['arrival_us']!=(r['candidate_us'] if ok else '')):
+            raise ValueError(f'{folder}: inconsistent trial {i}')
+        for prefix,issued,passed,hits in [('return_',True,not returning,back),('',sent,ok,checks)]:
+            a,c,e = (float(r[prefix+k+'_us']) for k in ('candidate','confirmed','end'))
+            if not issued:
+                valid = a==c==e==hits==0
+            elif reason==prefix+'timeout':
+                valid = a==c==hits==0 and math.isfinite(e) and e>=limit
+            else:
+                valid = 0<a<c<limit and c<e and math.isfinite(e) and (not passed or e<=limit)
+            if not valid:
+                raise ValueError(f'{folder}: invalid {prefix}timing at trial {i}')
+    return rows
+
+
 def latency_rows(folder, n):
     rows = read_rows(folder/'latency.csv')
+    cfg = settings(folder)
+    if cfg.get('method') == 'latency_only_v2':
+        return moving_rows(rows, folder, n, cfg)
     if len(rows) != n or list(rows[0]) != ['trial','accepted','arrival_us','reason','baseline_hits','validation_hits']:
         raise ValueError(f'{folder}: incomplete latency batch')
     for i, row in enumerate(rows):
@@ -250,7 +361,7 @@ def analyze_batch(folder):
     legacy = batch > 0 or (s['strategy'] == 'latency-only' and n == 100)
     if (batch, start, target, n) not in plan(s['strategy'], legacy=legacy, pairs=pairs_for(s)):
         raise ValueError('unexpected condition')
-    if s.get('method') == 'latency_only_v1':
+    if s.get('method') in LATENCY:
         if batch or s['strategy'] not in ('latency-only-pilot', 'latency-only'):
             raise ValueError('invalid latency-only settings')
         return sum(int(r['accepted']) for r in latency_rows(folder, n))
@@ -350,6 +461,8 @@ def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None)
         summary[key+'_us'] = np.percentile(times, p) if kept else ''
     reasons = (('baseline', 'timeout', 'validation') if latency
                else ('baseline', 'no_confirmation', 'validation', 'tail'))
+    if latency and 'return_hits' in trials[0]:
+        reasons += ('return_timeout','return_validation')
     for reason in reasons:
         summary[reason+'_failures'] = sum(reason in t['reason'].split('|') for t in trials)
     fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
@@ -400,7 +513,7 @@ def relationship(root, summaries, plt, np):
     xmin, xmax = min(diffs)//100*100-100, math.ceil(max(diffs)/100)*100+100
     ax.set(xlabel='Absolute requested frequency difference (MHz)', ylabel='Arrival latency (ms)',
            xticks=range(xmin, xmax+1, 100), xlim=(xmin, xmax))
-    ax.set_title('Frequency difference and arrival latency    |    3 pairs per direction')
+    ax.set_title(f'Frequency difference and arrival latency    |    {len(summaries)//2} frequency pair(s)')
     if ax.lines:
         ax.legend(ncols=2)
     else:
@@ -416,7 +529,7 @@ def report(root):
     plt, np = plot['plot_modules']()
     info = settings(root)
     mode = info['strategy']
-    latency = info['method'] == 'latency_only_v1'
+    latency = info['method'] in LATENCY
     if latency != (mode in ('latency-only', 'latency-only-pilot')):
         raise ValueError('measurement method and strategy disagree')
     total = int(info['trials_per_condition'])
@@ -425,7 +538,7 @@ def report(root):
     tasks = list(plan(mode, legacy=legacy, pairs=pairs))
     if sum(n for _, _, _, n in tasks) != len(pairs) * total:
         raise ValueError('unexpected trials per condition')
-    # Use the same bins and axis limits for all six directions of a latency run.
+    # Use the same bins and axis limits for all directions of a latency run.
     hist = None
     if latency:
         groups = [[float(t['arrival_us']) for t in latency_rows(root/name(a,b)/'batch-0',total)
@@ -472,12 +585,15 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
+    if action == GENERIC and not options:
+        print(*generic_profile(Path(arg)))
+        sys.exit(0)
     if action in ACPI_PROFILES and not options:
         print(acpi_profile(Path(arg), profile=action))
         sys.exit(0)
     if options and not ((action == 'pilot' and len(options) == 1) or
                         (action == 'plan' and (len(options) == 1 or
-                         (len(options) == 2 and options[1] in ACPI_PROFILES)))):
+                         (len(options) == 2 and options[1] in (*ACPI_PROFILES,GENERIC))))):
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))

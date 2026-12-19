@@ -160,11 +160,12 @@ static void verify_environment(void) {
     if(online && (read_word("/sys/devices/system/cpu/online",value,sizeof(value)) || strcmp(value,online)))
         ftalat_abort("experimental online topology changed");
     const int reduced=online && !strcmp(online,"0,2");
-    const unsigned count=!online?0U:!strcmp(online,"0-23")?24U:!strcmp(online,"0-47")?48U:16U;
-    if(!reduced && count==16 && strcmp(online,"0-15"))
+    unsigned last=15;
+    char tail;
+    if(online && !reduced && (sscanf(online,"0-%4u%c",&last,&tail)!=1 || last<2 || last>=4096))
         ftalat_abort("unsupported experimental online topology");
-    const unsigned long long required=reduced?5ULL:(1ULL<<count)-1;
-    unsigned long long seen=0;
+    unsigned char seen[4096]={0};
+    unsigned active_count=0;
 #endif
     if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&g) || !g.gl_pathc)
         ftalat_abort("diagnostic policies unavailable");
@@ -173,10 +174,11 @@ static void verify_environment(void) {
         if(!base || sscanf(base,"/policy%u",&id)!=1)ftalat_abort("bad diagnostic policy path");
 #ifdef FTALAT_ONLINE_EXPECTED
         if(online) {
-            if(id>=count || (seen&(1ULL<<id)))ftalat_abort("unexpected experimental policy");
-            seen|=1ULL<<id;
+            if(id>last || seen[id])ftalat_abort("unexpected experimental policy");
+            seen[id]=1;
             /* Offline policies can return EOF. Do not read their attributes. */
             if(reduced && id!=0 && id!=2)continue;
+            active_count++;
             snprintf(path,sizeof(path),"%s/affected_cpus",g.gl_pathv[i]);
             char active[32];snprintf(active,sizeof(active),"%u",id);
             if(read_word(path,value,sizeof(value)) || strcmp(value,active))
@@ -194,7 +196,7 @@ static void verify_environment(void) {
     }
     globfree(&g);
 #ifdef FTALAT_ONLINE_EXPECTED
-    if((seen&required)!=required)
+    if(online && active_count!=(reduced?2U:last+1))
         ftalat_abort("active experimental policy missing");
 #endif
     if(sched_getcpu()!=(int)cpu)ftalat_abort("diagnostic CPU affinity changed");

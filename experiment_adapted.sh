@@ -6,6 +6,9 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
 profile=epyc9175f
+generic=0
+directions=6
+cycles_fd=none
 cpu_count=16
 base_mhz=3050
 trace20=0
@@ -13,10 +16,11 @@ allow_global=0
 latency=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p || ${1:-} == --epyc9124 ]];then
+if [[ ${1:-} == --amd-acpi || ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p || ${1:-} == --epyc9124 ]];then
  profile=${1#--}
  if [[ $profile == epyc7443p ]];then cpu_count=24;base_mhz=2850;fi
  if [[ $profile == epyc9124 ]];then base_mhz=3000;fi
+ if [[ $profile == amd-acpi ]];then generic=1;fi
  shift
  if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
  if [[ ${1:-} != --latency-only* ]];then
@@ -31,12 +35,24 @@ if [[ ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p ||
   trace20=1
  fi
 fi
-# Only the 7443P supports a second thread per core, with CPU26 paired to CPU2.
+# Read the generic topology before checking affinity. Recheck the same plan
+# immediately before each invocation of the guardian.
+amd_plan(){
+ python3 -I -B "$ROOT/grid_sweep.py" amd-acpi /sys/devices/system/cpu
+}
+initialize_amd(){
+ local sibling
+ detected=$(amd_plan) || die 'AMD ACPI preflight failed'
+ read -r levels online_count threads sibling sockets topology <<< "$detected"
+ if [[ $sibling != -1 ]];then sibling2=$sibling;fi
+ if [[ $levels != *,*,* ]];then directions=2;fi
+}
 threads=1
 if [[ $profile == epyc7443p && $(cat /sys/devices/system/cpu/online) == "0-$((2*cpu_count-1))" ]];then threads=2;fi
 online_count=$((cpu_count*threads))
 sibling2=''
 if ((threads==2));then sibling2=$((2+cpu_count));fi
+if ((generic));then initialize_amd;fi
 smt_state=off;((threads==1)) || smt_state=on
 check_msr_devices(){
  local i
@@ -47,14 +63,21 @@ check_msr_devices(){
 sweep_preflight(){
  if ((latency || trace20));then
   local selected
-  selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
+  if ((generic));then
+   selected=$(amd_plan) || die 'AMD ACPI preflight failed'
+   [[ $selected == "$detected" ]] || die 'AMD topology or frequencies changed'
+   selected=$levels
+   echo "AMD sockets=$sockets online=0-$((online_count-1)) policies=$online_count smt=$smt_state CPU2_sibling=${sibling2:-none} directions=$directions"
+  else
+   selected=$(python3 -I -B "$ROOT/grid_sweep.py" "$profile" /sys/devices/system/cpu) || die "$profile preflight failed"
+  fi
   [[ $selected == "${levels:-$selected}" ]] || die 'Frequency table changed'
   levels=$selected
   level_args=("$levels" "$profile")
   BACKGROUND=${levels%%,*}
   check_msr_devices
   echo "$profile: levels_khz=$levels background_khz=$BACKGROUND scope=all Boost=off during measurement"
-  if ((threads==2));then echo "$profile: SMT=on online=0-$((online_count-1)) policies=$online_count CPU2_sibling=CPU$sibling2 sibling_request_khz=$BACKGROUND";fi
+  if [[ -n $sibling2 ]];then echo "$profile: SMT=on online=0-$((online_count-1)) policies=$online_count CPU2_sibling=CPU$sibling2 sibling_request_khz=$BACKGROUND";fi
  else
   python3 -I -B "$ROOT/grid_sweep.py" preflight /sys/devices/system/cpu
  fi
@@ -102,12 +125,13 @@ if [[ ${1:-} == --latency-only* ]];then
  case "$1:$#" in
   --latency-only-pilot:2) set -- "$1" "" "$2" ;;
   --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
-  *) die 'Usage: bash experiment_adapted.sh --epyc9175f|--epyc7373x|--epyc7443p|--epyc9124 --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
+  *) die 'Usage: bash experiment_adapted.sh --amd-acpi|--epyc9175f|--epyc7373x|--epyc7443p|--epyc9124 --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
  esac
  ((allow_global)) || die "Latency measurements change all $online_count policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
  latency=1
  program=latency_only
  helper_args=(--no-cycles)
+ if ((generic));then program=latency_acpi;helper_args=(--cycles-times);cycles_fd=4;fi
 fi
 if [[ ${1:-} == --grid-sweep && $# == 4 ]];then
  pilot=$4
@@ -115,7 +139,7 @@ if [[ ${1:-} == --grid-sweep && $# == 4 ]];then
 elif [[ ${1:-} == --grid-sweep ]];then
  die 'Usage: bash experiment_adapted.sh --grid-sweep PASSED_CHECK NEW_DIRECTORY PASSED_PILOT'
 fi
-if [[ ${1:-} == --trace-20ms* ]] && ((!trace20));then die 'Specify the EPYC model and --allow-global for 20 ms runs';fi
+if [[ ${1:-} == --trace-20ms* ]] && ((!trace20));then die 'Specify the AMD profile and --allow-global for 20 ms runs';fi
 [[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep || $latency == 1 || $trace20 == 1 ) ]] || {
  echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--grid-latency|--grid-sweep-pilot|--grid-sweep PASSED_CHECK NEW_DIRECTORY [PASSED_PILOT]' >&2;exit 2;
 }
@@ -136,7 +160,7 @@ if [[ $1 == --grid-latency || $1 == --grid-sweep* || $latency == 1 || $trace20 =
  if ((trace20));then method=epyc_trace_v2;fi
  if [[ $1 == --grid-latency ]];then GRID=1;method=grid_latency_v1;fi
  if [[ $1 == --grid-sweep* ]];then GRID=1;SWEEP=1;method=grid_sweep_v1;fi
- if ((latency));then SWEEP=1;method=latency_only_v1;fi
+ if ((latency));then SWEEP=1;method=latency_only_v2;fi
 fi
 python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
 if ((SWEEP || trace20));then
@@ -147,12 +171,14 @@ bash "$ROOT/plot_results.sh" --check
 for attr in related_cpus affected_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
 # With nosmt, ACPI _PSD still lists the disabled SMT sibling (EPYC 7443P: "2 26").
 # With SMT on, that sibling is online and has its own policy (background request).
-read -ra domain < /sys/devices/system/cpu/cpufreq/policy2/freqdomain_cpus || die 'CPU2 topology changed'
-[[ " ${domain[*]} " == *' 2 '* ]] || die 'CPU2 topology changed'
-for c in "${domain[@]}";do
- [[ $c == 2 || ( -n $sibling2 && $c == "$sibling2" ) ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
-done
-[[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == "2${sibling2:+,$sibling2}" ]] || die 'SMT topology changed'
+if ((!generic));then
+ read -ra domain < /sys/devices/system/cpu/cpufreq/policy2/freqdomain_cpus || die 'CPU2 topology changed'
+ [[ " ${domain[*]} " == *' 2 '* ]] || die 'CPU2 topology changed'
+ for c in "${domain[@]}";do
+  [[ $c == 2 || ( -n $sibling2 && $c == "$sibling2" ) ]] || [[ $c =~ ^[0-9]+$ && $(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null) == 0 ]] || die 'CPU2 shares its frequency domain with an online CPU'
+ done
+ [[ $(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list) == "2${sibling2:+,$sibling2}" ]] || die 'SMT topology changed'
+fi
 if ((RT));then
  [[ $BACKGROUND == 1500000 ]] || die 'FIFO pilot requires EPYC 9175F with 1.5 GHz background'
  runtime=$(cat /proc/sys/kernel/sched_rt_runtime_us)
@@ -186,6 +212,10 @@ if ((trace20 || latency));then
  # Bind the pilot to this boot, helper and source without storing local paths.
  {
   uname -r
+  if ((generic));then
+   python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
+   echo "topology_sha256=$topology"
+  fi
   sha256sum < /proc/sys/kernel/random/boot_id
   sha256sum < "$HELPER"
   sha256sum < "$ROOT/SHA256SUMS"
@@ -193,14 +223,15 @@ if ((trace20 || latency));then
 else
  { uname -r;cat /proc/sys/kernel/random/boot_id;sha256sum "$HELPER" "$ROOT/SHA256SUMS"; } > "$OUT/identity.txt"
 fi
+if ((latency || trace20));then cp -- "$ROOT/amd_acpi.h" "$OUT/";fi
 if ((trace20));then
  printf 'cpu_profile=%s\nmethod=%s\nlevels_khz=%s\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$method" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/identity.txt"
  cp -- "$ROOT/grid_latency.py" "$OUT/"
  cp -- "$ROOT/build/adapted_ftalat" "$ROOT/build/tsc_calibrate" "$ROOT/adapted_ftalat.c" "$ROOT/settling_probe.c" "$ROOT/grid_sweep.py" "$ROOT/plot_results.py" "$OUT/"
 elif ((latency));then
  printf 'cpu_profile=%s\nlevels_khz=%s\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/identity.txt"
- # TSC-only mode checks both stationary endpoints inside each guarded batch.
- cp -- "$ROOT/build/latency_only" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC-LATENCY-ja.md" "$OUT/"
+ # Check both stationary endpoints inside each guarded batch.
+ cp -- "$ROOT/build/$program" "$ROOT/latency_only.c" "$ROOT/settling_probe.c" "$ROOT/plot_results.py" "$ROOT/grid_latency.py" "$ROOT/EPYC-LATENCY-ja.md" "$OUT/"
 else
  # Match the RT0 static check separately from the actual pilot settings.
  printf 'protocol=background-low-v1\ncpu=2\nscope=all\nbackground_khz=%s\nsequence=2800000,1500000,2800000\nboost=off\nrt_priority=0\n' "$BACKGROUND" > "$OUT/check-conditions.txt"
@@ -246,7 +277,8 @@ if ((trace20)) && [[ -n $2 ]];then
  while read -r batch start target n;do
   direction=$(trace_direction "$start" "$target")
   previous=$2/trace-20ms-pilot/$direction
-  grep -qx "cpu_profile=$profile" "$previous/settings.txt" &&
+  grep -qx "cpu2_sibling=${sibling2:--1}" "$previous/settings.txt" &&
+   grep -qx "cpu_profile=$profile" "$previous/settings.txt" &&
    grep -qx "online_cpus=0-$((online_count-1))" "$previous/settings.txt" &&
    grep -qx "levels_khz=$levels" "$previous/settings.txt" &&
    grep -qx "smt=$smt_state" "$previous/settings.txt" &&
@@ -275,16 +307,22 @@ else
 fi
 ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks ]] || die 'TSC calibration failed'
 duration=20000;warmup=30000;total=10;window_key=trace_us
-if ((latency));then window_key=timeout_us;fi
 if ((TRACE));then
  rate_ns=4.2
- if [[ $profile != epyc9175f ]];then
+ if ((generic));then
+  rate_ns=$(awk -v t="$ticks" 'BEGIN{if(!(t>=100 && t<=10000))exit 1;printf "%.9f",t/1000}') || die 'Invalid measured AMD TSC rate'
+ elif [[ $profile != epyc9175f ]];then
   rate_ns=$(awk -v t="$ticks" -v b="$base_mhz" 'BEGIN{if(!(t>=b*.98 && t<=b*1.02))exit 1;printf "%.9f",t/1000}') || die "Expected $base_mhz ticks/us within 2%"
  else
   awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
  fi
  if ((SWEEP));then
   duration=40000;warmup=40000
+  if ((latency && generic));then
+   span=$((${levels##*,}-BACKGROUND))
+   ms=$((10+(span+99999)/100000))
+   if ((ms>40));then duration=$(((ms>80?80:ms)*1000));fi
+  fi
   cp -- "$ROOT/grid_sweep.py" "$OUT/"
   if ((!latency));then cp -- "$ROOT/EPYC9175F-SWEEP-ja.md" "$OUT/";fi
   if [[ $1 == --grid-sweep || $1 == --latency-only ]];then
@@ -295,7 +333,7 @@ if ((TRACE));then
   fi
   python3 -I -B "$ROOT/grid_sweep.py" plan "${1#--}" "${level_args[@]}" > "$OUT/plan.txt"
   # Plan column four gives the number of trials in each direction.
-  total=$(awk 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=6)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
+  total=$(awk -v directions="$directions" 'NR==1{n=$4} NF!=4 || $4!=n || n<=0{exit 1} END{if(NR!=directions)exit 1;print n}' "$OUT/plan.txt") || die 'Invalid sweep plan'
   printf 'strategy=%s\n' "${1#--}" > "$OUT/settings.txt"
   if ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/settings.txt"
@@ -312,7 +350,19 @@ if ((TRACE));then
  else
   printf 'background_khz=%s\n' "$BACKGROUND" >> "$OUT/settings.txt"
  fi
- printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$warmup" "$window_key" "$duration" "$rate_ns" >> "$OUT/settings.txt"
+ if ((latency));then
+  printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nrt_priority=0\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$rate_ns" >> "$OUT/settings.txt"
+  latency_settings(){
+   printf 'window_samples=20\nconfirmation_windows=5\nvalidation_windows=5\nrequired_hits=4\nfixed_wait_us=5000\nzero=write_done\ntimeout_us=%s\nreturn_timeout_us=%s\n' "$duration" "$duration"
+  }
+  latency_settings >> "$OUT/settings.txt"
+  printf 'calibration_block_samples=100\n' >> "$OUT/settings.txt"
+ else
+  printf 'method=%s\npaper_equivalent=0\ntrials_per_condition=%s\nrt_priority=0\nwarmup_us=%s\nblock_samples=100\nbaseline_blocks=5\nzero=write_done\n%s=%s\ntsc_ticks_per_ns=%s\n' "$method" "$total" "$warmup" "$window_key" "$duration" "$rate_ns" >> "$OUT/settings.txt"
+ fi
+ if ((latency || trace20));then
+  printf 'cpu2_sibling=%s\ndirections=%s\n' "${sibling2:--1}" "$directions" >> "$OUT/settings.txt"
+ fi
  if ((GRID));then
   cp -- "$ROOT/grid_latency.py" "$ROOT/plot_results.py" "$ROOT/EPYC9175F-GRID-ja.md" "$OUT/"
  fi
@@ -342,7 +392,7 @@ for strategy in "${methods[@]}";do
   if ((trace20));then
    trace_plan "$strategy" > "$OUT/plan.txt"
    mapfile -t tasks < "$OUT/plan.txt"
-   [[ ${#tasks[@]} == 6 ]] || die 'Expected six trace directions'
+   [[ ${#tasks[@]} == "$directions" ]] || die 'Unexpected trace direction count'
   else
    tasks=("0 2800000 1500000 $trace_trials" "0 1500000 2800000 $trace_trials")
   fi
@@ -370,12 +420,14 @@ for strategy in "${methods[@]}";do
    printf 'cpu_profile=%s\ntrials=%s\ntsc_ticks_per_ns=%s\n' "$profile" "$n" "$rate_ns" >> "$dir/settings.txt"
    printf 'levels_khz=%s\nonline_cpus=0-%s\nsmt=%s\n' "$levels" "$((online_count-1))" "$smt_state" >> "$dir/settings.txt"
    child_args+=("$profile" "$levels")
-   if ((threads==2));then child_args+=(smt);fi
+   printf 'cpu2_sibling=%s\n' "${sibling2:--1}" >> "$dir/settings.txt"
   elif ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\n' "$profile" "$levels" >> "$dir/settings.txt"
    child_args+=("$profile" "$levels" "$ticks")
-   if ((threads==2));then child_args+=(smt);fi
+   latency_settings >> "$dir/settings.txt"
   fi
+  if ((generic));then child_args+=("0-$((online_count-1))")
+  elif ((threads==2));then child_args+=(smt);fi
   if ((GRID));then child_args+=("$dir/grid-control.csv");fi
   if ((SWEEP));then
    if ((GRID));then child_args+=("$batch");fi
@@ -422,7 +474,7 @@ for strategy in "${methods[@]}";do
   if ((TRACE));then
    cmp "$OUT/before/cpufreq.txt" "$dir/after/cpufreq.txt" || die "Restoration mismatch; stop and compare $OUT/before and $dir/after"
    if ((latency));then
-    grep -q '^MEASUREMENT .* fd_cycles=none$' "$dir/helper.log" &&
+    grep -q "^MEASUREMENT .* fd_cycles=$cycles_fd$" "$dir/helper.log" &&
      grep -qx "LATENCY_COMPLETE trials=$n start_khz=$start target_khz=$target" "$dir/helper.log" || die 'Incomplete latency-only batch'
    else
     grep -qx "TRACE_COMPLETE trials=$n start_khz=$start target_khz=$target duration_us=$duration" "$dir/helper.log" || die 'Incomplete request trace'

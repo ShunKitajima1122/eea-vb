@@ -37,7 +37,11 @@ def identify(cpu, profile, text=None):
     if not name or vendor not in ('AuthenticAMD', 'GenuineIntel') or min(signature[1:]) < 0:
         raise ValueError(f'CPU{cpu}: missing/unsupported CPU signature')
     # The portable V-B runner also supports unlisted x86 models.
-    if profile != 'x86' and not any(signature == MODELS[key][:3] and
+    if profile == 'amd-acpi':
+        flags = set(fields.get('flags', '').split())
+        if vendor != 'AuthenticAMD' or not {'lm', 'constant_tsc', 'nonstop_tsc', 'rdtscp', 'msr'} <= flags:
+            raise ValueError('AMD x86-64 with invariant TSC, RDTSCP and MSR required')
+    elif profile != 'x86' and not any(signature == MODELS[key][:3] and
             re.match(MODELS[key][3]+r'(?:\s|$)', name) for key in PROFILES[profile]):
         raise ValueError(f'CPU{cpu}: {signature} {name} does not match {profile}')
     return dict(vendor=vendor, family=signature[1], model=signature[2],
@@ -46,10 +50,17 @@ def identify(cpu, profile, text=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', choices=['x86', *PROFILES])
+    parser.add_argument('profile', choices=['x86', 'amd-acpi', *PROFILES])
     parser.add_argument('cpu', type=int)
+    parser.add_argument('--slug', action='store_true')
     args = parser.parse_args()
     try:
-        print(json.dumps(identify(args.cpu, args.profile), sort_keys=True))
+        info = identify(args.cpu, args.profile)
+        if args.slug:
+            brand = re.sub(r'\s+(?:\d+-Core Processor|with Radeon.*)$', '', info['brand'])
+            slug = re.sub('[^a-z0-9]', '', re.sub('^AMD ', '', brand).lower())
+            print(slug[:48] or f"amd{info['family']}m{info['model']}")
+        else:
+            print(json.dumps(info, sort_keys=True))
     except (ValueError, OSError) as error:
         parser.error(str(error))

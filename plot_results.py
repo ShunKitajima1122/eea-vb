@@ -162,7 +162,7 @@ def latency(folder):
 
 
 TRACE_V2 = 'epyc_trace_v2'
-SIX_WAY = (TRACE_V2, 'epyc7373x_matched_trace_v1')
+MATCHED_TRACES = (TRACE_V2, 'epyc7373x_matched_trace_v1')
 LEGACY_TRACES = {'epyc7373x_trace_v1': 'epyc7373x', 'epyc7443p_trace_v1': 'epyc7443p',
                  'epyc7373x_matched_trace_v1': 'epyc7373x'}
 PROFILE_TRACES = (*LEGACY_TRACES, TRACE_V2)
@@ -174,14 +174,15 @@ def read_trace(folder):
     if s.get('method') not in PROFILE_TRACES:
         return list(iter_trace(folder))
     profile = LEGACY_TRACES.get(s['method'], s.get('cpu_profile'))
-    if profile not in BASE_MHZ:
+    generic = profile == 'amd-acpi' and s['method'] == TRACE_V2
+    if not generic and profile not in BASE_MHZ:
         raise ValueError('unexpected EPYC CPU profile')
-    base = BASE_MHZ[profile]
+    base = BASE_MHZ.get(profile)
     rate = float(s['tsc_ticks_per_ns'])
     trials = int(s['trials'])
     expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
-    if s['method'] in SIX_WAY:
+    if s['method'] in MATCHED_TRACES:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
         levels = sweep['acpi_levels'](s['levels_khz'], profile)
         if profile == 'epyc9175f' and rate != 4.2:
@@ -191,7 +192,8 @@ def read_trace(folder):
     elif not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000:
         raise ValueError('unexpected trace endpoints')
     if (s.get('cpu_profile') != profile or trials != expected.get(s['strategy'])
-            or not base*98/100000 <= rate <= base*102/100000 or low%1000 or high%1000):
+            or not (.1 <= rate <= 10 if generic else base*98/100000 <= rate <= base*102/100000)
+            or low%1000 or high%1000):
         raise ValueError(f'invalid {profile} trace settings')
     blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate,
                              capacity=1024 if s['method'] == TRACE_V2 else 768))
@@ -237,7 +239,7 @@ def matched_quality(run, start, target):
 def validate_trace(folder):
     blocks = read_trace(folder)
     s = settings(folder)
-    if s.get('method') in SIX_WAY and s['strategy'] == 'trace-20ms-pilot':
+    if s.get('method') in MATCHED_TRACES and s['strategy'] == 'trace-20ms-pilot':
         for t in range(int(s['trials'])):
             report = matched_quality([r for r in blocks if r['trial']==t],
                                      int(s['start_khz'])/1000, int(s['target_khz'])/1000)
@@ -301,7 +303,7 @@ def trace(folder, dest=None):
     if profile_trace:
         for row in blocks:
             del row['ticks_1638'], row['ticks_1680']
-            if s['method'] in SIX_WAY:
+            if s['method'] in MATCHED_TRACES:
                 row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
                                         and row['end_us']-row['begin_us'] <= 200 else '')
     calibrated = s.get('method') == 'grid_latency_v1'
@@ -318,7 +320,7 @@ def trace(folder, dest=None):
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
     if calibrated:
         metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
-    if s.get('method') in SIX_WAY:
+    if s.get('method') in MATCHED_TRACES:
         metrics.append(('latency_ticks', 'Trimmed mean ΔTSC (ticks)   ·   ≥ 90 samples'))
     bins = defaultdict(lambda: defaultdict(list))
     summaries = []
@@ -340,7 +342,7 @@ def trace(folder, dest=None):
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)-start)<=start*.05),
                               tail_ok=int(len(tail)>=10 and abs(median(tail)-target)<=target*.05)))
-        if s.get('method') in SIX_WAY:
+        if s.get('method') in MATCHED_TRACES:
             summaries[-1].update(matched_quality(run,start,target))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
@@ -357,7 +359,7 @@ def trace(folder, dest=None):
     stems = ['trace-20ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
     if profile_trace:
         stems[1] = 'trace-frequency'
-    if s.get('method') in SIX_WAY:
+    if s.get('method') in MATCHED_TRACES:
         stems[3] = 'trace-latency-ticks'
     mid_ms = np.array([(r['begin_us']+r['end_us'])/2000 for r in blocks])
     valid = np.array([bool(r['valid']) for r in blocks]) & (mid_ms >= -.5)
@@ -472,7 +474,7 @@ def main():
     if args.replay:
         runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['replay'](root, args.replay)
         return
-    if settings(root).get('method') in ('grid_sweep_v1', 'latency_only_v1'):
+    if settings(root).get('method') in ('grid_sweep_v1', 'latency_only_v1', 'latency_only_v2'):
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
         sweep['report'](root)
         return

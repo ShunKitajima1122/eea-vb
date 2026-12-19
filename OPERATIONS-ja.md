@@ -504,7 +504,7 @@ python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/tur
 
 ## V-Bの自動作図
 
-通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。[EPYC 9175F・7373X・7443P・9124の20 ms観測](EPYC-20MS-ja.md)は6方向ごとに実行時間・実効周波数・ΔTSC中央値・外れ値除去後のΔTSC平均と、取得できた場合はCPU電源電圧を別図で保存する。[周波数差と遅延の比較](EPYC9175F-SWEEP-ja.md)では校正から推定した周波数も描く。
+通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。[AMDの遷移遅延測定](EPYC-LATENCY-ja.md)では方向別に `grid-latency` と `grid-histogram` を保存する。[AMDの20 ms観測](EPYC-20MS-ja.md)は各方向で実行時間・実効周波数・ΔTSC中央値・外れ値除去後のΔTSC平均と、取得できた場合はCPU電源電圧を別図で保存する。[周波数差と遅延の比較](EPYC9175F-SWEEP-ja.md)では校正から推定した周波数も描く。
 
 - 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvが、Python 3用のMatplotlib（3.7以上4未満）とNumPy（1.24以上3未満）を用意する。初回はパッケージ取得のためネットワークが必要。バージョンを表示し、画面を使わずにSVG・PNGを試し描きする。自己テストにも同じ環境を使う。
 - NumPyでヒストグラムと時系列の中央値を集計し、Matplotlibで描画する。測定後の自動作図はuvのキャッシュをオフラインで使う。ネットワークを使えない環境では、事前に同じユーザー、Python、uvキャッシュで準備し、`bash plot_results.sh --offline --check` を確認してから `export UV_OFFLINE=1` を設定する。

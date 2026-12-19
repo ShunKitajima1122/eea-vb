@@ -1,25 +1,35 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * EPYC latency-only experiment. No trace buffer, PMU or thread CPU clock.
+ * AMD latency-only experiment. Generic calibration checks PMU outside trials.
  * Reuse the ADD loop, request writer, wall clock and environment checks. */
 #define FTALAT_COMPANION_NO_MAIN
 static const char *latency_online="0-15";
 #define FTALAT_ONLINE_EXPECTED latency_online
 static unsigned background_khz;
 #define FTALAT_BACKGROUND_REQUEST background_khz
+#ifdef FTALAT_ACPI_PMU
+#define FTALAT_TIMED_CYCLES 1
+#endif
 #include "settling_probe.c"
+#include "amd_acpi.h"
 
 #define MAX_TRIALS 1000
-#define LIMIT_NS 40000000ULL
+static uint64_t limit_ns=40000000ULL;
+#define WINDOW 20U
+#define MATCHES 5U
 #define GAP_NS 100000ULL
 #define BLOCK_NS 200000ULL
 static unsigned quantum=42;
 static double tsc_mhz=4200;
 
 struct band { double center, low, high; };
-struct result { uint64_t arrival; unsigned baseline, checks; const char *reason; };
-struct detector {
-    unsigned streak, following, checks;
-    uint64_t first, previous;
+struct detection {
+    uint64_t arrival, confirmed, end;
+    unsigned checks;
+};
+struct result {
+    struct detection start, target;
+    unsigned baseline, jitter;
+    const char *reason;
 };
 struct fixed { double means[100]; unsigned count; int adjacent; unsigned long gcd; };
 
@@ -75,6 +85,19 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     request_frequency(khz);
     active_us(200000);
     verify_environment();
+#ifdef FTALAT_ACPI_PMU
+    /* Independent check: actual cycles over busy thread time, with a pinned
+     * event. The moving-window detector never reads the PMU. */
+    uint64_t w0=now_ns(CLOCK_MONOTONIC_RAW),c0=cycles_read(),t0=now_ns(CLOCK_THREAD_CPUTIME_ID);
+    active_us(5000);
+    uint64_t dt=now_ns(CLOCK_THREAD_CPUTIME_ID)-t0,dc=cycles_read()-c0;
+    uint64_t wall=now_ns(CLOCK_MONOTONIC_RAW)-w0;
+    double mhz=dt?1000.*dc/dt:0;
+    fprintf(stderr,"LATENCY_PMU khz=%u measured_mhz=%.6f thread_ns=%llu wall_ns=%llu\n",
+            khz,mhz,(unsigned long long)dt,(unsigned long long)wall);
+    if(dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>fmin(50.,khz*.00005))
+        ftalat_abort("fixed PMU frequency mismatch");
+#endif
     for(unsigned i=0;i<100;i++) {
         uint64_t s,e;
         double d=measure(&s,&e,c);
@@ -111,44 +134,79 @@ static struct band make_band(unsigned khz,double d,double slope,const struct fix
     return b;
 }
 
-/* First run of three, followed by four of five. No retry after a failed
- * confirmation. Times are relative to completion of the target write. */
-static int advance(struct detector *d,uint64_t s,uint64_t e,int hit,struct result *r) {
-    if(e>LIMIT_NS) return 1;
-    int gap=s-d->previous>GAP_NS;
-    d->previous=e;
-    if(d->streak<3) {
-        if(gap || !hit)d->streak=0;
-        if(hit && d->streak++==0)d->first=e;
-        if(d->streak==3)r->reason="validation";
-        return 0;
+/* Update one 20-sample mean per ADD. Each of the 20 possible alignments
+ * has its own streak, so no sample is counted twice in a confirmation. */
+struct window {
+    unsigned long ticks[WINDOW],sum;
+    unsigned pos,used,streak[WINDOW];
+    uint64_t first[WINDOW],time[WINDOW],previous;
+};
+
+static int sample_mean(struct window *w,struct band band,uint64_t *end) {
+    unsigned long v=loop();
+    *end=now_ns(CLOCK_MONOTONIC_RAW);
+    if(!v || (quantum && v%quantum))ftalat_abort("unexpected TSC quantum");
+    if(*end-w->previous>GAP_NS) {
+        *w=(struct window){.previous=*end};
+        return -1;
     }
-    if(gap)return 1;
-    d->checks+=hit;
-    r->checks=d->checks;
-    if(++d->following<5)return 0;
-    if(d->checks>=4) {
-        r->arrival=d->first;
-        r->reason="ok";
+    unsigned j=w->pos;
+    w->sum+=v-w->ticks[j];
+    w->ticks[j]=v;
+    w->time[j]=w->previous;
+    w->previous=*end;
+    w->pos=(j+1)%WINDOW;
+    if(w->used<WINDOW) {
+        w->used++;
+        if(w->used<WINDOW)return 0;
     }
-    return 1;
+    /* Oldest sample starts at time[pos] after rotating the buffer. */
+    return *end-w->time[w->pos]<=BLOCK_NS && inside((double)w->sum/WINDOW,band);
+}
+
+/* Five fresh, disjoint windows after confirmation or after the C wait. */
+static int validate(struct band band,uint64_t begin,uint64_t *end,unsigned *hits) {
+    struct window w={.previous=begin};
+    for(unsigned i=1;i<=5*WINDOW;i++) {
+        int hit=sample_mean(&w,band,end);
+        if(hit<0 || *end-begin>5*BLOCK_NS)return 0;
+        if(i%WINDOW==0)*hits+=hit;
+    }
+    return *hits>=4;
+}
+
+static int detect_arrival(struct band band,uint64_t zero,struct detection *out) {
+    struct window w={.previous=zero};
+    uint64_t end;
+    for(;;) {
+        int hit=sample_mean(&w,band,&end);
+        out->end=end-zero;
+        if(out->end>=limit_ns)return 0;
+        unsigned j=w.pos;
+        if(hit<=0){w.streak[j]=0;continue;}
+        if(!w.streak[j])w.first[j]=out->end;
+        if(++w.streak[j]<MATCHES)continue;
+        out->arrival=w.first[j];
+        out->confirmed=out->end;
+        int ok=validate(band,end,&end,&out->checks);
+        out->end=end-zero;
+        return ok && out->end<=limit_ns;
+    }
 }
 
 static void trial(unsigned start,unsigned target,struct band a,struct band b,
                   unsigned jitter,struct result *r) {
-    request_frequency(start);
-    active_us(40000+jitter);
-    verify_environment();
-    uint64_t s,e;
-    for(unsigned i=0;i<5;i++)r->baseline+=inside(measure(&s,&e,NULL),a);
-    if(r->baseline<4){r->reason="baseline";return;}
-    struct detector d={0};
-    r->reason="timeout";
-    uint64_t done=request_frequency(target);
-    do {
-        double mean=measure(&s,&e,NULL);
-        if(advance(&d,s-done,e-done,inside(mean,b),r))break;
-    } while(e-done<LIMIT_NS);
+    r->jitter=jitter;
+    if(!detect_arrival(a,request_frequency(start),&r->start)) {
+        r->reason=r->start.confirmed?"return_validation":"return_timeout";
+    } else {
+        active_us(5000+jitter);
+        verify_environment();
+        uint64_t end;
+        if(!validate(a,now_ns(CLOCK_MONOTONIC_RAW),&end,&r->baseline))r->reason="baseline";
+        else if(detect_arrival(b,request_frequency(target),&r->target))r->reason="ok";
+        else r->reason=r->target.confirmed?"validation":"timeout";
+    }
     verify_environment();
 }
 
@@ -158,13 +216,25 @@ static unsigned endpoint(const char *arg) {
     for(unsigned i=0;i<3;i++){
         char value[16];
         snprintf(value,sizeof(value),"%u",levels[i]);
-        if(!strcmp(value,arg))return levels[i];
+        if(levels[i] && !strcmp(value,arg))return levels[i];
     }
     return 0;
 }
 
 int main(int argc,char **argv) {
     if(argc!=7 && argc!=8)return 2;
+#ifdef FTALAT_ACPI_PMU
+    if(argc!=8 || strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[7],levels))return 2;
+    latency_online=argv[7];
+    char *end;
+    tsc_mhz=strtod(argv[6],&end);
+    if(*end || !isfinite(tsc_mhz) || tsc_mhz<100 || tsc_mhz>10000)return 2;
+    quantum=0;
+    background_khz=levels[0];
+    unsigned spread=(levels[2]?levels[2]:levels[1])-levels[0];
+    unsigned ms=10+(spread+99999)/100000;
+    if(ms>40)limit_ns=(ms>80?80:ms)*1000000ULL;
+#else
     {
         int p24=!strcmp(argv[4],"epyc7443p"),g16=!strcmp(argv[4],"epyc9124");
         int f16=!strcmp(argv[4],"epyc9175f");
@@ -189,6 +259,7 @@ int main(int argc,char **argv) {
         /* The 9175F keeps its 42-tick and nominal 4200 tick/us calibration. */
         if(!f16){quantum=0;tsc_mhz=measured;}
     }
+#endif
     unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;
     unsigned start=endpoint(argv[2]),target=endpoint(argv[3]);
     if(!n || !start || !target || start==target)return 2;
@@ -201,7 +272,11 @@ int main(int argc,char **argv) {
     struct fixed ctrl[2]={0};
     double dl=latency_calibrate(low,&ctrl[0]);
     double dh=latency_calibrate(high,&ctrl[1]);
+#ifdef FTALAT_ACPI_PMU
+    if(fabs(dl*low/(dh*high)-1)>.05)ftalat_abort("inconsistent fixed ADD durations");
+#else
     if(!plausible(low,dl) || !plausible(high,dh))ftalat_abort("implausible fixed ADD duration");
+#endif
     double slope=(dl-dh)/(1000./low-1000./high);
     if(slope<=0)ftalat_abort("invalid endpoint order");
     struct band l=make_band(low,dl,slope,&ctrl[0]);
@@ -215,12 +290,18 @@ int main(int argc,char **argv) {
         trial(start,target,start==low?l:h,target==low?l:h,z%1000,&results[i]);
     }
     closeFreqSetterFiles();
-    puts("trial,accepted,arrival_us,reason,baseline_hits,validation_hits");
+    puts("trial,accepted,arrival_us,reason,baseline_hits,validation_hits,jitter_us,"
+         "return_candidate_us,return_confirmed_us,return_end_us,return_hits,"
+         "candidate_us,confirmed_us,end_us");
     for(unsigned i=0;i<n;i++) {
         const struct result *r=&results[i];
-        printf("%u,%d,",i,r->arrival!=0);
-        if(r->arrival)printf("%.3f",r->arrival/1000.);
-        printf(",%s,%u,%u\n",r->reason,r->baseline,r->checks);
+        const struct detection *a=&r->start,*b=&r->target;
+        int ok=!strcmp(r->reason,"ok");
+        printf("%u,%d,",i,ok);
+        if(ok)printf("%.3f",b->arrival/1000.);
+        printf(",%s,%u,%u,%u,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f\n",
+               r->reason,r->baseline,b->checks,r->jitter,a->arrival/1000.,a->confirmed/1000.,
+               a->end/1000.,a->checks,b->arrival/1000.,b->confirmed/1000.,b->end/1000.);
     }
     if(fflush(stdout) || ferror(stdout))ftalat_abort("latency output failed");
     fprintf(stderr,"LATENCY_COMPLETE trials=%u start_khz=%u target_khz=%u\n",n,start,target);

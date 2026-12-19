@@ -106,7 +106,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
+    for name in ('amd_acpi.h','adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
     (base/'voltage_trace.py').write_text((root/'voltage_trace.py').read_text().replace('/sys/class/hwmon',str(base/'hwmon')))
@@ -227,7 +227,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
                 title=''.join(ET.parse(d/'trace-frequency.svg').getroot().itertext())
                 assert f'{start} → {target} MHz' in title and f'n = {n}' in title
                 assert (d/'trace-frequency.png').stat().st_size>0
-        print('PASS: shared EPYC 20 ms pilot and main, six directions',tag)
+        print('PASS: shared EPYC 20 ms pilot and main',tag)
         return pilot
     # Policy 15 removes all three old defaults. CPU2 alone has more choices.
     for i in range(16):
@@ -621,3 +621,59 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert len(child)==12 and all(line.endswith(' epyc7443p 1500000,2200000,2850000 2849.9 smt') for line in child),child
     assert all('smt=off' in (folder/'identity.txt').read_text() for folder in (pilot,base/'full24'))
     print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, six 20 ms traces, no nosmt pilot reuse')
+
+    # Unlisted AMD, shared socket-independent table, SMT not numbered +24.
+    info='processor : 2\nvendor_id : AuthenticAMD\ncpu family : 23\nmodel : 49\nmodel name : AMD EPYC 7502 32-Core Processor\nflags : lm constant_tsc nonstop_tsc rdtscp msr\n'
+    (base/'cpuinfo').write_text(info)
+    for i in range(48):
+        topo=sysroot/f'cpu{i}/topology'
+        (topo/'physical_package_id').write_text(str(i//24))
+        (topo/'core_id').write_text(str((i%24)//2))
+        (topo/'thread_siblings_list').write_text(f'{i//2*2}-{i//2*2+1}')
+        p=sysroot/f'cpufreq/policy{i}'
+        (p/'freqdomain_cpus').write_text(f'{i//2*2} {i//2*2+1}')
+        (p/'scaling_min_freq').write_text('1500000')
+        (p/'scaling_max_freq').write_text('3000000')
+        (p/'scaling_available_frequencies').write_text('2501000 2500000 2200000 1500000')
+    def generic(*args,**flags):
+        return latency('--amd-acpi','--allow-global',*args,CASE='generic',TEST_RATE='3000',
+                       TEST_BACKGROUND='1500000',**flags)
+    def check_generic():
+        return latency('--amd-acpi','--latency-only-check')
+    guide=check_generic()
+    assert guide.returncode==0 and '1500000,2200000,2500000' in guide.stdout, (guide.stdout,guide.stderr)
+    assert 'sockets=2' in guide.stdout and 'CPU2_sibling=CPU3' in guide.stdout
+    for bad in (info.replace('AuthenticAMD','GenuineIntel'),info.replace('rdtscp','')):
+        (base/'cpuinfo').write_text(bad)
+        assert check_generic().returncode
+    (base/'cpuinfo').write_text(info)
+    for attr,bad in [('scaling_driver','amd-pstate'),('affected_cpus','2 3'),
+                     ('freqdomain_cpus','1 2'),('scaling_min_freq','2400000')]:
+        path=policy/attr
+        original=path.read_text()
+        path.write_text(bad)
+        assert check_generic().returncode
+        path.write_text(original)
+    (policy/'scaling_available_frequencies').write_text('2501000 2500000 1500000')
+    assert 'directions=2' in check_generic().stdout
+    assert not latency('--amd-acpi','--trace-20ms-check').returncode
+    assert latency('--amd-acpi','--latency-only-pilot',base/'blocked').returncode
+    assert latency('--amd-acpi','--trace-20ms-pilot',base/'blocked').returncode
+    test_trace(generic,[1500,2500],'amd',48)
+    pilot=base/'generic-pilot'
+    for dest,cmd in [(pilot,['--latency-only-pilot']), (base/'generic-full',['--latency-only',pilot])]:
+        result=generic(*cmd,dest)
+        assert result.returncode==0,(result.stdout,result.stderr)
+        check_latency_output(dest,'amd-acpi','1500000,2500000')
+        assert 'method=latency_only_v2' in (dest/'settings.txt').read_text()
+        assert len((dest/'difference-summary.csv').read_text().splitlines())==3
+        assert len((dest/'difference-fit.csv').read_text().splitlines())==1
+    for key in ('window_samples','required_hits'):
+        path=pilot/'settings.txt'
+        original=path.read_text()
+        path.write_text(original.replace(key+'=',key+'=9'))
+        assert generic('--latency-only',pilot,base/('wrong-'+key)).returncode
+        path.write_text(original)
+    (policy/'scaling_available_frequencies').write_text('2501000 2500000 2200000 1500000')
+    assert generic('--latency-only',pilot,base/'wrong-generic').returncode
+    print('PASS: generic AMD ACPI two/three levels, two sockets, SMT, pilot/main and incompatible pilot')

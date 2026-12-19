@@ -15,6 +15,7 @@ static const char *trace_online;
 #endif
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
+#include "amd_acpi.h"
 #include <sys/resource.h>
 
 #ifndef FTALAT_TARGET_REQUEST
@@ -365,25 +366,34 @@ static unsigned sweep_khz(const char *arg) {
 int main(int argc,char **argv) {
     if((argc==6 || argc==7) &&
        (!strcmp(argv[1],"trace-20ms") || !strcmp(argv[1],"trace-20ms-pilot"))) {
+        int generic=!strcmp(argv[4],"amd-acpi");
         unsigned f[2];
         for(int i=0;i<2;i++) {
             const char *s=argv[i+2];
-            if(strlen(s)!=7 || strspn(s,"0123456789")!=7)return 2;
+            if(strlen(s)<(generic?6U:7U) || strlen(s)>7 || *s=='0' || strspn(s,"0123456789")!=strlen(s))return 2;
             f[i]=(unsigned)atoi(s);
             if(f[i]%1000)return 2;
         }
         unsigned low=f[0]<f[1]?f[0]:f[1], high=f[0]<f[1]?f[1]:f[0];
-        int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f"),g16=!strcmp(argv[4],"epyc9124");
-        if(!p24 && !f16 && !g16 && strcmp(argv[4],"epyc7373x"))return 2;
-        if(argc==7 && (!p24 || strcmp(argv[6],"smt")))return 2;
-        unsigned a,b,c;char tail;
-        if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
-           low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
-        unsigned ceiling=f16?4200000U:p24?2850000U:g16?3000000U:3050000U;
-        if(a<1000000 || a>2000000 || c<2800000 || c>ceiling ||
-           b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000)return 2;
-        trace_online=argc==7?"0-47":p24?"0-23":"0-15";
-        background_requested=a;
+        if(generic) {
+            unsigned levels[3]={0};
+            if(argc!=7 || !amd_plan(argv[5],argv[6],levels) || low==high ||
+               (low!=levels[0] && low!=levels[1]) || (high!=levels[1] && high!=levels[2]))return 2;
+            trace_online=argv[6];
+            background_requested=levels[0];
+        } else {
+            int p24=!strcmp(argv[4],"epyc7443p"),f16=!strcmp(argv[4],"epyc9175f"),g16=!strcmp(argv[4],"epyc9124");
+            if(!p24 && !f16 && !g16 && strcmp(argv[4],"epyc7373x"))return 2;
+            if(argc==7 && (!p24 || strcmp(argv[6],"smt")))return 2;
+            unsigned a,b,c;char tail;
+            if(sscanf(argv[5],"%7u,%7u,%7u%c",&a,&b,&c,&tail)!=3 ||
+               low==high || (low!=a && low!=b) || (high!=b && high!=c))return 2;
+            unsigned ceiling=f16?4200000U:p24?2850000U:g16?3000000U:3050000U;
+            if(a<1000000 || a>2000000 || c<2800000 || c>ceiling ||
+               b<a+200000 || c<b+200000 || a%1000 || b%1000 || c%1000)return 2;
+            trace_online=argc==7?"0-47":p24?"0-23":"0-15";
+            background_requested=a;
+        }
         trace20=1;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
         return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-20ms")?TRIALS:2U,0);

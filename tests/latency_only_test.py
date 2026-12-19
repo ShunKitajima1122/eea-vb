@@ -25,12 +25,19 @@ static void pinCPU(unsigned c){assert(c==2);}
 static int openFreqSetterFiles(void){return 0;}
 static void closeFreqSetterFiles(void){}
 static void verify_environment(void){}
-static void active_us(unsigned us){clock_ns+=us*1000ULL;}
-static uint64_t now_ns(clockid_t id){assert(id==CLOCK_MONOTONIC_RAW);return clock_ns;}
+static void active_us(unsigned us){
+    if(requests>2)assert(us>=5000 && us<6000);
+    clock_ns+=us*1000ULL;
+}
+#ifdef FTALAT_ACPI_PMU
+static uint64_t cycles_read(void){return clock_ns*khz/1000000*(!strcmp(scenario,"pmubad")?2:1);}
+#endif
+static uint64_t now_ns(clockid_t id){assert(id==CLOCK_MONOTONIC_RAW || id==CLOCK_THREAD_CPUTIME_ID);return clock_ns;}
 static uint64_t request_frequency(unsigned f){requests++;khz=f;count=0;return clock_ns+=2000;}
 static unsigned long loop(void){
     unsigned j=count%100,b=count++/100;
     clock_ns+=500;
+    if(!strcmp(scenario,"generic"))return 3600000000UL/khz+j%2;
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
     if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
     if(!strcmp(scenario,"genoa"))return 3240000000UL/khz+j%2;
@@ -40,15 +47,18 @@ static unsigned long loop(void){
     if(!strcmp(scenario,"badq"))return d+1;
     if(!strcmp(scenario,"flat"))return 1596+j%2*42;
     if(requests>2){
-        if(requests%2 && !strcmp(scenario,"baseline"))return 2268;
-        if(!(requests%2)){
-            if(!strcmp(scenario,"timeout") || (b<20 && b!=4))return 2268;
-            if(!strcmp(scenario,"validation") && (b==24 || b==25))return 2268;
-            if(!strcmp(scenario,"gap") && b==21 && !j)clock_ns+=300000;
+        if(khz==1500000) {
+            if(!strcmp(scenario,"return_timeout"))return 2268;
+            if(!strcmp(scenario,"return_validation") && b==1)return 2268;
+            if(!strcmp(scenario,"baseline") && b==2)return 2268;
+        } else {
+            if(!strcmp(scenario,"timeout") || (b<20 && !(b==4 && j<20)))return 2268;
+            if(!strcmp(scenario,"validation") && b==21)return 2268;
+            if(!strcmp(scenario,"gap") && b==20 && j==50)clock_ns+=300000;
             if(!strcmp(scenario,"noisy") && b==20 && j<11)return 10080;
+            if(!strcmp(scenario,"four") && b==21 && j<20)return 2268;
         }
-    }
-    if(!j)return 10080;
+    } else if(!j)return 10080;
     return d+42*(j%5==0);
 }
 """
@@ -58,22 +68,26 @@ def build_and_check(root, base):
     source = (root/'latency_only.c').read_text().replace('#include "settling_probe.c"', FAKE)
     binary = base/'build/latency_only'
     subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-x', 'c', '-', '-o', str(binary)], input=source, text=True, check=True)
+                    '-I'+str(root), '-x', 'c', '-', '-o', str(binary)], input=source, text=True, check=True)
 
     def run(case, target='4200000'):
         return subprocess.run([str(binary), 'latency-only', '1500000', target,
                                'epyc9175f', '1500000,2800000,4200000', '4199.99'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
-    for case, expected in [('ok', 1050), ('noisy', 1100), ('gap', 1450),
+    for case, expected in [('ok', 1010), ('noisy', 1015.5), ('gap', 1335.5), ('four',1010),
+                           ('return_timeout', None), ('return_validation', None),
                            ('baseline', None), ('timeout', None), ('validation', None)]:
         proc = run(case)
         assert proc.returncode == 0, proc.stderr
         rows = list(csv.DictReader(io.StringIO(proc.stdout)))
-        assert len(rows) == 1000 and len(proc.stdout) < 50000
+        assert len(rows) == 1000 and len(proc.stdout) < 160000
         assert [int(row['trial']) for row in rows] == list(range(1000))
         for r in rows:
             if expected:
+                assert float(r['confirmed_us'])==expected+40 and float(r['end_us'])==expected+90
+                assert float(r['return_end_us'])==100 and int(r['jitter_us']) in range(1000)
+                assert int(r['validation_hits'])==(4 if case=='four' else 5)
                 assert r['accepted']=='1' and float(r['arrival_us']) == expected, (case, r)
             else:
                 assert r['accepted']=='0' and r['arrival_us']=='' and r['reason']==case
@@ -116,3 +130,17 @@ def build_and_check(root, base):
     assert genoa(levels='1500000,2200000,3050000', target='3050000').returncode == 2
     assert genoa(levels='1500000,2200000,3050000', target='3050000', tsc='3049.9',
                  profile='epyc7373x').returncode == 0
+
+    generic = base/'build/latency_acpi'
+    subprocess.run(['gcc','-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
+                    '-DFTALAT_ACPI_PMU','-I'+str(root),'-x','c','-','-o',str(generic),'-lm'],
+                   input=source,text=True,check=True)
+    def amd(levels='800000,2400000',online='0-127',case='generic'):
+        return subprocess.run([str(generic),'latency-only-pilot','800000','2400000','amd-acpi',
+                               levels,'3000',online],text=True,capture_output=True,
+                              env=dict(os.environ,CASE=case),timeout=8)
+    assert amd().returncode==0 and amd().stderr.count('LATENCY_PMU ')==2
+    for bad in ('800000','800000,2400000,','800000,950000,2400000','800000,2000000'):
+        assert amd(levels=bad).returncode==2
+    assert amd(online='0-1').returncode==2 and amd(case='pmubad').returncode==1
+    print('PASS: moving means, first-window timestamp, return, jitter, gaps, timeouts and PMU gates')

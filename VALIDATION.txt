@@ -1,3 +1,8 @@
+AMD acpi-cpufreq and latency_only_v2 / WSL Ubuntu x86-64:
+PASS: both adapted builds, bash run_ftalat.sh --self-test, and shell syntax checks for both runbooks.
+Simulated return detection, 5 ms plus jitter, moving 20-sample means with five disjoint windows, first-window timing, 4/5 validation, gaps, timeouts and independent fixed PMU checks. Tested the four named profiles, a generic two-socket SMT topology, two-level pilot and main runs, rejection of incompatible pilots, controller/sampler separation and a 128-policy environment check. An extra generic three-level fixture completed both pilot and main runs in all six directions.
+No privileged installation, physical AMD run or changes to CPU settings. Timing and acceptance on hardware still require a fresh pilot.
+
 EPYC common ACPI selection and helper setup / WSL Ubuntu x86-64:
 PASS: both adapted builds and bash run_ftalat.sh --self-test for the measurement changes. The 9175F simulation selected 1600/2700/4100 MHz with 1600 MHz background, ran both pilots, 60 main traces and 6000 main latency trials, and checked plots, restoration and rejection of changed or insufficient common levels. The 4200 tick/us and 42-tick gates remain in force.
 PASS: separate runner and partial-runner tests after changing setup. Verified all eight CPU-specific output names. Simulated sudo in a temporary directory, including matching, absent, different, backup, failed self-test, pending recovery before and during authentication, post-install verification failure and symlink refusal.

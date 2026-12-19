@@ -135,4 +135,17 @@ int main(int argc,char **argv){if(argc!=2)return 3;expected_online=argv[1];verif
     policies.joinpath('policy47').rename(policies/'hidden-policy47')
     check('0-47','active experimental policy missing')
 
+    # Generic AMD: the online validator must work beyond the old uint64 mask.
+    policies.joinpath('hidden-policy47').rename(policies/'policy47')
+    for cpu in range(48,128):
+        policy=policies/f'policy{cpu}'
+        policy.mkdir()
+        for attr in ('scaling_governor','scaling_setspeed','boost'):
+            write(policy/attr,(policies/'policy0'/attr).read_text())
+        write(policy/'affected_cpus',str(cpu)+'\n')
+    write(sysroot/'online','0-127\n')
+    check('0-127')
+    write(policies/'policy127/affected_cpus','126 127\n')
+    check('0-127','active policy CPU membership changed')
+
 print('PASS: actual offline environment validator skips EOF/unreadable/absent inactive policies; active policies, topology and Boost remain required')

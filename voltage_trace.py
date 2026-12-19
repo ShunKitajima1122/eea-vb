@@ -15,9 +15,8 @@ PERIOD_NS = 1_000_000
 RAW = ('read_begin_ns', 'read_end_ns', 'millivolts', 'error')
 
 
-def sampler_cpu(allowed, smt):
-    # The only supported SMT layout pairs CPU2 with CPU26 on EPYC 7443P.
-    candidates = allowed - ({2,26} if smt else {2})
+def sampler_cpu(allowed, sibling):
+    candidates = allowed - {2, sibling}
     if not candidates:
         raise ValueError('no voltage sampler CPU outside the measured core')
     return max(candidates)
@@ -98,8 +97,9 @@ def capture(folder, command):
     if discover(HWMON, path) != dict(source, required=True):
         raise ValueError('voltage source changed since preflight')
     settings = folder/'settings.txt'
-    smt = settings.is_file() and 'smt=on' in settings.read_text().splitlines()
-    cpu = sampler_cpu(os.sched_getaffinity(0), smt)
+    config = dict(line.split('=',1) for line in settings.read_text().splitlines()) if settings.is_file() else {}
+    sibling = int(config.get('cpu2_sibling', '26' if config.get('smt')=='on' else '-1'))
+    cpu = sampler_cpu(os.sched_getaffinity(0), sibling)
     print(f'VOLTAGE cpu={cpu} path={path} period_ns={PERIOD_NS}', file=sys.stderr)
     data = []
     with open(path,'rb',buffering=0) as stream:

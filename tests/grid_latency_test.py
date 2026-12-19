@@ -73,6 +73,23 @@ class GridTest(unittest.TestCase):
         self.rows[138]['gap_us']=101
         self.assertEqual(self.evaluate()['arrival_us'],13398)
 
+    def test_moving_window_result(self):
+        sweep=runpy.run_path(str(ROOT/'grid_sweep.py'))
+        cfg=dict(cpu_profile='amd-acpi',levels_khz='800000,4900000',timeout_us='51000',
+                 fixed_wait_us='5000',window_samples='20',confirmation_windows='5',
+                 validation_windows='5',required_hits='4',return_timeout_us='51000',zero='write_done')
+        row=dict(trial='0',accepted='1',arrival_us='45000',reason='ok',baseline_hits='5',
+                 validation_hits='4',jitter_us='999',return_candidate_us='20',return_confirmed_us='80',
+                 return_end_us='180',return_hits='4',candidate_us='45000',confirmed_us='45080',end_us='45180')
+        validate=sweep['moving_rows']
+        self.assertEqual(validate([row],ROOT,1,cfg),[row])
+        for key,bad in [('confirmed_us','45000'),('arrival_us','45180'),('end_us','51001'),
+                        ('return_hits','3'),('validation_hits','3'),('jitter_us','1000')]:
+            with self.assertRaises(ValueError):
+                validate([dict(row,**{key:bad})],ROOT,1,cfg)
+        with self.assertRaises(ValueError):
+            validate([row],ROOT,1,dict(cfg,window_samples='100'))
+
     def test_sweep_plan_and_inverse(self):
         sweep=runpy.run_path(str(ROOT/'grid_sweep.py'))
         tasks=list(sweep['plan']('grid-sweep'))

@@ -21,7 +21,7 @@ static uint64_t fake_ns,last_request;
 static unsigned fake_khz,requests,calls,test_case;
 static uint64_t now_ns(clockid_t id){(void)id;fake_ns+=1000;return fake_ns;}
 static ssize_t fake_read(int fd,void *out,size_t size){
- assert(fd==4 && size==(policy_trace?3:1)*sizeof(uint64_t));
+ assert(fd==4 && size==(FTALAT_TIMED_CYCLES?3:1)*sizeof(uint64_t));
  uint64_t sample[]={test_case==9?0:fake_ns*(fake_khz?fake_khz:2800000)/1000000,
                     fake_ns,test_case==18?fake_ns/2:fake_ns};
  memcpy(out,sample,size);

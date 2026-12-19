@@ -59,8 +59,8 @@ static uint64_t now_ns(clockid_t id) {
     return (uint64_t)t.tv_sec*1000000000ULL+(uint64_t)t.tv_nsec;
 }
 static uint64_t cycles_read(void) {
-#ifdef FTALAT_POLICY_TRACE
-    if(FTALAT_POLICY_TRACE) {
+#ifdef FTALAT_TIMED_CYCLES
+    if(FTALAT_TIMED_CYCLES) {
         /* --cycles-times pins the event and reports both scheduling times.
          * Reject partial PMU coverage instead of treating it as a slowdown. */
         struct { uint64_t cycles,enabled,running; } sample;

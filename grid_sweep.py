@@ -192,6 +192,7 @@ def plan(mode, *, legacy=False, pairs=PAIRS):
     # Legacy latency runs used one batch of 100 per direction. Historical
     # 1,000-trial grid sweeps instead used ten batches of 100.
     sizes = {'grid-sweep-pilot': 10, 'grid-sweep': 100,
+             'trace-20ms-pilot': 2, 'trace-20ms': 10,
              'latency-only-pilot': 10, 'latency-only': 100 if legacy else 1000}
     if mode not in sizes:
         raise ValueError('unexpected sweep mode')
@@ -492,8 +493,11 @@ if __name__ == '__main__':
     elif action == 'pilot':
         verify_pilot(Path(arg), *options)
     elif action == 'plan':
-        if options and arg not in ('latency-only','latency-only-pilot'):
-            sys.exit('Custom levels require latency-only')
+        if arg in ('trace-20ms','trace-20ms-pilot'):
+            if not options:
+                sys.exit('Matched trace requires three frequencies')
+        elif options and arg not in ('latency-only','latency-only-pilot'):
+            sys.exit('Unexpected custom levels')
         pairs = tuple(permutations(milan_levels(options[0]),2)) if options else PAIRS
         for row in plan(arg, pairs=pairs):
             print(*row)

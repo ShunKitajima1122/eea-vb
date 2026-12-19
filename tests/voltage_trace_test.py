@@ -74,6 +74,10 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['bash',str(root/'plot_results.sh'),'--offline',tmp],check=True,timeout=60)
     assert 'Sensor voltage (mV)' in (folder/'trace-voltage.svg').read_text()
     assert (folder/'trace-voltage.png').stat().st_size>0
+    status = json.loads((folder/'voltage-status.json').read_text())
+    assert status['state']=='recorded' and status['declared_interval_us']==1000000
+    assert 'sensor update interval >= 20 ms' in status['warnings']
+    assert 'sparse reads or gap > 2 ms' in status['warnings']
     with (folder/'trace-voltage.csv').open() as f:
         assert [int(r['millivolts']) for r in csv.DictReader(f)]==[800,900,950]*2
     with (folder/'voltage-trials.csv').open() as f:

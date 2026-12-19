@@ -43,6 +43,10 @@ if [[ ${TEST_POLICY:-0} == 1 ]];then
  echo 'HELPER pid=1 caller_uid=1000 scope=policy policies=1 recovery=test' >&2
 else
  [[ " $* " == *' --scope all '* && " $* " == *" --background-khz ${TEST_BACKGROUND:-1500000} "* && " $* " == *' --boost-off-all '* ]] || exit 91
+ if [[ ${TEST_MATCH:-0} == 1 ]];then
+  [[ " $* " == *' --cycles-times '* ]] || exit 91
+  echo 'HELPER pid=1 caller_uid=1000 scope=all policies=16 recovery=test' >&2
+ fi
 fi
 rt=${TEST_RT:-0}
 [[ " $* " == *" --rt-priority $rt "* ]] || exit 92
@@ -74,7 +78,7 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
-if [[ ${TEST_POLICY:-0} == 1 ]];then
+if [[ ${TEST_POLICY:-0} == 1 || ${TEST_MATCH:-0} == 1 ]];then
  export ADAPTED_TEST_CASE=${TEST_TRACE_CASE:-17}
  exec "$TEST_BASE/../pilot" "$@"
 fi
@@ -399,6 +403,42 @@ cp -R "$TEST_BASE/check" "$2"
     assert milan('--trace-20ms',*prior,base/'incomplete-check',TEST_POLICY='1',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
     print('PASS: shared EPYC 20 ms check, pilot and main, scope, PMU MHz, TSC scale and restoration stop')
+    def matched(*args, **flags):
+        return latency7373('--match-latency',*args,TEST_MATCH='1',TEST_RATE='3049.8',**flags)
+    calls=(base/'called').read_text()
+    assert milan('--match-latency','--trace-20ms-check').returncode==0
+    assert milan('--match-latency','--trace-20ms-pilot',base/'forbidden-match').returncode
+    assert matched('--trace-20ms',base/'no-pilot').returncode
+    assert matched('--trace-20ms',prior[0],base/'wrong-pilot').returncode
+    assert (base/'called').read_text()==calls
+    bad=matched('--trace-20ms-pilot',base/'restore-match',TEST_RESTORE_FAIL='1')
+    assert bad.returncode and (base/'called').read_text()==calls+'called\n',(bad.stdout,bad.stderr)
+    check=base/'matched-check'
+    for mode,n,dest,extra in [('trace-20ms-pilot',2,check,[]),('trace-20ms',10,base/'matched-main',[check])]:
+        result=matched('--'+mode,*extra,dest)
+        assert result.returncode==0,(result.stdout,result.stderr)
+        assert 'warmup_us=40000' in (dest/'settings.txt').read_text()
+        levels=(1600,2450,3050)
+        assert {p.name for p in (dest/mode).iterdir()}=={f'{a}-to-{b}' for a in levels for b in levels if a!=b}
+        for d in (dest/mode).iterdir():
+            assert (d/'trace-latency-ticks.png').stat().st_size>0
+            assert (d/'helper.log').read_text().count('GRID_WAIT trial=')==n
+            with (d/'trace-trials.csv').open() as f:
+                rows=list(csv.DictReader(f))
+            assert len(rows)==n and all(row['quality_ok']=='1' for row in rows)
+    # Remove PMU coverage in just one trial. The other trial is still valid.
+    probe=check/'trace-20ms-pilot/1600-to-2450/probe.csv'
+    with probe.open() as f:
+        rows=list(csv.reader(f))
+    for r in rows[1:]:
+        if r[0]=='1' and r[1]=='1':
+            r[7]='0'
+    with probe.open('w') as f:
+        csv.writer(f).writerows(rows)
+    calls=(base/'called').read_text()
+    result=matched('--trace-20ms',check,base/'bad-gap')
+    assert result.returncode and 'failed matched pilot' in result.stderr and (base/'called').read_text()==calls
+    print('PASS: matched 7373X pilot and main, all six traces, restoration and pilot isolation')
     pilot=base/'milan-pilot'
     full=base/'milan-full'
     p=latency7373('--latency-only-pilot',pilot,TEST_RATE='3049.8')

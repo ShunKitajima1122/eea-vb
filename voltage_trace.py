@@ -71,6 +71,7 @@ def discover(root, choice):
             elif int(interval)>=20000:
                 print('WARNING: sensor update interval >= 20 ms', file=sys.stderr)
             return dict(source, state='enabled', required=choice!='auto', period_ns=PERIOD_NS,
+                        declared_interval_us=int(interval) if interval.isdigit() and int(interval)>0 else None,
                         clock='CLOCK_MONOTONIC_RAW', unit='mV')
     if choice!='auto':
         raise ValueError(reason)
@@ -177,7 +178,20 @@ def analyze(folder, write=True):
         save(folder,'voltage-trials.csv',list(summaries[0]),summaries)
     missing = [r['trial'] for r in summaries if not r['post_reads']]
     state = 'partial' if missing or errors else 'recorded'
+    interval = source.get('declared_interval_us')
+    warnings = []
+    if not interval:
+        warnings.append('sensor update interval unknown')
+    elif interval >= 20000:
+        warnings.append('sensor update interval >= 20 ms')
+    elif interval >= 1000:
+        warnings.append('sensor update interval >= 1 ms')
+    if any(r['post_reads'] < 2 or r['max_gap_us'] > 2000 for r in summaries):
+        warnings.append('sparse reads or gap > 2 ms')
+    if not any(r['distinct_mv']>1 for r in summaries):
+        warnings.append('no within-trial voltage change observed')
     result = dict(state=state,read_errors=errors,missing_trials=missing,
+                  declared_interval_us=interval, warnings=warnings,
                   trials_with_change=sum(r['distinct_mv']>1 for r in summaries))
     if write:
         status.write_text(json.dumps(result)+'\n')

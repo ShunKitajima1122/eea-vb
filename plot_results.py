@@ -161,7 +161,9 @@ def latency(folder):
     save_figure(fig, folder, 'latency-trials', plt)
 
 
-MILAN_TRACES = {'epyc7373x_trace_v1': ('epyc7373x', 3050), 'epyc7443p_trace_v1': ('epyc7443p', 2850)}
+MATCHED = 'epyc7373x_matched_trace_v1'
+MILAN_TRACES = {'epyc7373x_trace_v1': ('epyc7373x', 3050), 'epyc7443p_trace_v1': ('epyc7443p', 2850),
+                MATCHED: ('epyc7373x', 3050)}
 
 
 def read_trace(folder):
@@ -173,14 +175,46 @@ def read_trace(folder):
     trials = int(s['trials'])
     expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
+    if s['method'] == MATCHED:
+        sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
+        levels = sweep['milan_levels'](s['levels_khz'], profile)
+        if low == high or low not in levels or high not in levels:
+            raise ValueError('unexpected matched trace pair')
+    elif not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000:
+        raise ValueError('unexpected trace endpoints')
     if (s.get('cpu_profile') != profile or trials != expected.get(s['strategy'])
-            or not base*98/100000 <= rate <= base*102/100000 or low%1000 or high%1000
-            or not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000):
+            or not base*98/100000 <= rate <= base*102/100000 or low%1000 or high%1000):
         raise ValueError(f'invalid {profile} trace settings')
     blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate))
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
         raise ValueError('no valid post-request frequency measurements')
     return blocks
+
+
+def matched_quality(run, start, target):
+    """Include invalid blocks and both edges when measuring unobserved time."""
+    good = [r for r in run if r['valid']]
+    post = [r for r in good if r['block'] >= 0]
+    ends = [0] + [r['end_us'] for r in post]
+    begins = [r['begin_us'] for r in post] + [20000]
+    gap = max(b-e for b,e in zip(begins, ends))
+    coverage = sum(r['end_us']-r['begin_us'] for r in post)/20000
+    hits = sum(r['block'] < 0 and abs(r['cycles_per_thread_us']/start-1)<=.05 for r in good)
+    tail = [r['cycles_per_thread_us'] for r in post if r['begin_us'] >= 18000]
+    ok = hits >= 4 and len(tail) >= 10 and abs(median(tail)/target-1)<=.05 and coverage >= .90 and gap <= 100
+    return dict(start_hits=hits, max_unobserved_us=gap, coverage_fraction=coverage,
+                tail_blocks=len(tail), tail_median_mhz=median(tail) if tail else '', quality_ok=int(ok))
+
+
+def validate_trace(folder):
+    blocks = read_trace(folder)
+    s = settings(folder)
+    if s.get('method') == MATCHED and s['strategy'] == 'trace-20ms-pilot':
+        for t in range(int(s['trials'])):
+            report = matched_quality([r for r in blocks if r['trial']==t],
+                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000)
+            if not report['quality_ok']:
+                raise ValueError(f'{folder}: trial {t} failed matched pilot: {report}')
 
 
 def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS):
@@ -239,6 +273,9 @@ def trace(folder, dest=None):
     if milan:
         for row in blocks:
             del row['ticks_1638'], row['ticks_1680']
+            if s['method'] == MATCHED:
+                row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
+                                        and row['end_us']-row['begin_us'] <= 200 else '')
     calibrated = s.get('method') == 'grid_latency_v1'
     if calibrated:
         grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
@@ -253,6 +290,8 @@ def trace(folder, dest=None):
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
     if calibrated:
         metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
+    if s.get('method') == MATCHED:
+        metrics.append(('latency_ticks', 'Trimmed mean ΔTSC (ticks)   ·   ≥ 90 samples'))
     bins = defaultdict(lambda: defaultdict(list))
     summaries = []
     for t in range(trials):
@@ -273,6 +312,8 @@ def trace(folder, dest=None):
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)/start-1)<=.05),
                               tail_ok=int(len(tail)>=10 and abs(median(tail)/target-1)<=.05)))
+        if s.get('method') == MATCHED:
+            summaries[-1].update(matched_quality(run,start,target))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
     for b in range(200):
@@ -280,7 +321,7 @@ def trace(folder, dest=None):
         point = dict(begin_us=b*100, end_us=(b+1)*100, trials=len(groups))
         for key, _ in metrics:
             per_trial = [median(v) for g in groups.values() if (v := [r[key] for r in g if r[key] != ''])]
-            if key == 'estimated_mhz':
+            if key in ('estimated_mhz','latency_ticks'):
                 point['estimated_mhz_n'] = len(per_trial)
             point[key] = float(np.median(per_trial)) if per_trial else ''
         aggregate.append(point)
@@ -288,6 +329,8 @@ def trace(folder, dest=None):
     stems = ['trace-20ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
     if milan:
         stems[1] = 'trace-frequency'
+    if s.get('method') == MATCHED:
+        stems[3] = 'trace-latency-ticks'
     mid_ms = np.array([(r['begin_us']+r['end_us'])/2000 for r in blocks])
     valid = np.array([bool(r['valid']) for r in blocks]) & (mid_ms >= -.5)
     first = valid & np.array([r['trial'] == 0 for r in blocks])
@@ -406,7 +449,7 @@ def main():
         sweep['report'](root)
         return
     if args.validate:
-        read_trace(root)
+        validate_trace(root)
         return
     count = 0
     children = [p for p in sorted(root.iterdir()) if p.is_dir() and not p.is_symlink()]

@@ -52,7 +52,7 @@ def settings(folder, **items):
 def policy_config(path):
     cfg = {key:(path/key).read_text().strip() for key in (
         'scaling_driver','scaling_governor','scaling_available_governors','related_cpus',
-        'affected_cpus','cpuinfo_min_freq','cpuinfo_max_freq','scaling_min_freq','scaling_max_freq')}
+        'affected_cpus','cpuinfo_min_freq','scaling_min_freq','scaling_max_freq')}
     require(cfg['scaling_driver']==DRIVER, f'{path.name} requires intel_cpufreq')
     require('userspace' in cfg['scaling_available_governors'].split(), f'{path.name} needs userspace')
     require((path/'scaling_setspeed').is_file(), f'{path.name} needs scaling_setspeed')
@@ -61,6 +61,16 @@ def policy_config(path):
     table = path/'scaling_available_frequencies'
     cfg['table'] = sorted(set(map(int,table.read_text().split()))) if table.exists() else []
     return cfg
+
+
+def read_base_frequency(policy):
+    try:
+        value = (policy/'base_frequency').read_text().strip()
+    except (OSError, UnicodeError):
+        return None
+    if not re.fullmatch(r'[0-9]+',value):
+        return None
+    return int(value) or None
 
 
 def snapshot(scope):
@@ -89,6 +99,7 @@ def snapshot(scope):
         policies[p.name] = cfg
     require(target.name in policies and policies[target.name]['affected_cpus']=='2' and
             (scope=='policy' or covered==active), 'invalid online policy coverage')
+    policies[target.name]['base_frequency'] = read_base_frequency(target)
     limits = {name:(SYS/'intel_pstate'/name).read_text().strip()
               for name in ('no_turbo','min_perf_pct','max_perf_pct')
               if (SYS/'intel_pstate'/name).is_file()}
@@ -99,9 +110,21 @@ def snapshot(scope):
                 boot=digest(Path('/proc/sys/kernel/random/boot_id')), source=digest(ROOT/'SHA256SUMS'))
 
 
-def candidates(cfg):
+def search_limit(cfg, fallback):
+    cap = cfg['base_frequency']
+    source = 'base_frequency'
+    if cap is None:
+        require(fallback and re.fullmatch(r'[0-9]+',fallback) and 100000 < int(fallback) < 10000000,
+                'CPU2 base_frequency unavailable. Set --fallback-max-khz to the manual upper '
+                'limit in kHz (above 100000 and below 10000000) and repeat --check.')
+        cap = int(fallback)
+        source = 'manual'
+    return dict(source=source, khz=cap, effective_khz=min(cap,int(cfg['scaling_max_freq'])))
+
+
+def candidates(cfg, limit):
     lo = max(int(cfg[k]) for k in ('cpuinfo_min_freq','scaling_min_freq'))
-    hi = min(int(cfg[k]) for k in ('cpuinfo_max_freq','scaling_max_freq'))
+    hi = limit['effective_khz']
     require(100000 < lo < hi < 10000000, 'invalid or unsupported CPU2 frequency limits')
     values = ([f for f in cfg['table'] if lo<=f<=hi] if cfg['table'] else
               sorted({lo,hi,*range((lo+999)//1000*1000,hi+1,1000)}))
@@ -183,9 +206,13 @@ def guarded(folder, env, child, bounds, output, timeout, monitor=False):
     return verify_log(folder,env)
 
 
-def discovery(path, env, read_only=False):
+def discovery(path, env, limit, read_only=False):
     cfg = env['policies'][env['target']]
-    values = candidates(cfg)
+    if read_only:
+        previous = load(path/'levels.json')
+        require(previous.get('search_limit')==limit and previous.get('environment')==env,
+                'search limit or environment changed. Repeat discovery in a new directory.')
+    values = candidates(cfg,limit)
     def scan(label, ordered):
         folder = path/label
         if not read_only:
@@ -205,10 +232,10 @@ def discovery(path, env, read_only=False):
     mid = scan('middle',middle(values,low,high,cfg['table']))
     levels = [low,mid,high]
     evidence = {k:digest(path/k/'scan.csv') for k in ('low','middle','high')}
-    result = dict(levels_khz=levels,evidence=evidence,environment=env,
+    result = dict(levels_khz=levels,search_limit=limit,evidence=evidence,environment=env,
                   scan_binary=digest(BUILD/'intel_scan'),helper=digest(HELPER))
     if read_only:
-        require(load(path/'levels.json')==result,'scan evidence or environment changed')
+        require(previous==result,'scan evidence or environment changed')
     else:
         save(path/'levels.json',result)
     print('Measured levels (kHz):',*levels, 'range midpoint (kHz):',(low+high)/2)
@@ -314,6 +341,8 @@ def main():
     action.add_argument('--pilot',type=Path,metavar='NEW_DIRECTORY')
     action.add_argument('--run',type=Path,nargs=2,metavar=('PILOT','NEW_DIRECTORY'))
     ap.add_argument('--mode',choices=METHODS)
+    ap.add_argument('--fallback-max-khz',metavar='KHZ',
+                    help='manual upper limit in kHz, only used when CPU2 base_frequency is unavailable')
     ap.add_argument('--levels',type=Path,metavar='DISCOVERY')
     ap.add_argument('--compare-before',type=Path,metavar='BEFORE_JSON',
                     help='check restored settings against a saved snapshot (read-only)')
@@ -328,10 +357,12 @@ def main():
     subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=ROOT,check=True)
     env = snapshot('all' if args.allow_all_policies else 'policy')
     cfg = env['policies'][env['target']]
-    values = candidates(cfg)
+    limit = search_limit(cfg,args.fallback_max_khz)
+    values = candidates(cfg,limit)
     print(f"CPU2 {env['identity']['brand']} driver={DRIVER} scope={env['scope']} "
           f"siblings={env['siblings']} controller={env['controller']} affinity={env['affinity']}")
-    print(f"cpuinfo_khz={cfg['cpuinfo_min_freq']}..{cfg['cpuinfo_max_freq']} "
+    print(f"cpuinfo_min_khz={cfg['cpuinfo_min_freq']} upper_source={limit['source']} "
+          f"upper_khz={limit['khz']} effective_upper_khz={limit['effective_khz']} "
           f"candidates_khz={values[0]}..{values[-1]} count={len(values)} intel_limits={env['intel_limits']}")
     if args.allow_all_policies:
         print(f"All {len(env['policies'])} policies: non-target CPUs will use their policy minima.")
@@ -344,7 +375,7 @@ def main():
         if args.mode=='30ms':
             print(voltage['discover'](voltage['HWMON'],args.voltage))
         if args.levels:
-            discovery(args.levels,env,read_only=True)
+            discovery(args.levels,env,limit,read_only=True)
         print('Read-only check. No requests issued.')
         return
     common['verify_helper'](BUILD)
@@ -353,10 +384,10 @@ def main():
     require(shutil.disk_usage(path.parent).free>=512*1024**2,'need 512 MiB of free space')
     if args.discover:
         path.mkdir(mode=0o700)
-        discovery(path,env)
+        discovery(path,env,limit)
         return
     require(args.levels and args.mode,'specify --levels and --mode for pilot and main runs')
-    measure(args,path,env,discovery(args.levels,env,read_only=True))
+    measure(args,path,env,discovery(args.levels,env,limit,read_only=True))
 
 
 if __name__=='__main__':

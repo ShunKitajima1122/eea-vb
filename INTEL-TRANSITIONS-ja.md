@@ -17,12 +17,20 @@
 
 [取得・更新手順](GIT-SERVER-ja.md) に従い、最新の `main` のリポジトリ直下で、同じ Bash を使う。実行入口全体に `sudo` を付けない。まず読み取り専用で型番、ドライバー、CPU 範囲、SMT、制御 CPU、候補範囲を確認する。ここではまだ周波数を要求しない。
 
+**事前に決める探索上限** は両実験で共通。CPU2 の `base_frequency` が読めれば自動で採用する。取得できない場合は、次の `fallback_max_khz=''` を対象 CPU に合わせて書き換える。例えば 2.8 GHz を上限にするなら `fallback_max_khz=2800000` とする。値は kHz の整数で、100000 超、10000000 未満。手動値を入力しても `base_frequency` が優先される。両方とも使えない場合は設定変更前に停止する。
+
 ```bash
 export LC_ALL=C
 scope=()
+fallback_max_khz=''
 runner=(python3 -I -B experiment_intel_transitions.py "${scope[@]}")
+if [[ -n $fallback_max_khz ]]; then
+  runner+=(--fallback-max-khz "$fallback_max_khz")
+fi
 "${runner[@]}" --check
 ```
+
+`upper_source` は `base_frequency` または `manual` 、 `upper_khz` はその値、 `effective_upper_khz` は現在の policy 上限も適用した探索上限を表す。 `candidates_khz` で実際に試せる候補の範囲を確認する。上限が未指定で停止した場合は、手動値を入力して上のブロック全体を再実行する。探索後に採用された上限の値や取得元が変わった場合は、新しい保存先で探索からやり直す。
 
 各手順で `Step PASSED` を確認してから進む。 `FAILED` の場合は `Next action` と末尾の復旧手順を確認する。
 
@@ -113,7 +121,12 @@ trace=("${runner[@]}" --mode 30ms --voltage "$voltage" --levels "${OUT:?}/levels
 [CPUFreq の userspace governor](https://docs.kernel.org/admin-guide/pm/cpufreq.html#userspace) で要求した値と実際の動作周波数には差が生じ得る。そこで、周波数の読み戻しだけで合否を決めず、CPU2 が実行したサイクル数から確認する。
 
 ```text
-CPU2 の cpuinfo 範囲 ∩ 現在の scaling 範囲
+CPU2 の base_frequency が取得できるか
+  ├── はい → 基準値 = base_frequency
+  └── いいえ → 基準値 = 手動指定の kHz（未指定なら停止）
+             ↓
+下限 = max(cpuinfo_min_freq, scaling_min_freq)
+上限 = min(基準値, scaling_max_freq)
   ├── 低い順に要求 → 最初に合格した L
   └── 高い順に要求 → 最初に合格した H
              ↓
@@ -122,10 +135,10 @@ CPU2 の cpuinfo 範囲 ∩ 現在の scaling 範囲
        L ↔ M     L ↔ H     M ↔ H
 ```
 
-1. `cpuinfo_min_freq` 以上 `cpuinfo_max_freq` 以下で、 `scaling_min_freq` 以上 `scaling_max_freq` 以下に限定する。 `scaling_available_frequencies` があれば範囲内の表の値を使う。表がない場合は両端の正確な値と 1 MHz の整数倍を候補とする。実装上の範囲は 100 MHz 超、10 GHz 未満、最大 10,000 候補。
+1. 上図の下限以上、上限以下に限定する。 `base_frequency` が存在しない、読み取りに失敗する、または正の整数でない場合に限り `--fallback-max-khz` を使う。 `scaling_available_frequencies` があれば範囲内の表の値を使う。表がない場合は両端の正確な値と 1 MHz の整数倍を候補とする。実装上の範囲は 100 MHz 超、10 GHz 未満、最大 10,000 候補。
 2. 各候補を `scaling_setspeed` に書き、40 ms 能動待機する。続く 5 ms の能動実行を 3 回測る。各窓で `実効 MHz = 1000 × サイクル数の差 / スレッド CPU 時間の差（ns）` を計算し、 **3 回とも要求値との差が 75 MHz と要求値の 5% の小さい方以下** なら合格。PMU の稼働が不完全、またはスレッド CPU 時間が経過時間の 90～100% から外れた場合は探索を中止する。
 3. 中央値は実測で選んだ両端の算術中点とする。表がなければ 1 kHz 未満を切り捨てた中点も試す。中点に追従しない場合は近い候補を順に試し、同距離では低い方を先にする。到達範囲を分離するため隣接する要求値の差はそれぞれ 100 MHz 超とし、3 点揃わなければ停止する。
-4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に採用した kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での Turbo 持続を保証しない。
+4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に `search_limit` （上限の取得元・指定値・適用値）、採用した 3 点の kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での Turbo 持続を保証しない。
 
 ### 各方向の校正
 

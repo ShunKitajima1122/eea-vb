@@ -75,8 +75,8 @@ def fixture(base):
         p.mkdir(parents=True)
         for k,v in dict(scaling_driver='intel_cpufreq',scaling_governor='schedutil',
                         scaling_available_governors='userspace schedutil',scaling_setspeed='<unsupported>',related_cpus=i,affected_cpus=i,
-                        cpuinfo_min_freq=398000,cpuinfo_max_freq=2803000,scaling_min_freq=399000,
-                        scaling_max_freq=2802000).items():
+                        cpuinfo_min_freq=398000,scaling_min_freq=399000,
+                        scaling_max_freq=2804500).items():
             (p/k).write_text(str(v))
     for i in (2,3):
         (sysroot/f'cpu{i}/topology').mkdir(parents=True)
@@ -90,6 +90,8 @@ with tempfile.TemporaryDirectory() as temp:
     root = fixture(base)
     build(base)
     policy = root/'cpu2/cpufreq'
+    freq = policy/'base_frequency'
+    freq.write_text('2802000\n')
     scan = base/'scan'
     invoked = []
     restoration_error = 0
@@ -146,19 +148,59 @@ with tempfile.TemporaryDirectory() as temp:
         with patch.object(os,'sched_getaffinity',return_value={2,3}),raises(ValueError):run('--check')
         table = policy/'scaling_available_frequencies'
         table.write_text('2803000 2801000 1600500 400000 398000')
-        assert api['candidates'](api['policy_config'](policy))==[400000,1600500,2801000]
+        cfg = api['snapshot']('policy')['policies']['policy2']
+        cap = api['search_limit'](cfg,'1900000')
+        assert cap==dict(source='base_frequency',khz=2802000,effective_khz=2802000)
+        assert api['candidates'](cfg,cap)==[400000,1600500,2801000]
+        freq.write_text('3000000')
+        cfg = api['snapshot']('policy')['policies']['policy2']
+        assert api['search_limit'](cfg,None)['effective_khz']==2804500
+        freq.unlink()
+        cfg = api['snapshot']('policy')['policies']['policy2']
+        assert api['candidates'](cfg,api['search_limit'](cfg,'2801200'))==[400000,1600500,2801000]
+        assert api['search_limit'](cfg,'3000000')['effective_khz']==2804500
         table.unlink()
         with raises(ValueError):run('--check','--mode','30ms','--voltage','required')
-        assert not invoked
+        for invalid in (None,'0','-1000','2800','2.8GHz','500000'):
+            opts = [] if invalid is None else ['--fallback-max-khz',invalid]
+            with raises(ValueError):run('--discover',scan,*opts)
+        for bad in ('','0','not available','-1'):
+            freq.write_text(bad)
+            with raises(ValueError):run('--check')
+            run('--check','--fallback-max-khz','2400000')
+        freq.unlink()
+        assert not invoked and not scan.exists()
+        manual = base/'manual'
+        fallback = ['--fallback-max-khz','2400123']
+        run('--discover',manual,*fallback)
+        result = api['load'](manual/'levels.json')
+        assert result['search_limit']==dict(source='manual',khz=2400123,effective_khz=2400123)
+        assert result['levels_khz']==[400000,1400061,2400123]
+        for part in ('low','middle','high'):
+            assert max(map(int,(manual/part/'candidates.txt').read_text().split()))<=2400123
+        run('--check','--levels',manual,*fallback)
+        for mode in ('latency','30ms'):
+            with raises(ValueError):
+                run('--mode',mode,'--levels',manual,'--pilot',base/'changed','--fallback-max-khz','2400124')
+        freq.write_text('2400123')
+        with raises(ValueError):run('--check','--levels',manual,*fallback)
+        assert len(invoked)==3
+        invoked.clear()
+        freq.write_text('2802000')
         assert api['middle']([800000,1500000,1600000,2300000],800000,2300000,True)==[1500000,1600000]
         with raises(ValueError):api['middle']([800000,2300000],800000,2300000,True)
-        run('--discover',scan)
+        run('--discover',scan,'--fallback-max-khz','2200000')
+        assert api['load'](scan/'levels.json')['search_limit']==cap
+        assert max(map(int,(scan/'high/candidates.txt').read_text().split()))==2802000
+        freq.write_text('2802100')
+        with raises(ValueError):run('--check','--levels',scan)
+        freq.write_text('2802000')
         assert api['load'](scan/'levels.json')['levels_khz']==[400000,1600000,2801000]
         run('--check','--compare-before',scan/'low/before.json','--levels',scan)
         (policy/'scaling_max_freq').write_text('2801000')
         with raises(ValueError):run('--check','--compare-before',scan/'low/before.json')
         with raises(ValueError):run('--levels',scan,'--mode','latency','--pilot',base/'different')
-        (policy/'scaling_max_freq').write_text('2802000')
+        (policy/'scaling_max_freq').write_text('2804500')
         assert len(invoked)==3
         for mode in ('latency','30ms'):
             pilot,main = base/(mode+'pilot'),base/(mode+'main')
@@ -183,4 +225,4 @@ with tempfile.TemporaryDirectory() as temp:
         restoration_error = 1
         with raises(ValueError):run('--discover',base/'not-restored')
         assert len(invoked)==28 and not (base/'not-restored/high').exists()
-print('PASS: Intel driver, empirical limits, midpoint fallback, six directions, plots and pilot checks')
+print('PASS: Intel driver, base and fallback ceilings, empirical limits, midpoint fallback, six directions, plots and pilot checks')

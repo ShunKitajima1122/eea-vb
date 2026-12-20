@@ -116,19 +116,24 @@ for mode in ('latency','20ms'):
     doc=(root/f'EPYC-{mode.upper()}-ja.md').read_text()
     line,=[s for s in doc.splitlines() if s.startswith('OUT=$(mktemp')]
     tag=doc[doc.index('cpu_tag='):doc.index('mkdir -p',doc.index('cpu_tag='))]
-    choices=re.findall(r'`(runner=\(bash experiment_adapted.sh --(?:epyc|amd-acpi)[^)]*\))`',doc)
-    assert len(choices)==5 and 'bash run_ftalat.sh --self-test --install-helper' in doc
-    for runner in choices:
-        cpu=runner.split()[2].rstrip(')')[2:]
+    assert 'bash run_ftalat.sh --self-test --install-helper' in doc
+    assert 'runner=' not in doc and 'runner[' not in doc
+    action='latency-only' if mode=='latency' else 'trace-20ms'
+    commands=[s.strip() for s in doc.splitlines() if s.strip().startswith('bash experiment_adapted.sh ')]
+    assert len(commands)==3 and commands[0]==f'bash experiment_adapted.sh --{action}-check'
+    for command,suffix in zip(commands[1:],('-pilot','')):
+        assert command.startswith(f'bash experiment_adapted.sh --allow-global --{action}{suffix} ')
+    for brand,family,model,cpu in [('EPYC 9175F',26,2,'epyc9175f'),('EPYC 7373X',25,1,'epyc7373x'),
+                                   ('EPYC 7443P',25,1,'epyc7443p'),('EPYC 9124',25,17,'epyc9124'),
+                                   ('Ryzen 9 7950X',25,97,'ryzen97950x')]:
         with tempfile.TemporaryDirectory(prefix='test results ') as folder:
             base=Path(folder)
-            if cpu=='amd-acpi':
-                cpu='ryzen97950x'
-                (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\n'
-                    'model : 97\nmodel name : AMD Ryzen 9 7950X 16-Core Processor\n'
-                    'flags : lm constant_tsc nonstop_tsc rdtscp msr\n')
-                (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo','cpuinfo'))
-            cmd='set -eu\nRESULTS_DIR="$1"\n'+runner+'\n'+tag+line+'\nprintf "%s" "$OUT"'
+            cores=24 if cpu=='epyc7443p' else 16
+            (base/'cpuinfo').write_text(f'processor : 2\nvendor_id : AuthenticAMD\ncpu family : {family}\n'
+                f'model : {model}\nmodel name : AMD {brand} {cores}-Core Processor\n'
+                'flags : lm constant_tsc nonstop_tsc rdtscp msr\n')
+            (base/'cpu_identity.py').write_text((root/'cpu_identity.py').read_text().replace('/proc/cpuinfo','cpuinfo'))
+            cmd='set -eu\nRESULTS_DIR="$1"\n'+tag+line+'\nprintf "%s" "$OUT"'
             out=Path(subprocess.check_output(['bash','-c',cmd,'bash',folder],text=True,cwd=folder))
             assert out.is_dir() and out.parent==Path(folder)
             assert re.fullmatch(cpu+'-'+mode+r'\.[a-zA-Z0-9]{8}',out.name)

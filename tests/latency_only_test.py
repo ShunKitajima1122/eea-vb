@@ -50,7 +50,10 @@ static unsigned long loop(void){
     if(!strcmp(scenario,"turin"))return (108000000UL/khz+j%2)*42;
     unsigned long d=khz==1500000?3024:khz==2800000?1596:1092;
     if(!strcmp(scenario,"slow") && khz==1500000)d=3528;
-    if(!strcmp(scenario,"badq"))return d+1;
+    if(!strcmp(scenario,"zero_cal") && requests<=2)return 0;
+    if(!strcmp(scenario,"zero_trial") && requests>2)return 0;
+    if(!strcmp(scenario,"constant"))return d;
+    if(!strcmp(scenario,"irregular"))d+=1+j%3;
     if(!strcmp(scenario,"flat"))return 1596+j%2*42;
     if(requests>2){
         if(khz==1500000) {
@@ -82,7 +85,7 @@ def build_and_check(root, base):
                                'epyc9175f', '1500000,2800000,4200000', '4199.99'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
-    for case, expected in [('ok', 1010), ('noisy', 1015.5), ('gap', 1335.5), ('four',1010),
+    for case, expected in [('ok', 1010), ('irregular', 1010), ('constant', 10), ('noisy', 1015.5), ('gap', 1335.5), ('four',1010),
                            ('return_timeout', None), ('return_validation', None),
                            ('baseline', None), ('timeout', None), ('validation', None)]:
         proc = run(case)
@@ -99,7 +102,10 @@ def build_and_check(root, base):
                 assert r['accepted']=='1' and float(r['arrival_us']) == expected, (case, r)
             else:
                 assert r['accepted']=='0' and r['arrival_us']=='' and r['reason']==case
-    assert run('badq').returncode and run('flat').returncode
+    assert run('flat').returncode
+    for case in ('zero_cal','zero_trial'):
+        proc=run(case)
+        assert proc.returncode and 'zero TSC delta' in proc.stderr
     def turin(*extra, rate='4200', top='4100000', case='turin'):
         return subprocess.run([str(binary),'latency-only-pilot','1600000',top,
                                'epyc9175f','1600000,2700000,'+top,rate,*extra],
@@ -107,7 +113,6 @@ def build_and_check(root, base):
     assert turin(rate='4179').returncode == turin(rate='4221').returncode == 0
     assert turin('smt').returncode == 0
     assert turin('nosmt').returncode == turin(rate='4222').returncode == turin(top='4201000').returncode == 2
-    assert 'unexpected TSC quantum' in turin(case='badq').stderr
     def fixed(proc):
         rows = [dict(kv.split('=', 1) for kv in line.split()[1:])
                 for line in proc.stderr.splitlines() if line.startswith('LATENCY_FIXED ')]

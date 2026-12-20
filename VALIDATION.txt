@@ -1,3 +1,8 @@
+AMD latency and 20 ms experiments without tick spacing checks / WSL Ubuntu x86-64:
+PASS: both builds, bash run_ftalat.sh --self-test, and Bash syntax checks on the updated runbooks. The old runbook test still expected the removed model selection table. Its replacement exercised automatic CPU naming and command forms for both experiments.
+Against the previous version, simulated latency CSV rows matched for 10,000 normal trials and eight 10-trial edge cases. Irregular and constant positive endpoint samples now pass, while zero deltas during calibration or trials still stop the run. Synthetic 20 ms pilots on the four EPYC profiles and generic AMD retained all non-spacing metrics across 2,050 blocks without calculating a GCD. After preserving the grid CSV column order, repeated the comparisons, 13 grid and signature tests and a 9175F rendering check. The four 20 ms PNG plots, trial summaries and 100 us bins were byte-identical to the previous version. Only ticks_gcd was removed from the block CSV.
+No privileged installation or physical CPU measurements. Run fresh hardware pilots before main runs.
+
 Automatic AMD CPU selection for latency and 20 ms measurements / WSL Ubuntu x86-64:
 PASS: both builds and bash run_ftalat.sh --self-test. Simulated both measurements without model switches on 9175F, 7373X, 7443P, 9124 and an unlisted AMD CPU. Checked SMT, old option rejection, signature conflicts, missing global permission and incompatible pilots. The runbook commands passed Bash syntax checks. Verified CPU-based directory names for all ten combinations of CPU and measurement.
 No privileged installation or physical CPU changes. Hardware response and sensor availability still require fresh pilots.

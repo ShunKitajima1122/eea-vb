@@ -328,9 +328,7 @@ if ((TRACE));then
   printf 'strategy=%s\n' "${1#--}" > "$OUT/settings.txt"
   if ((latency));then
    printf 'cpu_profile=%s\nlevels_khz=%s\nscope=all\nboost=off\nonline_cpus=0-%s\nsmt=%s\n' "$profile" "$levels" "$((online_count-1))" "$smt_state" >> "$OUT/settings.txt"
-  fi
-  if [[ $profile != epyc9175f ]];then
-   printf 'quantum=observed_only\nband_reference_mhz=100\n' >> "$OUT/settings.txt"
+   printf 'band_reference_mhz=100\n' >> "$OUT/settings.txt"
   else
    printf 'expected_q=42\ntimebase_mhz=100\n' >> "$OUT/settings.txt"
   fi

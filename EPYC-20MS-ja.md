@@ -153,10 +153,10 @@ printf 'Run=%s\n' "${OUT##*/}"
 |---|---|
 | `trace-frequency` | コアサイクル増分÷スレッドCPU時間（µs）で求めた実効MHz。破線は開始・目標の要求値 |
 | `trace-20ms` | ADD列の平均実行時間（ns）。平均ΔTSCをEPYC 9175Fでは4.2 tick/ns、その他のCPUでは実測のTSC増加率で割る |
-| `trace-ticks` | ADD列のΔTSC中央値。9175Fで観測した42 tick刻みは他のCPUで仮定しない |
+| `trace-ticks` | 各ブロックで測ったADD列100回分のΔTSCの中央値（tick） |
 | `trace-latency-ticks` | ブロック内の中央値の2倍を超えるΔTSCを取り除き、90標本以上残った場合の平均。CSVの `latency_ticks` は200 µs超または標本不足で空欄。図と100 µs集計には有効ブロックだけを使う |
 | `probe.csv` | 要求開始・完了、ブロック開始・終了の絶対ns、スレッドCPU時間差、サイクル数、生ΔTSC各100個。ブロック−5～−1は要求前 |
-| `trace-blocks.csv` | 相対µs、隙間、実効MHz（`cycles_per_thread_us`）、実行時間、ΔTSC、valid |
+| `trace-blocks.csv` | 相対µs、隙間、実効MHz（`cycles_per_thread_us`）、実行時間、ΔTSCの平均・中央値・外れ値除去後の平均、valid |
 | `trace-trials.csv` | 書き込み時間、最初の観測時刻、最終時刻、最大の隙間、有効時間割合、開始・終盤の実効MHz中央値 |
 | `trace-100us.csv` | 0～20 msの200区間。中点で分類し、各試行内の中央値から試行間中央値を求める。欠測は空欄 |
 

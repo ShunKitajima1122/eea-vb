@@ -221,6 +221,8 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
                 assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=20000 for r in rows)
                 with (d/'trace-blocks.csv').open() as f:
                     blocks=list(csv.DictReader(f))
+                assert not {'ticks_gcd','ticks_1638','ticks_1680'} & blocks[0].keys()
+                assert {'mean_ticks','median_ticks','latency_ticks'} <= blocks[0].keys()
                 rate=float(next(v.split('=')[1] for v in settings if v.startswith('tsc_ticks_per_ns=')))
                 assert abs(float(blocks[0]['execution_ns'])*rate-float(blocks[0]['mean_ticks']))<1e-6
                 assert blocks[-1]['valid']=='0'
@@ -315,6 +317,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         for path in [folder/'identity.txt',folder/'settings.txt',*folder.glob('*-to-*/batch-0/settings.txt')]:
             fields=path.read_text().splitlines()
             assert 'cpu_profile='+profile in fields and 'levels_khz='+levels in fields
+            assert not any(line.startswith(('expected_q=', 'quantum=')) for line in fields)
+        assert 'band_reference_mhz=100' in (folder/'settings.txt').read_text().splitlines()
+        for log in folder.glob('*-to-*/batch-0/helper.log'):
+            assert 'LATENCY_TSC' not in log.read_text()
         for path in folder.glob('*-to-*/grid-histogram.svg'):
             assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
     for old in ('--epyc9175f','--epyc7373x','--epyc7443p','--epyc9124','--amd-acpi'):
@@ -350,7 +356,6 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert 'sweep_budget_s=7560' in (base/'short-full/settings.txt').read_text()
     for folder,n in [(short,10),(base/'short-full',10000)]:
         check_latency_output(folder,'epyc9175f','1600000,2700000,4100000')
-        assert 'expected_q=42' in (folder/'settings.txt').read_text().splitlines()
         assert f'trials_per_condition={n}' in (folder/'settings.txt').read_text().splitlines()
         paths=list(folder.glob('*-to-*/batch-0/latency.csv'))
         assert len(paths)==6
@@ -476,7 +481,6 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert len(list(full.glob('*-to-*/grid-histogram.png')))==6
     for folder in (pilot,full):
         check_latency_output(folder,'epyc7373x','1600000,2450000,3050000')
-    assert 'observed_gcd=1' in (full/'1600-to-3050/batch-0/helper.log').read_text()
     print('PASS: 7373X CPU and topology gates, dynamic levels, pilot and 60000 latency trials')
 
     # EPYC 9124 (Zen 4) uses the same path with a 3.0 GHz base and its own ACPI table.

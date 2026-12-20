@@ -172,7 +172,7 @@ BASE_MHZ = {'epyc9175f': 4200, 'epyc7373x': 3050, 'epyc7443p': 2850, 'epyc9124':
 def read_trace(folder):
     s = settings(folder)
     if s.get('method') not in PROFILE_TRACES:
-        return list(iter_trace(folder))
+        return list(iter_trace(folder, grid_stats=True))
     profile = LEGACY_TRACES.get(s['method'], s.get('cpu_profile'))
     generic = profile == 'amd-acpi' and s['method'] == TRACE_V2
     if not generic and profile not in BASE_MHZ:
@@ -247,7 +247,7 @@ def validate_trace(folder):
                 raise ValueError(f'{folder.name}: trial {t} failed matched pilot: {report}')
 
 
-def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS):
+def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS, *, grid_stats=False):
     """Validate ordering, true elapsed coverage and all raw sample positions."""
     header = 'trial block write_begin_ns write_done_ns begin_ns end_ns thread_ns cycles'.split()
     header += [f'ticks_{i}' for i in range(100)]
@@ -273,15 +273,20 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=
             center = median(ticks)
             mean = sum(ticks)/100
             trimmed, outliers = trimmed_mean(ticks)
-            yield dict(trial=t, block=b, write_us=(done-before)/1000,
-                               begin_us=begin_us, end_us=end_us, gap_us=gap,
-                               thread_fraction=fraction, valid=int(valid),
-                               execution_ns=mean/ticks_per_ns,
-                               median_execution_ns=center/ticks_per_ns,
-                               cycles_per_thread_us=cycles*1000/cpu if cpu else 0,
-                               ticks_gcd=math.gcd(*ticks), mean_ticks=mean, median_ticks=center,
-                               trimmed_mean_ticks=trimmed, outlier_samples=outliers,
-                               ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680))
+            result = dict(trial=t, block=b, write_us=(done-before)/1000,
+                          begin_us=begin_us, end_us=end_us, gap_us=gap,
+                          thread_fraction=fraction, valid=int(valid),
+                          execution_ns=mean/ticks_per_ns,
+                          median_execution_ns=center/ticks_per_ns,
+                          cycles_per_thread_us=cycles*1000/cpu if cpu else 0)
+            # Preserve the CSV column order used by the grid experiments and legacy replay.
+            if grid_stats:
+                result['ticks_gcd'] = math.gcd(*ticks)
+            result.update(mean_ticks=mean, median_ticks=center,
+                          trimmed_mean_ticks=trimmed, outlier_samples=outliers)
+            if grid_stats:
+                result.update(ticks_1638=ticks.count(1638), ticks_1680=ticks.count(1680))
+            yield result
             last_end = end
             block += 1
             if end_us >= duration_us:
@@ -300,12 +305,10 @@ def trace(folder, dest=None):
     profile_trace = s.get('method') in PROFILE_TRACES
     trials = int(s['trials']) if profile_trace else 10
     rate = float(s['tsc_ticks_per_ns']) if profile_trace else TSC_TICKS_PER_NS
-    if profile_trace:
+    if s.get('method') in MATCHED_TRACES:
         for row in blocks:
-            del row['ticks_1638'], row['ticks_1680']
-            if s['method'] in MATCHED_TRACES:
-                row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
-                                        and row['end_us']-row['begin_us'] <= 200 else '')
+            row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
+                                    and row['end_us']-row['begin_us'] <= 200 else '')
     calibrated = s.get('method') == 'grid_latency_v1'
     if calibrated:
         grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))

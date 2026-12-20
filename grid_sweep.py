@@ -350,7 +350,7 @@ def analyze_batch(folder):
     write_csv(folder/'grid-reference.csv', list(refs.values()))
     write_csv(folder/'tick-model.csv', [fit])
     write_csv(folder/'tick-band.csv', list(bands.values()))
-    blocks = plot['iter_trace'](folder, n, DURATION, 2048)
+    blocks = plot['iter_trace'](folder, n, DURATION, 2048, grid_stats=True)
     trials = []
     with (folder/'trial-bins.csv').open('w', newline='') as stream:
         writer = csv.writer(stream)

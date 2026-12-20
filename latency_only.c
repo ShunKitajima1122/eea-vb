@@ -18,7 +18,6 @@ static uint64_t limit_ns=40000000ULL;
 #define MATCHES 5U
 #define GAP_NS 100000ULL
 #define BLOCK_NS 200000ULL
-static unsigned quantum=42;
 static double tsc_mhz=4200;
 
 struct band { double center, low, high; };
@@ -31,7 +30,7 @@ struct result {
     unsigned baseline, jitter;
     const char *reason;
 };
-struct fixed { double means[100]; unsigned count; int adjacent; unsigned long gcd; };
+struct fixed { double means[100]; unsigned count; };
 
 static int cmp_ulong(const void *a,const void *b) {
     unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
@@ -43,23 +42,14 @@ static int cmp_double(const void *a,const void *b) {
 }
 
 /* At most one block of deltas lives on the stack. Sort only when trimming
- * could affect the mean. Two adjacent multiples establish gcd and spacing. */
-static double trimmed(unsigned long *v,struct fixed *control) {
+ * could affect the mean. */
+static double trimmed(unsigned long *v) {
     unsigned long lo=v[0],hi=v[0],sum=0;
     for(unsigned j=0;j<BLOCK_N;j++) {
-        if(!v[j] || (quantum && v[j]%quantum))ftalat_abort("unexpected TSC quantum");
-        if(control && !quantum) {
-            unsigned long x=control->gcd,y=v[j];
-            while(y){unsigned long rem=x%y;x=y;y=rem;}
-            control->gcd=x;
-        }
+        if(!v[j])ftalat_abort("zero TSC delta");
         if(v[j]<lo)lo=v[j];
         if(v[j]>hi)hi=v[j];
         sum+=v[j];
-    }
-    if(quantum && control && !control->adjacent) {
-        for(unsigned j=0;j<BLOCK_N;j++)
-            if(v[j]==lo+quantum)control->adjacent=1;
     }
     unsigned n=BLOCK_N;
     if(hi>2*lo) {
@@ -70,13 +60,13 @@ static double trimmed(unsigned long *v,struct fixed *control) {
     return n>=90 ? (double)sum/n : 0;
 }
 
-static __attribute__((noinline,noclone)) double measure(uint64_t *start,uint64_t *end,struct fixed *ctrl) {
+static __attribute__((noinline,noclone)) double measure(void) {
     unsigned long v[BLOCK_N];
-    *start=now_ns(CLOCK_MONOTONIC_RAW);
+    uint64_t start=now_ns(CLOCK_MONOTONIC_RAW);
     for(unsigned j=0;j<BLOCK_N;j++)v[j]=loop();
-    *end=now_ns(CLOCK_MONOTONIC_RAW);
-    if(*end<=*start || *end-*start>BLOCK_NS)return 0;
-    return trimmed(v,ctrl);
+    uint64_t end=now_ns(CLOCK_MONOTONIC_RAW);
+    if(end<=start || end-start>BLOCK_NS)return 0;
+    return trimmed(v);
 }
 
 static int inside(double d,struct band band) {return d>=band.low && d<=band.high;}
@@ -99,12 +89,11 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
         ftalat_abort("fixed PMU frequency mismatch");
 #endif
     for(unsigned i=0;i<100;i++) {
-        uint64_t s,e;
-        double d=measure(&s,&e,c);
+        double d=measure();
         if(d)c->means[c->count++]=d;
     }
     verify_environment();
-    if((quantum && !c->adjacent) || c->count<90)ftalat_abort("invalid latency controls");
+    if(c->count<90)ftalat_abort("invalid latency controls");
     qsort(c->means,c->count,sizeof(double),cmp_double);
     double d=(c->means[(c->count-1)/2]+c->means[c->count/2])/2;
     /* Record the core cycles implied by the requested frequency before any
@@ -127,7 +116,6 @@ static struct band make_band(unsigned khz,double d,double slope,const struct fix
     struct band b={d,d+slope*(1/(f+100)-1/f)/2,d+slope*(1/(f-100)-1/f)/2};
     unsigned hits=0;
     for(unsigned i=0;i<c->count;i++)hits+=inside(c->means[i],b);
-    if(!quantum)fprintf(stderr,"LATENCY_TSC khz=%u observed_gcd=%lu tsc_mhz=%.9f\n",khz,c->gcd,tsc_mhz);
     if(hits<80)ftalat_abort("unstable latency controls");
     fprintf(stderr,"LATENCY_CONTROL khz=%u center=%.6f low=%.6f high=%.6f usable=%u hits=%u\n",
             khz,d,b.low,b.high,c->count,hits);
@@ -145,7 +133,7 @@ struct window {
 static int sample_mean(struct window *w,struct band band,uint64_t *end) {
     unsigned long v=loop();
     *end=now_ns(CLOCK_MONOTONIC_RAW);
-    if(!v || (quantum && v%quantum))ftalat_abort("unexpected TSC quantum");
+    if(!v)ftalat_abort("zero TSC delta");
     if(*end-w->previous>GAP_NS) {
         *w=(struct window){.previous=*end};
         return -1;
@@ -229,7 +217,6 @@ int main(int argc,char **argv) {
     char *end;
     tsc_mhz=strtod(argv[6],&end);
     if(*end || !isfinite(tsc_mhz) || tsc_mhz<100 || tsc_mhz>10000)return 2;
-    quantum=0;
     background_khz=levels[0];
     unsigned spread=(levels[2]?levels[2]:levels[1])-levels[0];
     unsigned ms=10+(spread+99999)/100000;
@@ -252,8 +239,7 @@ int main(int argc,char **argv) {
         double tolerance=f16?21.:base*.02;
         if(*end || !isfinite(measured) || fabs(measured-base)>tolerance)return 2;
         background_khz=levels[0];
-        /* The 9175F keeps its 42-tick and nominal 4200 tick/us calibration. */
-        if(!f16){quantum=0;tsc_mhz=measured;}
+        if(!f16)tsc_mhz=measured;
     }
 #endif
     unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;

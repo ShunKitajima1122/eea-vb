@@ -1,6 +1,6 @@
 # 実行と復元の手順
 
-対象：EPYC 9175F、CPU2、acpi-cpufreq、SMTをUEFIで無効にした構成。ヘルパーの先頭行は`ftalat-privsep-3-background`。既存のv3ヘルパーが今回のビルドと一致すれば、v9での再インストールは不要。
+対象：EPYC 9175F、CPU2、acpi-cpufreq、SMTをUEFIで無効にした構成。ヘルパーの先頭行は `ftalat-privsep-3-background` 。既存のv3ヘルパーが今回のビルドと一致すれば、v9での再インストールは不要。
 
 ## 1. 実験時間と初期状態
 
@@ -10,7 +10,7 @@
 
 ## 2. ソースの準備（設定変更なし）
 
-[GIT-SERVER-ja.md](GIT-SERVER-ja.md)に従って取得・更新し、リポジトリのルートへ移動する。git、gcc、make、bash、python3、sha256sum、sudoが必要。不足するパッケージは管理者と調整して導入する。以下は実験ユーザーとして実行する。
+[GIT-SERVER-ja.md](GIT-SERVER-ja.md) に従って取得・更新し、リポジトリのルートへ移動する。git、gcc、make、bash、python3、sha256sum、sudoが必要。不足するパッケージは管理者と調整して導入する。以下は実験ユーザーとして実行する。
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -20,13 +20,13 @@ bash run_ftalat.sh --install-helper
 /usr/local/libexec/ftalat-cpufreq-helper --version
 ```
 
-ビルド・テストは一般ユーザー、インストールだけsudoで行う。インストールは一般ユーザーがバイナリを読み、パイプ経由でsudo installへ渡すので、rootがNFSホームを直接読めない環境にも対応する。ヘルパーだけroot所有で`/usr/local/libexec/ftalat-cpufreq-helper`へ置く。プログラム全体に`sudo bash`を付けない。
+ビルド・テストは一般ユーザー、インストールだけsudoで行う。インストールは一般ユーザーがバイナリを読み、パイプ経由でsudo installへ渡すので、rootがNFSホームを直接読めない環境にも対応する。ヘルパーだけroot所有で `/usr/local/libexec/ftalat-cpufreq-helper` へ置く。プログラム全体に `sudo bash` を付けない。
 
-`--self-test`は模擬データ・模擬APIのテストであり、CPUFreqやBoostを変更しない。開発用の`tests/privsep_root_test.sh`を共有サーバーで実行する必要はない。
+`--self-test` は模擬データ・模擬APIのテストであり、CPUFreqやBoostを変更しない。開発用の `tests/privsep_root_test.sh` を共有サーバーで実行する必要はない。
 
 ### EPYCの共有ヘルパー更新
 
-20 ms観測と遷移遅延測定の手順1では `bash run_ftalat.sh --self-test --install-helper` を一般ユーザーで実行する。自己テスト成功後、ビルドしたヘルパーと既設版のバイト列を比較する。一致時は通知だけで終了する。更新時は他の実験が動いていない時間帯を確保する。未復元の `/run/vb-cpufreq-*.state` が残る場合や比較エラー時はインストールを中止する。
+20 ms観測と遷移遅延測定の手順1では `bash run_ftalat.sh --amd-tools --install-helper` を一般ユーザーで実行する。このコマンドでは監督ヘルパーとTSC校正ツールだけをビルドする。ヘルパーの自己テスト成功後、ビルドしたヘルパーと既設版のバイト列を比較する。一致時は通知だけで終了する。更新時は他の実験が動いていない時間帯を確保する。未復元の `/run/vb-cpufreq-*.state` が残る場合や比較エラー時はインストールを中止する。
 
 既設版の更新では旧版を表示された `build/helper-backup.XXXXXXXX/` に退避し、内容を照合する。表示された旧版のSHA256を管理者が別途保管する。その後、未設置時と同じくヘルパーだけを `sudo install` で導入し、所有者・権限・バイト列を再検査する。実験終了時のCPU設定の復元ではヘルパーは戻らない。
 
@@ -74,7 +74,7 @@ BOOST_RESTORATION errors=0
 HELPER_RESTORATION errors=0 child_status=0
 ```
 
-さらに`exit-status.txt`が0であることを確認する。失敗ならV-Bへ進まない。判定窓を緩めて成功扱いにしない。`before/cpufreq.txt`と`after/cpufreq.txt`は実験全体の前後の状態。スナップショットの「No CPU settings ...」という表示は読み取り処理の説明で、後続の負荷や設定変更を否定するものではない。
+さらに `exit-status.txt` が0であることを確認する。失敗ならV-Bへ進まない。判定窓を緩めて成功扱いにしない。 `before/cpufreq.txt` と `after/cpufreq.txt` は実験全体の前後の状態。スナップショットの「No CPU settings ...」という表示は読み取り処理の説明で、後続の負荷や設定変更を否定するものではない。
 
 ## 4. v9：復帰方式を比較する100試行パイロット
 
@@ -84,7 +84,7 @@ HELPER_RESTORATION errors=0 child_status=0
 bash experiment_adapted.sh --compare "$RESULT/check" "$RESULT/comparison"
 ```
 
-既定はiqr-stable、wait-5msの順で、それぞれforward（2.8→1.5GHz）、reverse（1.5→2.8GHz）を100試行ずつ、計400試行する。1方式だけなら`--compare`を`--iqr-stable`または`--wait-5ms`へ置き換え、新しい出力先を使う。各条件の測定子上限は120秒で、ビルドや全条件の合計時間の上限ではない。各条件で設定を作り直し、終了時に復元する。
+既定はiqr-stable、wait-5msの順で、それぞれforward（2.8→1.5GHz）、reverse（1.5→2.8GHz）を100試行ずつ、計400試行する。1方式だけなら `--compare` を `--iqr-stable` または `--wait-5ms` へ置き換え、新しい出力先を使う。各条件の測定子上限は120秒で、ビルドや全条件の合計時間の上限ではない。各条件で設定を作り直し、終了時に復元する。
 
 各条件は従来型/新型校正と生データ保存、両周波数30ブロックの対照を行う。独立5ms cycles観測が進まない、CPU時間不足、推定周波数が要求±5%外なら、レイテンシ試行の開始前に失敗して復元する。対照のCI一致件数を無理に100%へ調整する処理はない。
 
@@ -98,11 +98,11 @@ cat "$RESULT/comparison/iqr-stable/forward/summary.csv"
 grep -E 'ADAPTED_|RESTORATION|ERROR' "$RESULT/comparison/iqr-stable/forward/helper.log"
 ```
 
-各`STRATEGY/DIRECTION/`に`raw.txt`、`trials.csv`、`probe.csv`、`calibration-samples.csv`、`summary.csv`、`converted.csv`、2解釈の25µsヒストグラム、`analysis-status.txt`、`measurement-status.txt`、`helper.log`、終了後スナップショットを保存する。TSC校正・バイナリ・ソース・compiler・条件・実験全体前後のスナップショットはトップ階層にある。
+各 `STRATEGY/DIRECTION/` に `raw.txt` 、 `trials.csv` 、 `probe.csv` 、 `calibration-samples.csv` 、 `summary.csv` 、 `converted.csv` 、2解釈の25µsヒストグラム、 `analysis-status.txt` 、 `measurement-status.txt` 、 `helper.log` 、終了後スナップショットを保存する。TSC校正・バイナリ・ソース・compiler・条件・実験全体前後のスナップショットはトップ階層にある。
 
-全条件で完全な100試行と採用行、復元成功が確認できれば`state=complete`。完了・復元は成功したが著者Notebook式の採用行が0なら、その条件は`state=no_samples`として次の比較条件へ進む。全体の終了コードは2とし、成功したレイテンシとは扱わない。子の失敗、到達/復帰不能、復元失敗、不正・欠損データは次の条件を開始せず`state=failed`で止まる。途中の結果があっても、完了した100試行の分布として扱わない。
+全条件で完全な100試行と採用行、復元成功が確認できれば `state=complete` 。完了・復元は成功したが著者Notebook式の採用行が0なら、その条件は `state=no_samples` として次の比較条件へ進む。全体の終了コードは2とし、成功したレイテンシとは扱わない。子の失敗、到達/復帰不能、復元失敗、不正・欠損データは次の条件を開始せず `state=failed` で止まる。途中の結果があっても、完了した100試行の分布として扱わない。
 
-共有する最小セットはトップ階層の`comparison-status.txt`、`comparison.csv`、`tsc.txt`、各条件の`analysis.txt`、`summary.csv`、`trials.csv`と復元ログ。異常があれば該当条件の`probe.csv`、`calibration-samples.csv`も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
+共有する最小セットはトップ階層の `comparison-status.txt` 、 `comparison.csv` 、 `tsc.txt` 、各条件の `analysis.txt` 、 `summary.csv` 、 `trials.csv` と復元ログ。異常があれば該当条件の `probe.csv` 、 `calibration-samples.csv` も添付する。40,000行の校正生データは貼り付けずファイル添付にする。
 
 ## APERF/MPERFによる実効周波数応答（V-Bとは別実験）
 
@@ -157,7 +157,7 @@ state=completeは全条件の取得・復元・解析が完了した意味。適
 
 ## 非対象CPUのC2利用による実効周波数応答の比較
 
-サーバー全体の実験時間を確保する。全16 CPUをオンラインに保ち、CPU2で測定し、CPU0を制御用として残す。CPU1・3〜15で、C2を許可する条件と禁止して浅いアイドルを使う条件を比較する。既存のACPI CPUIdle経路を使い、C2より後に列挙される深い状態は両条件で無効化する。割込みや実行可能なタスクがある間は各CPUが起床する。設定はハードウェアの連続C2滞在を強制するものではない。[Linux CPUIdle](https://docs.kernel.org/admin-guide/pm/cpuidle.html)
+サーバー全体の実験時間を確保する。全16 CPUをオンラインに保ち、CPU2で測定し、CPU0を制御用として残す。CPU1・3〜15で、C2を許可する条件と禁止して浅いアイドルを使う条件を比較する。既存のACPI CPUIdle経路を使い、C2より後に列挙される深い状態は両条件で無効化する。割込みや実行可能なタスクがある間は各CPUが起床する。設定はハードウェアの連続C2滞在を強制するものではない。 [Linux CPUIdle](https://docs.kernel.org/admin-guide/pm/cpuidle.html)
 
 更新後に専用ヘルパーを再インストールする。
 
@@ -215,7 +215,7 @@ bash experiment_offline_contrast.sh --run "$OFFLINE_OUT"
 
 既定はwait-5msで、全オンライン固定対照→2 CPU固定対照→全オンライン遷移→2 CPU遷移の4条件を各100試行、計400試行。--offline-firstで各モード内のオンライン/オフライン順を逆転できる。iqr-stableを比較する場合は--strategy iqr-stableと新しい結果先を使う。測定子の上限は各条件120秒で、ビルド等を含む全体の時間上限ではない。
 
-各条件の準備・校正ではCPU2を1.5/2.8GHzへ変更し、固定周波数対照と5ms cycles/CPU時間の追従検査を行う。**fixed-pathの計測対象100試行では2.8GHzを維持し、目標要求と復帰要求の書込みを抑止する。** 検出・検証・待機はtransitionと同じrun_pilot関数を通る。fixed-pathの時刻差は検出経路の診断値であり、周波数遷移遅延として扱わない。transitionではCPU2だけ1.5→2.8→1.5GHzを往復させる。非対象policyへの要求は両構成で1.5GHz。
+各条件の準備・校正ではCPU2を1.5/2.8GHzへ変更し、固定周波数対照と5ms cycles/CPU時間の追従検査を行う。 **fixed-pathの計測対象100試行では2.8GHzを維持し、目標要求と復帰要求の書込みを抑止する。** 検出・検証・待機はtransitionと同じrun_pilot関数を通る。fixed-pathの時刻差は検出経路の診断値であり、周波数遷移遅延として扱わない。transitionではCPU2だけ1.5→2.8→1.5GHzを往復させる。非対象policyへの要求は両構成で1.5GHz。
 
 オフライン条件では、元の全16 policy・Boostを保存し、Boost禁止と周波数要求を設定してからCPU1,3-15をオフラインにする。計測中は構成を変更せず、子の終了後に再オンライン→保存したpolicy設定→Boostの順で復元する。再オンラインで初期化された非対象policyの上下限も保存値へ戻す。測定目的で上下限を広げる処理はない。既存v9入口のmin/max操作は変えない。
 
@@ -249,7 +249,7 @@ DEPENDENCY="${RESULTS_DIR:-$(dirname "$PWD")/results}/dependency-$(date +%Y%m%d-
 bash experiment_background_dependency.sh --run "$DEPENDENCY"
 ```
 
-非対象policyへの要求をA=1.5GHz、B=2.8GHzとして、既定はA→B→B→Aの4ブロック。逆順の独立実験は`--run NEW_DIRECTORY --order baab`を使う。各ブロックで専用の定常確認（CPU2の2.8→1.5→2.8GHz）と、v9の2方式×2方向×100試行を実行する。合計1600試行に加えて校正・固定対照・4回の定常確認がある。測定子の上限120秒は各条件についての値で、実験全体の上限ではない。
+非対象policyへの要求をA=1.5GHz、B=2.8GHzとして、既定はA→B→B→Aの4ブロック。逆順の独立実験は `--run NEW_DIRECTORY --order baab` を使う。各ブロックで専用の定常確認（CPU2の2.8→1.5→2.8GHz）と、v9の2方式×2方向×100試行を実行する。合計1600試行に加えて校正・固定対照・4回の定常確認がある。測定子の上限120秒は各条件についての値で、実験全体の上限ではない。
 
 周波数を往復させる対象はCPU2だけ。他policyは全てuserspace、指定周波数要求、Boost禁止に揃える。各条件終了時には既存ヘルパーが元の設定へ復元する。計時・検出・校正・採否・復帰方式はv9と同じ。境界の温度取得は測定子が終了した後または開始前に行い、継続MSRモニターや追加負荷を測定へ重ねない。
 
@@ -258,9 +258,9 @@ cat "$DEPENDENCY/dependency-status.txt"
 cat "$DEPENDENCY/dependency-summary.csv"
 ```
 
-`block-NN-bg-KHZ/`ごとにcheck/とcomparison/を保存する。check条件と測定条件は背景要求値まで一致する必要があり、他背景のcheckは流用できない。ソース更新・再起動を含め、異なるソース/boot/helperのブロックは集計時に拒否する。
+`block-NN-bg-KHZ/` ごとにcheck/とcomparison/を保存する。check条件と測定条件は背景要求値まで一致する必要があり、他背景のcheckは流用できない。ソース更新・再起動を含め、異なるソース/boot/helperのブロックは集計時に拒否する。
 
-`dependency-summary.csv`はブロック・背景要求・方式・方向・フィルター別の48行。採用数、最小/平均/最大us、目標/復帰CI不一致数を併記する。異なるブロックの校正や方式を混ぜて平均を取らず、まず同じ方式・方向・フィルターの行同士を比較する。
+`dependency-summary.csv` はブロック・背景要求・方式・方向・フィルター別の48行。採用数、最小/平均/最大us、目標/復帰CI不一致数を併記する。異なるブロックの校正や方式を混ぜて平均を取らず、まず同じ方式・方向・フィルターの行同士を比較する。
 
 採用0件でも100試行と全条件の復元が正常なら残りのブロックを実行し、全体はno_samples・終了コード2とする。定常確認失敗・測定子異常・復元失敗では後続ブロックへ進まずfailedとなる。定常確認に失敗した背景条件自体も調査結果として保存し、判定を緩めて遅延測定へ進まない。残る背景を単独で確認したい場合は、別の結果先で次を実行できる。
 
@@ -297,9 +297,9 @@ bash experiment_settling.sh --run \
   pilot-background-low-check-v8 pilot-settling-v8
 ```
 
-`--run`はCPU2の両周波数で固定周波数の対照を実行し、その後2.8→1.5→2.8GHzの診断を10回行う。他policyへの要求は1.5GHz、全体Boostオフ、RT0のまま。CPU2の要求だけが各段階で変わる。全コアを一斉に往復させる実験ではない。測定子の上限は120秒。ビルド・TSC校正・スナップショットを含む全所要時間の上限ではない。
+`--run` はCPU2の両周波数で固定周波数の対照を実行し、その後2.8→1.5→2.8GHzの診断を10回行う。他policyへの要求は1.5GHz、全体Boostオフ、RT0のまま。CPU2の要求だけが各段階で変わる。全コアを一斉に往復させる実験ではない。測定子の上限は120秒。ビルド・TSC校正・スナップショットを含む全所要時間の上限ではない。
 
-個別に行う場合は`--run`を`--control`または`--settling`へ置き換え、それぞれ新しい出力先を使う。どのモードでも、最初に従来型の起動直後校正と、200msウォームアップ後に共通採取処理を使う校正を両周波数で行う。後者を以後の診断基準とする。固定対照は各周波数200msウォームアップ後に100サンプル×30ブロックを測る。復帰診断は初回検出直後と100/500/1000/5000/10000µs以降のブロックを記録する。各ブロックを計測しているため、指定オフセットより遅れることがある。実際の時刻はCSVに残る。
+個別に行う場合は `--run` を `--control` または `--settling` へ置き換え、それぞれ新しい出力先を使う。どのモードでも、最初に従来型の起動直後校正と、200msウォームアップ後に共通採取処理を使う校正を両周波数で行う。後者を以後の診断基準とする。固定対照は各周波数200msウォームアップ後に100サンプル×30ブロックを測る。復帰診断は初回検出直後と100/500/1000/5000/10000µs以降のブロックを記録する。各ブロックを計測しているため、指定オフセットより遅れることがある。実際の時刻はCSVに残る。
 
 完了後に確認するファイル：
 
@@ -309,13 +309,13 @@ cat pilot-settling-v8/diagnosis.txt
 grep -E 'PROBE_|RESTORATION|ERROR' pilot-settling-v8/helper.log
 ```
 
-`state=diagnostic_complete`、`latency_validated=0`、両復元エラー0が必要。CI不一致でも、原因調査データを収集し終えれば診断は完了する。CI不一致を正常な遷移と認める意味ではなく、通常V-Bを自動起動する処理もない。カウンター不正、未完了データ、実行失敗、復元失敗は非0終了し、`state=failed`になる。
+`state=diagnostic_complete` 、 `latency_validated=0` 、両復元エラー0が必要。CI不一致でも、原因調査データを収集し終えれば診断は完了する。CI不一致を正常な遷移と認める意味ではなく、通常V-Bを自動起動する処理もない。カウンター不正、未完了データ、実行失敗、復元失敗は非0終了し、 `state=failed` になる。
 
-要約の`REFERENCE`で起動直後と共通採取校正の平均を、`CONTROL`で両基準との一致と実際のブロック平均を比較する。`RETURN`は`reference_CI_matching`と`baseline_CI_matching`の両方を読む。前者が0でも、後者と平均値が回復することがある。CIの重なりは大きなSDで起きる場合があるので、`CONTROL_MATCH_SD`や校正生データも確認する。独立5ms cycles観測でも周波数が要求に届かないなら、周波数制御や他コア条件の比較へ進む。いずれも物理原因を断定せず、判定範囲を広げて通常V-Bを強行しない。
+要約の `REFERENCE` で起動直後と共通採取校正の平均を、 `CONTROL` で両基準との一致と実際のブロック平均を比較する。 `RETURN` は `reference_CI_matching` と `baseline_CI_matching` の両方を読む。前者が0でも、後者と平均値が回復することがある。CIの重なりは大きなSDで起きる場合があるので、 `CONTROL_MATCH_SD` や校正生データも確認する。独立5ms cycles観測でも周波数が要求に届かないなら、周波数制御や他コア条件の比較へ進む。いずれも物理原因を断定せず、判定範囲を広げて通常V-Bを強行しない。
 
-共有するファイルは`probe.csv`、`calibration-samples.csv`、`diagnosis.txt`、`helper.log`、`tsc.txt`、`probe-settings.txt`、`diagnostic-status.txt`、`before/cpufreq.txt`、`after/cpufreq.txt`。校正生データは4組で40,000行あるため、チャットにはファイルとして添付する。`compiler.txt`、バイナリSHA、可能なら逆アセンブルも自動保存する。
+共有するファイルは `probe.csv` 、 `calibration-samples.csv` 、 `diagnosis.txt` 、 `helper.log` 、 `tsc.txt` 、 `probe-settings.txt` 、 `diagnostic-status.txt` 、 `before/cpufreq.txt` 、 `after/cpufreq.txt` 。校正生データは4組で40,000行あるため、チャットにはファイルとして添付する。 `compiler.txt` 、バイナリSHA、可能なら逆アセンブルも自動保存する。
 
-保存済みデータの再解析は設定を変更しない。v8では`python3 -I -B summarize_settling.py RESULTS/probe.csv RESULTS/calibration-samples.csv`、v7では`python3 -I -B summarize_settling.py RESULTS/probe.csv`を使う。`RESULTS`は実際の結果ディレクトリへ読み替える。
+保存済みデータの再解析は設定を変更しない。v8では `python3 -I -B summarize_settling.py RESULTS/probe.csv RESULTS/calibration-samples.csv` 、v7では `python3 -I -B summarize_settling.py RESULTS/probe.csv` を使う。 `RESULTS` は実際の結果ディレクトリへ読み替える。
 
 ### 著者版移植のV-Bパイロット（成功した確認結果が必要）
 
@@ -328,7 +328,7 @@ bash experiment_background_low.sh --measure \
 
 forwardで2.8→1.5GHz、reverseで1.5→2.8GHzを各100試行する。RT優先度0、ランダム待機[0,10000)us、測定子の上限は各方向120秒。片方が失敗したら、後続方向を開始しない。各方向の開始時に全policyを実験条件へ設定し、終了時に復元する。連続MSRモニターは起動しない。他端末で動かしているMSRモニターも終了してから実行する。
 
-結果は`forward/2800000-to-1500000/`と`reverse/1500000-to-2800000/`。各`log.txt`で両復元成功、`measurement-status.txt`で`state=complete`、`summary.csv`で採用数を確認する。100は試行数で、有効な100サンプルを保証しない。
+結果は `forward/2800000-to-1500000/` と `reverse/1500000-to-2800000/` 。各 `log.txt` で両復元成功、 `measurement-status.txt` で `state=complete` 、 `summary.csv` で採用数を確認する。100は試行数で、有効な100サンプルを保証しない。
 
 ### 著者版移植の試行別診断
 
@@ -342,9 +342,9 @@ bash experiment_background_low.sh --diagnose \
   pilot-background-low-check-v61 pilot-background-low-diagnostic-v61
 ```
 
-確認が失敗した場合は後段を実行しない。診断は同じBoost・他policy・RT0条件でforwardを100試行だけ行い、`forward/2800000-to-1500000/trial-diagnostics.csv`とlog.txtの`TRIAL_SUMMARY`を保存する。無効のままなら、これまでどおり非0終了する。診断CSVが生成されることと、成功した遷移時間分布が得られることは別である。
+確認が失敗した場合は後段を実行しない。診断は同じBoost・他policy・RT0条件でforwardを100試行だけ行い、 `forward/2800000-to-1500000/trial-diagnostics.csv` とlog.txtの `TRIAL_SUMMARY` を保存する。無効のままなら、これまでどおり非0終了する。診断CSVが生成されることと、成功した遷移時間分布が得られることは別である。
 
-データはメモリーに保存し、全試行後（または復帰不能で停止するとき）にまとめて出力する。検出・検証の条件、待機時間、スケジューリングは変えない。通常の`--measure`ではこの記録処理をビルド時に無効化する。診断ビルドによる命令配置・後続試行への微小な影響までゼロとは保証できないため、診断値と通常測定の値は混ぜない。
+データはメモリーに保存し、全試行後（または復帰不能で停止するとき）にまとめて出力する。検出・検証の条件、待機時間、スケジューリングは変えない。通常の `--measure` ではこの記録処理をビルド時に無効化する。診断ビルドによる命令配置・後続試行への微小な影響までゼロとは保証できないため、診断値と通常測定の値は混ぜない。
 
 ### Intelの校正前ウォームアップ比較
 
@@ -383,7 +383,7 @@ for us in 0 5000 20000 5000 20000 0 20000 0 5000; do
 done
 ```
 
-採用0件による解析失敗でも、子プロセスと復元が正常なら比較を続ける。その他の失敗では停止する。各条件の `calibration-samples.csv` は目標側・開始側各10,000行の取得順データ（`sample_index` は0始まり）。失敗時は取得済みの分だけ残る場合がある。`trial-diagnostics.csv` と突き合わせ、校正の冒頭と後半の分布、校正信頼区間、到達後のブロック平均、棄却数を比較する。採用率が安定した条件では `summary.csv` と `converted.csv` で遅延分布も確認する。ウォームアップありの結果には校正手順の変更を明記する。
+採用0件による解析失敗でも、子プロセスと復元が正常なら比較を続ける。その他の失敗では停止する。各条件の `calibration-samples.csv` は目標側・開始側各10,000行の取得順データ（ `sample_index` は0始まり）。失敗時は取得済みの分だけ残る場合がある。 `trial-diagnostics.csv` と突き合わせ、校正の冒頭と後半の分布、校正信頼区間、到達後のブロック平均、棄却数を比較する。採用率が安定した条件では `summary.csv` と `converted.csv` で遅延分布も確認する。ウォームアップありの結果には校正手順の変更を明記する。
 
 ### Xeon Gold 6326の固定1.5 GHz対照
 
@@ -422,8 +422,8 @@ done
 ```
 
 全ポリシーに影響するため、承認済みの実験枠で行う。通常ヘルパーのソースは変えていないので、既存のバイナリが一致すれば再設置は不要。
-各回の `fixed-reference.csv` に校正CIと採取区間全体のサイクル／スレッドCPU時間、`fixed-blocks.csv` に検証ブロックのCIと重なり、`fixed-samples.csv` に両段階の生値を保存する。
-時刻ありでは大きな値の行間で `tsc_after` の差を取り、`tsc.txt` の `tsc_ticks_per_us` で割って間隔をµsに換算する。ブロックの重なりが0件でも診断は完了であり、遷移遅延は出力しない。
+各回の `fixed-reference.csv` に校正CIと採取区間全体のサイクル／スレッドCPU時間、 `fixed-blocks.csv` に検証ブロックのCIと重なり、 `fixed-samples.csv` に両段階の生値を保存する。
+時刻ありでは大きな値の行間で `tsc_after` の差を取り、 `tsc.txt` の `tsc_ticks_per_us` で割って間隔をµsに換算する。ブロックの重なりが0件でも診断は完了であり、遷移遅延は出力しない。
 
 ### Xeon Gold 6326で著者式と中央値方式を同じ遷移試行で比較
 
@@ -457,7 +457,7 @@ done
 ```
 
 全ポリシーを変更できる実験枠で行う。既存の通常ヘルパーと再ビルドしたバイナリが一致すれば再設置は不要。
-`median-comparison.csv` には試行別の候補時間、両方式の採否、各方式へ著者版の後続試行フィルターを適用した結果を保存する。`median-summary.csv` の `both` と `median_only` は後続試行フィルター前の分類。後続試行フィルター同士を比べる場合は双方の `shift_minus_1` 行を使う。いずれかの方式が全件棄却でも対照診断として完了する。比較の採用数はそのまま本測定成功の判定に使わない。
+`median-comparison.csv` には試行別の候補時間、両方式の採否、各方式へ著者版の後続試行フィルターを適用した結果を保存する。 `median-summary.csv` の `both` と `median_only` は後続試行フィルター前の分類。後続試行フィルター同士を比べる場合は双方の `shift_minus_1` 行を使う。いずれかの方式が全件棄却でも対照診断として完了する。比較の採用数はそのまま本測定成功の判定に使わない。
 
 10万試行を選ぶ場合は `--samples 100000 --wall-seconds 3600` を指定する。共有サーバーでの本測定に使う前に、同じCPU、周波数、RT優先度、試行数の通常実行と比較し、追加記録による遅延分布や長遅延の変化を確認する。
 
@@ -467,19 +467,19 @@ done
 
 Ctrl+Cによる中止では、rootヘルパーが子を停止してから復元する。子の失敗・SIGKILL、呼び出し元の消失、ヘルパーへのINT/TERM/HUPでも同じ復元処理を行う。
 
-ヘルパー自身のSIGKILL・電源断・OS停止では自動復元を保証できない。ヘルパーSIGKILL時には子を停止し、root所有の`/run/vb-cpufreq-PID.state`を残す。実験プロセスが停止していることを確認して、ログに記載された実際のPIDで復旧する。
+ヘルパー自身のSIGKILL・電源断・OS停止では自動復元を保証できない。ヘルパーSIGKILL時には子を停止し、root所有の `/run/vb-cpufreq-PID.state` を残す。実験プロセスが停止していることを確認して、ログに記載された実際のPIDで復旧する。
 
 ```bash
 sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID
 ```
 
-復旧は通常実験ではv3ヘルパーで行う。旧VBSTATE1/2形式も読める。オフライン対照のVBSTATE3は専用ftalat-hotplug-helperで復旧する。復旧PIDがまだ存在する、boot IDが異なる、保存値が不正な場合は拒否する。オンラインCPU構成が変わった場合はBoost自動復元を拒否し、状態ファイルを残す。`/run`は再起動で消えるため、再起動後は実際の設定を確認する。
+復旧は通常実験ではv3ヘルパーで行う。旧VBSTATE1/2形式も読める。オフライン対照のVBSTATE3は専用ftalat-hotplug-helperで復旧する。復旧PIDがまだ存在する、boot IDが異なる、保存値が不正な場合は拒否する。オンラインCPU構成が変わった場合はBoost自動復元を拒否し、状態ファイルを残す。 `/run` は再起動で消えるため、再起動後は実際の設定を確認する。
 
 同じヘルパーの実験は排他ロックで競合を防ぐが、管理者による直接のsysfs/cpupower操作は防げない。復元エラーがあれば次の実験や通常利用へ進まず、保存状態と現在値を比較する。
 
 ## Intelの800 MHz要求を固定負荷で診断する
 
-`experiment_intel_static.py`はXeon E-2136のCPU2で、3300→800→1000→1200→1500→3300 MHzを各段階の固定要求として調べる。背景の全active policyは800 MHz要求、測定スレッドはFIFO99。SMT相方も背景policyに含む。各段階は既存の通常ヘルパーが設定を保存・復元する。全サーバーの実験時間を確保し、他の測定を終了してから実行する。Turbo/HWP/RT帯域制限は事前の値を使い、Boost用のAMD MSRにはアクセスしない。
+`experiment_intel_static.py` はXeon E-2136のCPU2で、3300→800→1000→1200→1500→3300 MHzを各段階の固定要求として調べる。背景の全active policyは800 MHz要求、測定スレッドはFIFO99。SMT相方も背景policyに含む。各段階は既存の通常ヘルパーが設定を保存・復元する。全サーバーの実験時間を確保し、他の測定を終了してから実行する。Turbo/HWP/RT帯域制限は事前の値を使い、Boost用のAMD MSRにはアクセスしない。
 
 ```bash
 bash run_ftalat.sh --install-helper
@@ -488,33 +488,34 @@ STATIC_OUT="${RESULTS_DIR:-$(dirname "$PWD")/results}/intel-static-$(date +%Y%m%
 python3 experiment_intel_static.py --run "$STATIC_OUT" --turbostat /usr/sbin/turbostat
 ```
 
-`--turbostat`には実機の絶対パスを指定する。`command -v turbostat`や`/usr/lib/linux-tools/$(uname -r)/turbostat`を確認する。起動用ラッパーが警告を出す環境では対応する実体のパスを使う。`--check`は一般ユーザーでのビルド・設定と実行ファイルの存在確認。カウンターへの実アクセスは`--run`で確認する。turbostatのアクセスに失敗するとログを残して停止する。
+`--turbostat` には実機の絶対パスを指定する。 `command -v turbostat` や `/usr/lib/linux-tools/$(uname -r)/turbostat` を確認する。起動用ラッパーが警告を出す環境では対応する実体のパスを使う。 `--check` は一般ユーザーでのビルド・設定と実行ファイルの存在確認。カウンターへの実アクセスは `--run` で確認する。turbostatのアクセスに失敗するとログを残して停止する。
 
-2秒間、著者と同じ`patched/loop.h`の命令列で能動ウォームアップし、その後500 ms窓を20個記録する。各窓の先頭1000回のΔTSCをすべて`tsc-samples.csv`に保存する。残りの時間も同じ命令列を実行し、窓全体のcycles、スレッドCPU時間、経過時間を測る。ファイル出力と分位数の計算は窓外で行う。各段階の上限は30秒。
+2秒間、著者と同じ `patched/loop.h` の命令列で能動ウォームアップし、その後500 ms窓を20個記録する。各窓の先頭1000回のΔTSCをすべて `tsc-samples.csv` に保存する。残りの時間も同じ命令列を実行し、窓全体のcycles、スレッドCPU時間、経過時間を測る。ファイル出力と分位数の計算は窓外で行う。各段階の上限は30秒。
 
 固定要求が始まりウォームアップが終わった後、別プロセスのturbostatをCPU0に置き、CPU2のBusy%、Bzy_MHz、Avg_MHzを1秒間隔で6回保存する。turbostatはCPU2へのカウンター読取り等で観測負荷を与え得るため、この実験は定常動作の診断に使う。既存のFTaLaT校正とは採取条件が異なり、到達判定とCIによる採否は適用しない。長いΔTSC・CPU実行中断を含む窓も保存する。
 
-各段階の`windows.csv`はcycles/経過時間とcycles/スレッドCPU時間をkHzで出力する。`tsc_mean/median/q1/q3/min/max`はTSC ticks。medianは中央2点の平均、q1/q3はソート後の250番目/750番目の値。`turbostat.txt`ではCPU番号2の行の`Bzy_MHz`を使い、システム集計行の`-`と区別する。`monitor-interval.txt`はモニター起動・終了のMONOTONIC_RAW時刻を記録する。
+各段階の `windows.csv` はcycles/経過時間とcycles/スレッドCPU時間をkHzで出力する。 `tsc_mean/median/q1/q3/min/max` はTSC ticks。medianは中央2点の平均、q1/q3はソート後の250番目/750番目の値。 `turbostat.txt` ではCPU番号2の行の `Bzy_MHz` を使い、システム集計行の `-` と区別する。 `monitor-interval.txt` はモニター起動・終了のMONOTONIC_RAW時刻を記録する。
 
-`static-status.txt`の`diagnostic_complete`は全6段階の採取・復元完了を示す。要求と実効周波数の一致を合格条件にしていないため、800 MHz要求で約1200 MHzでも診断を完了できる。`summary.csv`と各段階の`turbostat.txt`、`helper.log`、`windows.csv`を照合して判断する。復元未確認または途中失敗では後続段階を開始しない。Intel実機での動作は利用者の実行結果で確認する。
+`static-status.txt` の `diagnostic_complete` は全6段階の採取・復元完了を示す。要求と実効周波数の一致を合格条件にしていないため、800 MHz要求で約1200 MHzでも診断を完了できる。 `summary.csv` と各段階の `turbostat.txt` 、 `helper.log` 、 `windows.csv` を照合して判断する。復元未確認または途中失敗では後続段階を開始しない。Intel実機での動作は利用者の実行結果で確認する。
 
 ## 100 MHz刻みの仮説を検証する
 
-[EPYC 9175F向けの追加実験](EPYC9175F-GRID-ja.md)では、固定対照と20 ms時系列を同じ命令列で採取する。`--grid-latency` で初回到達、連続確認、後続検証を分けて保存する。従来のV-Bの採用条件は変えない。
+[EPYC 9175F向けの追加実験](EPYC9175F-GRID-ja.md) では、固定対照と20 ms時系列を同じ命令列で採取する。 `--grid-latency` で初回到達、連続確認、後続検証を分けて保存する。従来のV-Bの採用条件は変えない。
 
 ## V-Bの自動作図
 
-通常の遅延測定（`run_ftalat.sh --run`）、適応版（`experiment_adapted.sh`）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。[AMDの遷移遅延測定](EPYC-LATENCY-ja.md)では方向別に `grid-latency` と `grid-histogram` を保存する。[AMDの20 ms観測](EPYC-20MS-ja.md)は各方向で実行時間・実効周波数・ΔTSC中央値・外れ値除去後のΔTSC平均と、取得できた場合はCPU電源電圧を別図で保存する。[周波数差と遅延の比較](EPYC9175F-SWEEP-ja.md)では校正から推定した周波数も描く。
+通常の遅延測定（ `run_ftalat.sh --run` ）、適応版（ `experiment_adapted.sh` ）、オンライン・オフライン比較の遷移条件では、最後に条件ごとのディレクトリへ `latency.svg` と `latency.png` を保存する。固定対照と部分取得の結果は対象外。 [AMDの遷移遅延測定](EPYC-LATENCY-ja.md) では方向別に `grid-latency` と `grid-histogram` を保存する。 [AMDの20 ms観測](EPYC-20MS-ja.md) は各方向で実行時間・実効周波数・ΔTSC中央値・外れ値除去後のΔTSC平均と、取得できた場合はCPU電源電圧を別図で保存する。 [周波数差と遅延の比較](EPYC9175F-SWEEP-ja.md) では校正から推定した周波数も描く。
 
 - 実験前に一般ユーザーで `bash plot_results.sh --check` を実行する。PATHまたは `~/.local/bin/uv` のuvが、Python 3用のMatplotlib（3.7以上4未満）とNumPy（1.24以上3未満）を用意する。初回はパッケージ取得のためネットワークが必要。バージョンを表示し、画面を使わずにSVG・PNGを試し描きする。自己テストにも同じ環境を使う。
-- NumPyでヒストグラムと時系列の中央値を集計し、Matplotlibで描画する。測定後の自動作図はuvのキャッシュをオフラインで使う。ネットワークを使えない環境では、事前に同じユーザー、Python、uvキャッシュで準備し、`bash plot_results.sh --offline --check` を確認してから `export UV_OFFLINE=1` を設定する。
-- 横軸は書き込み後の検出遅延 short_us、縦軸は採用試行数。著者のshift(−1)フィルター（converted.csvのauthor_filter）を表示し、median-comparison.csvがあればauthor_shift_minus_1とmedian_shift_minus_1を並べる。ヒストグラムは左端を含み右端を含まない。幅は25 µsを基本に、範囲が広い場合は25 µsの整数倍にまとめて図に記載する。
+- NumPyでヒストグラムと時系列の中央値を集計し、Matplotlibで描画する。測定後の自動作図はuvのキャッシュをオフラインで使う。ネットワークを使えない環境では、事前に同じユーザー、Python、uvキャッシュで準備し、 `bash plot_results.sh --offline --check` を確認してから `export UV_OFFLINE=1` を設定する。
+- `grid-histogram` は遅延0からの25 µs固定階級を使う。階級は左端を含み右端を含まない。 `difference-latency` は周波数差と遅延の関係を示す。どちらも横軸と縦軸の最小値は0。回帰直線の切片は固定しない。
+- `latency.png` と `latency.svg` の横軸は書き込み後の検出遅延 short_us、縦軸は採用試行数。著者のshift(−1)フィルター（converted.csvのauthor_filter）を表示し、median-comparison.csvがあればauthor_shift_minus_1とmedian_shift_minus_1を並べる。ヒストグラムは左端を含み右端を含まない。幅は25 µsを基本に、範囲が広い場合は25 µsの整数倍にまとめて図に記載する。
 - 別図 `latency-trials.svg` と `latency-trials.png` は保存されている正の検出時間を試行順に表示する。比較用データには棄却候補も含まれる。0に置換された値を遅延0として扱わない。採用0件では分布なしと表示し、測定の終了コードや元の集計は変えない。
-- 図の再生成は `bash plot_results.sh "$OUT"`。出力先から2階層下までを検索する。図だけの失敗では測定ログを保全し、復元状態と集計の確認後に再作図する。
+- 図の再生成は `bash plot_results.sh "$OUT"` 。出力先から2階層下までを検索する。図だけの失敗では測定ログを保全し、復元状態と集計の確認後に再作図する。
 
 ## V-Bのヒストグラムを保存済み結果から作る
 
-`plot_ftalat.py`は`converted.csv`を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。任意のbin幅を指定する場合もuv経由でMatplotlibとNumPyを使う。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
+`plot_ftalat.py` は `converted.csv` を読み、横軸を遷移遅延µs、縦軸を試行数とするヒストグラムをPNG/SVGへ保存する。任意のbin幅を指定する場合もuv経由でMatplotlibとNumPyを使う。CPU設定を操作する権限は不要。図作成時は測定を終了しておく。
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -537,12 +538,12 @@ done
 
 新しい出力先を指定する。既存のディレクトリへの上書きは拒否する。スクリプトのあるソースディレクトリで実行し、結果のパスは実際の保存先へ読み替える。仮想環境の作成に失敗する場合は、利用するPythonのvenvサポートを確認する。
 
-- `histogram-full.png` / `.svg`には採用された全試行の範囲と最小・最大を表示する。
-- `histogram-zoom.png` / `.svg`は指定範囲を拡大し、範囲外の採用試行数を併記する。範囲は`0 <= latency < --zoom-max-us`。境界をまたぐbinは表示範囲で切れるため、拡大上限にはbin幅の整数倍を推奨する。
-- `histogram.csv`には全範囲の度数を保存する。binは0起点の左閉右開区間、度数0のbinは省略する。
-- `plot-summary.csv`には選択したフィルター・時間列・採用数・全範囲の最小/平均/最大・bin幅を保存する。
+- `histogram-full.png` / `.svg` には採用された全試行の範囲と最小・最大を表示する。
+- `histogram-zoom.png` / `.svg` は指定範囲を拡大し、範囲外の採用試行数を併記する。範囲は `0 <= latency < --zoom-max-us` 。境界をまたぐbinは表示範囲で切れるため、拡大上限にはbin幅の整数倍を推奨する。
+- `histogram.csv` には全範囲の度数を保存する。binは0起点の左閉右開区間、度数0のbinは省略する。
+- `plot-summary.csv` には選択したフィルター・時間列・採用数・全範囲の最小/平均/最大・bin幅を保存する。
 
-既定は`--filter author_shift_minus_1 --metric short_us --bin-us 25`。`--filter paper_invalid_and_next`で論文本文式、`--filter raw_valid`で測定ループ内の有効試行を選べる。`--metric long_us`で周波数要求操作を含む時間を描く。図を比較するときは時間列、フィルター、bin幅を揃える。描画対象の選択はCSVの既存フラグに従う。
+既定は `--filter author_shift_minus_1 --metric short_us --bin-us 25` 。 `--filter paper_invalid_and_next` で論文本文式、 `--filter raw_valid` で測定ループ内の有効試行を選べる。 `--metric long_us` で周波数要求操作を含む時間を描く。図を比較するときは時間列、フィルター、bin幅を揃える。描画対象の選択はCSVの既存フラグに従う。
 
 論文Fig. 3の25µs binと、Intelの20〜30µs/約54µsの分布を見る1µs binを両方作る。長い試行も全範囲図と集計に残す。ランダム待機を入れた測定では遅延の下端・上端と分布形状を確認する。観測最大は採取試行数とOS等の影響を受けるため、内部更新周期の推定には長い試行の原因と、待機条件を変えた分布も検証する。
 
@@ -550,16 +551,16 @@ done
 
 | 確認実験 | 内容 |
 |---|---|
-| `conditions.txt`, `identity.txt`, `source-checksums.txt` | 目的の条件、同一実行環境、ソース整合性 |
+| `conditions.txt` , `identity.txt` , `source-checksums.txt` | 目的の条件、同一実行環境、ソース整合性 |
 | `helper.log` | 全policyの保存設定・実験時要求、Boost前/中/後、全CPUのHWCR、復元 |
 | `static.csv` | cycles/CPU時間、要求読み戻し、負荷時間区間、他policy確認 |
-| `msr.csv`, `msr-monitor.log`, `msr-check.txt` | APERF/MPERF、P-state、読み取り状況、負荷区間の判定 |
-| `before/`, `after/`, `exit-status.txt` | 前後状態と全体の成功・失敗 |
+| `msr.csv` , `msr-monitor.log` , `msr-check.txt` | APERF/MPERF、P-state、読み取り状況、負荷区間の判定 |
+| `before/` , `after/` , `exit-status.txt` | 前後状態と全体の成功・失敗 |
 
-V-Bでは各方向の`raw.txt`、`log.txt`、`measurement-status.txt`、`summary.csv`も保存する。診断時は`trial-diagnostics.csv`も含める。出力列の定義はMETHODS、エラー時の読み方はTROUBLESHOOTINGに記載する。
+V-Bでは各方向の `raw.txt` 、 `log.txt` 、 `measurement-status.txt` 、 `summary.csv` も保存する。診断時は `trial-diagnostics.csv` も含める。出力列の定義はMETHODS、エラー時の読み方はTROUBLESHOOTINGに記載する。
 
 ## 補足：一般ランナーの指定
 
-通常は上記ラッパーを使う。一般ランナーの`--scope all --background-khz 1500000 --boost-off-all`が、他policyの1.5GHz要求と全体Boost禁止を表す。`--background-khz`はscope allでのみ利用可能で、すべての非対象policyの既存上下限・周波数表で設定できなければ、変更前に停止する。
+通常は上記ラッパーを使う。一般ランナーの `--scope all --background-khz 1500000 --boost-off-all` が、他policyの1.5GHz要求と全体Boost禁止を表す。 `--background-khz` はscope allでのみ利用可能で、すべての非対象policyの既存上下限・周波数表で設定できなければ、変更前に停止する。
 
 実機で通過した後に試行数やFIFO優先度を増やす場合は、別の実験条件として記録する。今回のRT0・100試行と著者コードのFIFO設定や論文の100000試行を混ぜない。

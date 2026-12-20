@@ -106,7 +106,7 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('amd_acpi.h','adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
+    for name in ('amd_step.sh','amd_acpi.h','adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
     (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
     (base/'voltage_trace.py').write_text((root/'voltage_trace.py').read_text().replace('/sys/class/hwmon',str(base/'hwmon')))
@@ -150,13 +150,16 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     table=policy/'scaling_available_frequencies'
     table.write_text('2800000 1500000')
     assert 'directions=2' in check_amd('--trace-20ms-check').stdout
-    assert check_amd('--trace-20ms-pilot',static).returncode and not static.exists()
+    blocked=check_amd('--trace-20ms-pilot',static)
+    assert blocked.returncode and not static.exists()
+    assert 'Step 2 (pilot) FAILED' in blocked.stderr and 'Next action:' in blocked.stderr
     assert check_amd('--trace-20ms',checkdir,base/'forbidden').returncode
     table.write_text('4200000 1500000')
     assert 'directions=2' in check_amd('--trace-20ms-check').stdout
     table.write_text('4200000 2800000 1500000')
     p=check_amd('--trace-20ms-check')
     assert p.returncode==0 and not (base/'called').exists(),(p.stdout,p.stderr)
+    assert p.stderr.rstrip().endswith('Step 1 (preparation) PASSED')
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
     assert not (base/'called').exists()
     (policy/'scaling_max_freq').write_text('2800000')
@@ -348,6 +351,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert (base/'called').read_text()==called
     p=latency9175('--latency-only-pilot',short)
     assert p.returncode==0,(p.stdout,p.stderr)
+    assert p.stderr.rstrip().endswith('Step 2 (pilot) PASSED')
     assert len(list(short.rglob('latency.csv')))==6
     assert not list(short.rglob('probe.csv')) and not list(short.rglob('trace-*.png'))
     ET.parse(short/'difference-latency.svg')
@@ -367,7 +371,9 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             assert len(path.read_text().splitlines())==n+1
             ET.parse(path.parent.parent/'grid-histogram.svg')
     called=(base/'called').read_text().count('called')
-    assert latency9175('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1').returncode
+    failure=latency9175('--latency-only',short,base/'bad-restore',TEST_RESTORE_FAIL='1')
+    assert failure.returncode and 'Step 3 (main measurement) FAILED' in failure.stderr
+    assert 'Next action:' in failure.stderr and 'PASSED' not in failure.stderr
     assert (base/'called').read_text().count('called')==called+1
     raw=short/'1600-to-4100/batch-0/latency.csv'
     original=raw.read_bytes()

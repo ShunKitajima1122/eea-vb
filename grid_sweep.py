@@ -21,6 +21,7 @@ DURATION = 40000
 GENERIC = 'amd-acpi'
 LATENCY = ('latency_only_v1', 'latency_only_v2')
 BIN = 100
+HISTOGRAM_US = 25
 METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
            'execution_ns': ('execution', 'Time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
            'cycles_per_thread_us': ('cycles', 'Core cycles / thread µs'),
@@ -384,6 +385,14 @@ def draw_series(dest, title, data, plt, np):
     write_csv(dest/'trace-100us.csv', points)
 
 
+def histogram_limits(groups, np):
+    # Always include the bin beginning at the maximum, even on a boundary.
+    maximum = max((max(g) for g in groups if len(g)), default=0)
+    edges = np.arange(int(maximum // HISTOGRAM_US) + 2) * HISTOGRAM_US
+    peak = max((np.histogram(g, bins=edges)[0].max() for g in groups if len(g)), default=1)
+    return edges, peak
+
+
 def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None):
     dest.mkdir(exist_ok=True)
     title = f'{start//1000} → {target//1000} MHz'
@@ -412,19 +421,20 @@ def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None)
         plot['message'](ax, 'No accepted trials')
     plot['save_figure'](fig, dest, 'grid-latency', plt)
     fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
+    edges, peak = histogram_limits([times], np) if hist is None else hist
     if kept:
-        if hist is None:
-            width = 25*max(1, math.ceil(np.ptp(times)/2500))
-            edges = np.arange(times.min()//width, times.max()//width+2)*width
-        else:
-            width, edges, peak = hist
-            ax.set(xlim=(edges[0]/1000,edges[-1]/1000), ylim=(0,peak*1.1))
-        ax.hist(times/1000, bins=edges/1000, color=plot['BLUE'], rwidth=.92)
-        ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials')
-        ax.set_title(f'{title}    |    {width} µs bins    ·    median {np.median(times)/1000:.3f} ms'
-                     + (f'    |    {len(kept)} / {len(trials)} accepted' if hist is not None else ''))
+        counts = np.histogram(times, bins=edges)[0]
+        # Draw occupied bins only. A long tail can span thousands of bins.
+        used = counts > 0
+        ax.bar(edges[:-1][used]/1000, counts[used], width=HISTOGRAM_US/1000,
+               align='edge', color=plot['BLUE'])
+        detail = f'median {np.median(times)/1000:.3f} ms'
     else:
-        plot['message'](ax, 'No accepted trials')
+        detail = 'No accepted trials'
+    ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials',
+           xlim=(0, edges[-1]/1000), ylim=(0, peak*1.1))
+    ax.set_title(f'{title}    |    {HISTOGRAM_US} µs bins    ·    {detail}'
+                 f'    |    {len(kept)} / {len(trials)} accepted')
     plot['save_figure'](fig, dest, 'grid-histogram', plt)
     return summary
 
@@ -448,14 +458,16 @@ def relationship(root, summaries, plt, np):
             ax.plot(x*100, slope*x+intercept, '--', color=color, lw=1.2,
                     label=f'{direction.capitalize()} fit   ·   {slope:.3f} ms / 100 MHz')
     diffs = [r['difference_mhz'] for r in summaries]
-    xmin, xmax = min(diffs)//100*100-100, math.ceil(max(diffs)/100)*100+100
+    xmax = math.ceil(max(diffs)/100)*100+100
+    tick = 100*math.ceil(xmax/1600)
     ax.set(xlabel='Absolute requested frequency difference (MHz)', ylabel='Arrival latency (ms)',
-           xticks=range(xmin, xmax+1, 100), xlim=(xmin, xmax))
+           xticks=range(0, xmax+1, tick), xlim=(0, xmax))
+    ax.set_ylim(bottom=0)
     ax.set_title(f'Frequency difference and arrival latency    |    {len(summaries)//2} frequency pair(s)')
     if ax.lines:
         ax.legend(ncols=2)
     else:
-        plot['message'](ax, 'No accepted trials')
+        ax.text(.5, .5, 'No accepted trials', ha='center', transform=ax.transAxes)
     plot['save_figure'](fig, root, 'difference-latency', plt)
     with (root/'difference-fit.csv').open('w', newline='') as stream:
         w = csv.DictWriter(stream, fieldnames=['direction','ms_per_100mhz','intercept_ms','max_abs_residual_ms'])
@@ -481,11 +493,7 @@ def report(root):
     if latency:
         groups = [[float(t['arrival_us']) for t in latency_rows(root/name(a,b)/'batch-0',total)
                    if int(t['accepted'])] for a,b in pairs]
-        values = [t for group in groups for t in group]
-        if values:
-            width = 25*max(1, math.ceil(np.ptp(values)/2500))
-            edges = np.arange(min(values)//width, max(values)//width+2)*width
-            hist = width, edges, max(np.histogram(group, bins=edges)[0].max() for group in groups)
+        hist = histogram_limits(groups, np)
     summaries = []
     for start, target in pairs:
         dest = root/name(start, target)

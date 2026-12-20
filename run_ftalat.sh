@@ -5,6 +5,7 @@ export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 CPU='' FROM='' TO='' SAMPLES=100 WAIT_MIN=0 WAIT_MAX=10000 RT=0 WALL=3600 SCOPE=core OUT=''
+AMD_TOOLS=0
 RUN=0 BUILD=0 INSTALL=0 TEST=0 ALL=0
 BOOST_OFF_ALL=0
 BACKGROUND=''
@@ -34,6 +35,7 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --wall-seconds N        Per-pair process time limit (default: 3600)
   --all                  Every ordered pair within the target policy limits
   --out NEW_DIRECTORY    Result directory
+  --amd-tools            Limit --build-only or --install-helper to the guardian and TSC tool
   --build-only           Compile as the regular user
   --install-helper       Compare the build; sudo install only if different or missing
   --self-test            Compile and run tests with no CPUFreq changes
@@ -46,6 +48,7 @@ die(){ printf 'ERROR: %s\n' "$*" >&2;exit 1; }
 while (($#));do
  case "$1" in
   --run)RUN=1;shift;; --all)ALL=1;shift;; --build-only)BUILD=1;shift;; --install-helper)INSTALL=1;shift;; --self-test)TEST=1;shift;;
+  --amd-tools)AMD_TOOLS=1;shift;;
   --boost-off-all)BOOST_OFF_ALL=1;shift;;
   --trial-diagnostics)TRIAL_DIAG=1;shift;;
   --calibration-samples)CAL_SAMPLES=1;shift;;
@@ -83,20 +86,25 @@ if ((COMPARE_MEDIAN));then
  CAL_SAMPLES=1
  TRIAL_DIAG=1
 fi
+if ((AMD_TOOLS && (RUN || TEST || !(BUILD || INSTALL))));then
+ die '--amd-tools requires --build-only or --install-helper without --run or --self-test'
+fi
 build(){
  command -v gcc >/dev/null||die 'gcc required'
  mkdir -p -- "$ROOT/build"
- gcc -std=gnu11 -fgnu89-inline -O3 -g -march=native -Wall -Wextra \
-  -DNB_WAIT_RANDOM -DNB_WAIT_MIN_US="$WAIT_MIN" -DNB_WAIT_US="$WAIT_MAX" -DNB_REPORT_TIMES="$SAMPLES" -DFTALAT_WALL_SECONDS="$WALL" -DFTALAT_TRIAL_DIAGNOSTICS="$TRIAL_DIAG" \
-  -DFTALAT_CAL_WARMUP_US="$CAL_WARMUP_US" -DFTALAT_CAL_SAMPLES="$CAL_SAMPLES" \
-  -DFTALAT_FIXED_CONTROL="$FIXED_CONTROL" -DFTALAT_FIXED_TIMESTAMPS="$FIXED_TIMESTAMPS" -DFTALAT_COMPARE_MEDIAN="$COMPARE_MEDIAN" \
-  "$ROOT/patched/main.c" "$ROOT/patched/CoreRelation.c" "$ROOT/patched/FreqGetter.c" "$ROOT/patched/FreqSetter.c" \
-  "$ROOT/patched/measure.c" "$ROOT/patched/utils.c" "$ROOT/patched/ConfInterval.c" "$ROOT/patched/portability.c" \
-  -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
  gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/ftalat_cpufreq_helper.c" -o "$ROOT/build/ftalat_cpufreq_helper"
  gcc -O2 -Wall -Wextra "$ROOT/tsc_calibrate.c" -o "$ROOT/build/tsc_calibrate"
- gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_response.c" -o "$ROOT/build/intel_response"
- gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_tsc.c" -o "$ROOT/build/intel_tsc"
+ if ((!AMD_TOOLS));then
+  gcc -std=gnu11 -fgnu89-inline -O3 -g -march=native -Wall -Wextra \
+   -DNB_WAIT_RANDOM -DNB_WAIT_MIN_US="$WAIT_MIN" -DNB_WAIT_US="$WAIT_MAX" -DNB_REPORT_TIMES="$SAMPLES" -DFTALAT_WALL_SECONDS="$WALL" -DFTALAT_TRIAL_DIAGNOSTICS="$TRIAL_DIAG" \
+   -DFTALAT_CAL_WARMUP_US="$CAL_WARMUP_US" -DFTALAT_CAL_SAMPLES="$CAL_SAMPLES" \
+   -DFTALAT_FIXED_CONTROL="$FIXED_CONTROL" -DFTALAT_FIXED_TIMESTAMPS="$FIXED_TIMESTAMPS" -DFTALAT_COMPARE_MEDIAN="$COMPARE_MEDIAN" \
+   "$ROOT/patched/main.c" "$ROOT/patched/CoreRelation.c" "$ROOT/patched/FreqGetter.c" "$ROOT/patched/FreqSetter.c" \
+   "$ROOT/patched/measure.c" "$ROOT/patched/utils.c" "$ROOT/patched/ConfInterval.c" "$ROOT/patched/portability.c" \
+   -o "$ROOT/build/ftalat" -lm -pthread 2> "$ROOT/build/ftalat-build.log" || { cat "$ROOT/build/ftalat-build.log" >&2;return 1; }
+  gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_response.c" -o "$ROOT/build/intel_response"
+  gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$ROOT/intel_tsc.c" -o "$ROOT/build/intel_tsc"
+ fi
  "$ROOT/build/ftalat_cpufreq_helper" --self-test
 }
 trusted_path(){
@@ -122,14 +130,14 @@ install_helper_if_needed(){
   (( (8#$mode&06022)==0 )) || die 'Unsafe installed helper permissions'
   if cmp -s -- "$built" "$HELPER";then
    [[ -x $HELPER ]] || die 'Matching helper is not executable'
-   echo '既設ヘルパーはビルド結果と一致しました。インストールを省略します。'
+   echo 'Installed helper matches the build. Skipping installation.'
    return 0
   else
    [[ $? == 1 ]] || die 'Cannot compare installed helper'
   fi
-  echo '既設ヘルパーはビルド結果と一致しません。旧版を保存して更新します。'
+  echo 'Installed helper differs from the build. Backing up and updating it.'
  else
-  echo 'ヘルパーが未設置です。新規インストールします。'
+  echo 'Helper is missing. Installing it now.'
  fi
  check_helper_idle
  if [[ -e $HELPER ]];then
@@ -137,7 +145,7 @@ install_helper_if_needed(){
   cp -- "$HELPER" "$backup/ftalat-cpufreq-helper"
   cmp -s -- "$HELPER" "$backup/ftalat-cpufreq-helper" || die 'Helper backup verification failed'
   (cd "$backup" && sha256sum ftalat-cpufreq-helper > SHA256SUMS && cat SHA256SUMS)
-  printf '旧版の保存先  build/%s/\n' "${backup##*/}"
+  printf 'Previous helper saved in build/%s/\n' "${backup##*/}"
  fi
  sudo -v
  # A password prompt may have left time for another job or update to start.
@@ -153,7 +161,7 @@ install_helper_if_needed(){
  [[ -f $HELPER && ! -L $HELPER && -x $HELPER && $(stat -c %u:%g:%a "$HELPER") == 0:0:755 ]] ||
   die 'Unexpected installed helper ownership or permissions'
  cmp -s -- "$built" "$HELPER" || die 'Installed helper bytes differ from the local build'
- echo 'インストール後のヘルパーがビルド結果と一致しました。'
+ echo 'Verified the installed helper against the build.'
 }
 if ((BUILD||INSTALL||TEST));then
  build

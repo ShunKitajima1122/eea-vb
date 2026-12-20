@@ -12,6 +12,22 @@ allow_global=0
 latency=0
 trace_trials=10
 level_args=()
+# Runbooks report after their additional checks. Direct calls report here.
+amd_report=0
+action=${1:-}
+if [[ $action == --allow-global ]];then action=${2:-};fi
+case "$action" in
+ --latency-only*|--trace-20ms*)
+  if [[ ${AMD_RUNBOOK_STEP:-} != 1 ]];then
+   source "$ROOT/amd_step.sh"
+   amd_report=1
+   case "$action" in
+    *-check) amd_step_begin 1 ;;
+    *-pilot) amd_step_begin 2 ;;
+    *) amd_step_begin 3 ;;
+   esac
+  fi ;;
+esac
 if [[ ${1:-} == --epyc* || ${1:-} == --amd-acpi ]];then
  die 'CPU selection is automatic. Remove the model option and run --latency-only-check or --trace-20ms-check.'
 fi
@@ -147,7 +163,11 @@ python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
 if ((SWEEP || trace20));then
  sweep_preflight
 fi
-bash "$ROOT/plot_results.sh" --check
+if ((trace20 || latency));then
+ bash "$ROOT/plot_results.sh" --offline --check
+else
+ bash "$ROOT/plot_results.sh" --check
+fi
 [[ $(readlink -f /sys/devices/system/cpu/cpu2/cpufreq) == /sys/devices/system/cpu/cpufreq/policy2 ]] || die 'CPU2 policy changed'
 for attr in related_cpus affected_cpus;do [[ $(cat "/sys/devices/system/cpu/cpufreq/policy2/$attr") == 2 ]] || die 'CPU2 topology changed';done
 # AMD latency and trace runs validate all domains and siblings in grid_sweep.py.
@@ -173,7 +193,13 @@ done
 [[ -x $HELPER && ! -L $HELPER && $(stat -c %u "$HELPER") == 0 ]] || die 'Untrusted helper'
 permissions=$(stat -c %a "$HELPER");(( (8#$permissions&06022)==0 )) || die 'Unsafe helper permissions'
 [[ $("$HELPER" --version) == ftalat-privsep-3-background* ]] || die 'Helper v3 required'
-bash "$ROOT/run_ftalat.sh" --build-only
+snapshot_args=()
+if ((latency || trace20));then
+ bash "$ROOT/run_ftalat.sh" --build-only --amd-tools
+ snapshot_args=(--cpufreq-only)
+else
+ bash "$ROOT/run_ftalat.sh" --build-only
+fi
 cmp -s "$ROOT/build/ftalat_cpufreq_helper" "$HELPER" || die 'Installed helper differs; run --install-helper'
 if ((latency));then
  bash "$ROOT/build_adapted_ftalat.sh" --latency-only
@@ -185,7 +211,9 @@ finalized=0;active_dir=''
 on_exit(){ local rc=$?;if ((!finalized));then
  printf 'state=failed\nmethod=%s\npaper_equivalent=0\nexit_status=%s\n' "$method" "$rc" > "$OUT/comparison-status.txt"
  if [[ -n $active_dir ]];then printf 'state=failed\nmethod=%s\npaper_equivalent=0\n' "$method" > "$active_dir/measurement-status.txt";fi
-fi; }
+fi
+if ((amd_report));then amd_step_result "$rc";fi
+}
 trap on_exit EXIT
 (cd -- "$ROOT" && sha256sum -c SHA256SUMS) > "$OUT/source-checksums.txt"
 if ((trace20 || latency));then
@@ -445,7 +473,7 @@ for strategy in "${methods[@]}";do
   fi
   cat -- "$dir/helper.log" >&2
   printf '%s\n' "$rc" > "$dir/child-exit-status.txt"
-  bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" || die 'After snapshot failed'
+  bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$dir/after" "${snapshot_args[@]}" || die 'After snapshot failed'
   grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$dir/helper.log" || die 'Restoration/child success is not recorded; stop comparison. See helper.log for Recovery needed and --recover PID'
   if ((trace20 || latency));then
    grep -q "^HELPER .* scope=all policies=$online_count " "$dir/helper.log" &&
@@ -505,7 +533,7 @@ for strategy in "${methods[@]}";do
   active_dir=''
  done
 done
-bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after"
+bash "$ROOT/production_cpu_preflight.sh" --cpu 2 --out "$OUT/after" "${snapshot_args[@]}"
 if ((SWEEP || trace20));then
  cmp "$OUT/before/cpufreq.txt" "$OUT/after/cpufreq.txt" || die 'Final restoration mismatch'
 fi
@@ -513,5 +541,9 @@ state=complete;((overall==0)) || state=no_samples
 printf 'state=%s\nmethod=%s\npaper_equivalent=0\nexit_status=%s\n' "$state" "$method" "$overall" > "$OUT/comparison-status.txt"
 finalized=1
 bash "$ROOT/plot_results.sh" --offline "$OUT" || die "Plot failed; keep data and retry bash plot_results.sh '$OUT'"
+if [[ $1 == --latency-only-pilot ]];then
+ python3 -I -B "$ROOT/grid_sweep.py" pilot "$OUT" latency_only_v2 ||
+  die 'Pilot validation failed. Review the accepted counts and restoration logs before a new pilot.'
+fi
 echo "Comparison finished: $state. Review each condition's acceptance and restoration logs."
 exit "$overall"

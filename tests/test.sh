@@ -57,4 +57,6 @@ uv=$(command -v uv || printf '%s/.local/bin/uv' "$HOME")
  python -I -B "$ROOT/tests/intel_response_test.py"
 
 "$uv" run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' \
+ python -I -B "$ROOT/tests/amd_plots_test.py"
+"$uv" run --no-project --python "$(command -v python3)" --with 'matplotlib>=3.7,<4' --with 'numpy>=1.24,<3' \
  python -I -B "$ROOT/tests/intel_tsc_test.py"

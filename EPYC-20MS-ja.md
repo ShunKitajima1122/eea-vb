@@ -1,6 +1,6 @@
 # AMD CPUで周波数要求直後から20 msの応答を記録する
 
-CPU2で[遅延測定](EPYC-LATENCY-ja.md)と同じ周波数を使い、3点なら6方向、2点なら往復2方向の応答を記録する。目標周波数の**書き込み完了を0 µs**とし、要求前5ブロックと要求後20 msの実効周波数・実行時間・ΔTSCを保存する。CPU電源電圧は別コアで並行して読み、同じ時刻に合わせる。全機種で方式は `epyc_trace_v2`、予備は各方向2試行（計12または4試行）、本測定は各方向10試行（計60または20試行）。方向の順序は遅延測定と同じ固定シードで決め、各測定の `plan.txt` に保存する。
+CPU2で [遅延測定](EPYC-LATENCY-ja.md) と同じ周波数を使い、3点なら6方向、2点なら往復2方向の応答を記録する。目標周波数の **書き込み完了を0 µs** とし、要求前5ブロックと要求後20 msの実効周波数・実行時間・ΔTSCを保存する。CPU電源電圧は別コアで並行して読み、同じ時刻に合わせる。全機種で方式は `epyc_trace_v2` 、予備は各方向2試行（計12または4試行）、本測定は各方向10試行（計60または20試行）。方向の順序は遅延測定と同じ固定シードで決め、各測定の `plan.txt` に保存する。
 
 **予備・本測定は全CPUの設定変更とCPU2への連続負荷が許可された専用時間帯に限る。** 方向ごとに全policyをuserspaceにし、全体のBoostを一時無効化する。CPU2以外の全論理CPUには共通表から選択した最低値を要求する。一般ユーザー・通常優先度で実行し、全体にsudoを付けない。上下限、SMT、オンライン状態、IRQ、カーネル設定は変更しない。
 
@@ -10,16 +10,16 @@ CPU2の型番・family・modelは記録用で、実行可否や測定条件の�
 
 | 確認対象 | 必要な条件 |
 |---|---|
-| CPU2 | Linux上の `AuthenticAMD`。`lm`、`constant_tsc`、`nonstop_tsc`、`rdtscp`、`msr` がある |
+| CPU2 | Linux上の `AuthenticAMD` 。 `lm` 、 `constant_tsc` 、 `nonstop_tsc` 、 `rdtscp` 、 `msr` がある |
 | オンラインCPU | 0から始まる連番でCPU2を含む。最大4,096論理CPU。ソケット数とコア数は実機から取得する |
-| SMTと実行範囲 | 1コア1～2スレッド。`thread_siblings_list` が相互に一致し、相方のソケット・コア番号も一致する。affinity内にCPU2と、別の物理コアの制御用CPUが必要 |
-| CPUFreq | 各論理CPUに独立した `acpi-cpufreq` policyと `userspace` がある。`affected_cpus` と `related_cpus` は自身のみ。`freqdomain_cpus` に自身以外を含めるのはオンラインのSMT相方とオフライン確認済みCPUのみ |
-| 制御と計測 | 全体および各policyのBoost制御、各CPUの `/dev/cpu/N/msr`、固定して使えるPMUサイクルイベントが必要。読み取り専用チェックではMSRの実読出しとPMUの動作までは分からない |
+| SMTと実行範囲 | 1コア1～2スレッド。 `thread_siblings_list` が相互に一致し、相方のソケット・コア番号も一致する。affinity内にCPU2と、別の物理コアの制御用CPUが必要 |
+| CPUFreq | 各論理CPUに独立した `acpi-cpufreq` policyと `userspace` がある。 `affected_cpus` と `related_cpus` は自身のみ。 `freqdomain_cpus` に自身以外を含めるのはオンラインのSMT相方とオフライン確認済みCPUのみ |
+| 制御と計測 | 全体および各policyのBoost制御、各CPUの `/dev/cpu/N/msr` 、固定して使えるPMUサイクルイベントが必要。読み取り専用チェックではMSRの実読出しとPMUの動作までは分からない |
 
-**要求周波数の選び方**　[計画生成処理](grid_sweep.py)は、全ソケットの全policyに対して次の順で候補を絞る。
+**要求周波数の選び方** [計画生成処理](grid_sweep.py) は、全ソケットの全policyに対して次の順で候補を絞る。
 
-1. 各 `scaling_available_frequencies` から、最高値が次点よりちょうど1 MHz高い場合はその最高値を除き、`scaling_boost_frequencies` があれば掲載値も除く。
-2. 現在の `scaling_min_freq` 以上、`scaling_max_freq` 以下で、`base_frequency` があればそれ以下に限定する。800 MHz以上10,000 MHz未満の整数MHzだけを残し、全policyで共通する値を取る。
+1. 各 `scaling_available_frequencies` から、最高値が次点よりちょうど1 MHz高い場合はその最高値を除き、 `scaling_boost_frequencies` があれば掲載値も除く。
+2. 現在の `scaling_min_freq` 以上、 `scaling_max_freq` 以下で、 `base_frequency` があればそれ以下に限定する。800 MHz以上10,000 MHz未満の整数MHzだけを残し、全policyで共通する値を取る。
 3. 最低・最高の差が200 MHz未満、または2点未満なら停止する。両端からそれぞれ200 MHz以上離れた内側の候補から、中点に最も近い1点を選ぶ。同距離なら低い方を選ぶ。内側の候補がなければ両端だけを使う。
 
 | 選択した周波数 | 測定する方向 | CPU2以外への要求 |
@@ -27,51 +27,59 @@ CPU2の型番・family・modelは記録用で、実行可否や測定条件の�
 | 低・中・高 | 低↔中、中↔高、低↔高の計6方向 | 全方向で低 |
 | 低・高 | 低↔高の計2方向 | 全方向で低 |
 
-手順1で対象ホストと許可範囲、`levels_khz`、`background_khz`、方向数、`CPU2_sibling` を確認する。SMT相方も最低値を要求するが、そこで動く別の処理は結果に影響し得る。複数ソケットでは**全ソケット**に作用する。`amd-pstate`、共有policy、非連続のオンラインCPUは対象外。
+手順1で対象ホストと許可範囲、 `levels_khz` 、 `background_khz` 、方向数、 `CPU2_sibling` を確認する。SMT相方も最低値を要求するが、そこで動く別の処理は結果に影響し得る。複数ソケットでは **全ソケット** に作用する。 `amd-pstate` 、共有policy、非連続のオンラインCPUは対象外。
 
-遅延測定の後に行う場合は、全方向で復元エラー0、測定前後の `cpufreq.txt` の差分なしを確認する。新しい `OUT` を用意し、手順1の周波数とSMT構成を遅延測定の記録と照合する。両実験の違いは[実験プログラムが行う操作](#4-実験プログラムが行う操作)に示す。
+遅延測定の後に行う場合は、全方向で復元エラー0、測定前後の `cpufreq.txt` の差分なしを確認する。新しい `OUT` を用意し、手順1の周波数とSMT構成を遅延測定の記録と照合する。両実験の違いは [実験プログラムが行う操作](#4-実験プログラムが行う操作) に示す。
 
 ## 1. 事前確認とヘルパーの準備
 
-[取得・更新手順](GIT-SERVER-ja.md)に従い、このリポジトリの `epyc_trace_v2` 対応版を用意する。以下は同じBashで実行し、失敗したら次へ進まない。
+[取得・更新手順](GIT-SERVER-ja.md) に従い、このリポジトリの `epyc_trace_v2` 対応版を用意する。以下は同じBashで実行し、失敗したら次へ進まない。
 
-実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
+実行前に端末上で対象ホストと利用許可を確認する。リポジトリのルートで開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
 
-**手順1の最後に共有ヘルパーを照合し、必要なら自動でインストールする。** 更新が許可され、他の測定や未復元状態がないときに実行する。一致時はメッセージを表示してsudoを使わず終了する。不一致時は旧版とSHA256SUMSを `build/helper-backup.XXXXXXXX/` に退避し、未設置時も含めてヘルパーだけをsudoで導入する。更新後の再照合に失敗したら先へ進まない。更新は実験後も残る。[退避と復旧](OPERATIONS-ja.md#epycの共有ヘルパー更新)を参照。
+各手順の最後に `Step ... PASSED` または `Step ... FAILED` を英語で表示する。成功は自動検査の合格を示す。実験の許可範囲や測定品質は手順に沿って確認する。失敗時は `Next action:` に従い、次の手順へ進まない。手順1では対象の測定プログラム、監督ヘルパー、TSC校正ツールをビルドし、ヘルパーの自己テストを行う。開発用の全実験の自己テストは実行しない。
+
+**手順1の最後に共有ヘルパーを照合し、必要なら自動でインストールする。** 更新が許可され、他の測定や未復元状態がないときに実行する。一致時はメッセージを表示してsudoを使わず終了する。不一致時は旧版とSHA256SUMSを `build/helper-backup.XXXXXXXX/` に退避し、未設置時も含めてヘルパーだけをsudoで導入する。更新後の再照合に失敗したら先へ進まない。更新は実験後も残る。 [退避と復旧](OPERATIONS-ja.md#epycの共有ヘルパー更新) を参照。
 
 読み取り専用の事前確認には `--allow-global` は不要。全機種で予備・本測定のときだけ指定する。
 
 ### 電圧センサーの選択
 
-下の手順では `export EPYC_VOLTAGE=required` で電圧を必須にする。一般ユーザーが読める[Linux hwmonの電圧入力](https://docs.kernel.org/hwmon/sysfs-interface.html)（`inN_input`、mV）を使う。自動選択ではチップ名とラベルからCPUコア電源の候補を絞り、候補が1個で0 mV超、2,000 mV以下の場合に使う。電圧入力の有無はマザーボードやドライバにも依存する。事前確認で表示される `chip`、`label`、`path` が対象機のCPU電源に対応することを確認する。電圧の設定変更やドライバの追加は行わない。
+下の手順では `export EPYC_VOLTAGE=required` で電圧を必須にする。一般ユーザーが読める [Linux hwmonの電圧入力](https://docs.kernel.org/hwmon/sysfs-interface.html) （ `inN_input` 、mV）を使う。自動選択ではチップ名とラベルからCPUコア電源の候補を絞り、候補が1個で0 mV超、2,000 mV以下の場合に使う。電圧入力の有無はマザーボードやドライバにも依存する。事前確認で表示される `chip` 、 `label` 、 `path` が対象機のCPU電源に対応することを確認する。電圧の設定変更やドライバの追加は行わない。
 
 - 候補が複数ある場合などは、配線や機器資料でCPU電源と確認した入力に限り、下の設定を例のように `export EPYC_VOLTAGE=/sys/class/hwmon/hwmon3/in0_input` に置き換える。番号は起動ごとに変わり得る。複数ソケットではCPU2が属するソケットの入力を指定する。センサーを特定できない場合はここで止める。
-- 従来どおり電圧が取得できない機器で周波数測定を続ける場合は `export EPYC_VOLTAGE=auto`（変数未設定時の既定）を使う。取得不能なら理由を保存し、電圧は欠測にする。周波数や要求VIDからの推定値は使わない。
-- **1 msは読み取りの目標間隔。** センサーの更新周期は別に確認する。`update_interval_ms` または `update_interval_us` が20 ms以上、あるいは不明な場合は警告する。CPU電源が複数コアで共有されている場合、値には他コアの動作も反映される。センサーが返す値からCPU2単独の電圧や電圧遷移時刻は確定できない。
+- 従来どおり電圧が取得できない機器で周波数測定を続ける場合は `export EPYC_VOLTAGE=auto` （変数未設定時の既定）を使う。取得不能なら理由を保存し、電圧は欠測にする。周波数や要求VIDからの推定値は使わない。
+- **1 msは読み取りの目標間隔。** センサーの更新周期は別に確認する。 `update_interval_ms` または `update_interval_us` が20 ms以上、あるいは不明な場合は警告する。CPU電源が複数コアで共有されている場合、値には他コアの動作も反映される。センサーが返す値からCPU2単独の電圧や電圧遷移時刻は確定できない。
 
 ```bash
 export EPYC_VOLTAGE=required
-cd "$(git rev-parse --show-toplevel)"
-# CPU2の型番を自動取得。例 epyc9175f-20ms.XXXXXXXX
-cpu_tag=$(python3 -I -B cpu_identity.py amd-acpi 2 --slug)
-mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
-OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/${cpu_tag:?CPU名の取得に失敗}-20ms.XXXXXXXX")
-printf 'Run=%s\n' "${OUT##*/}"
-(
-  set -eu
+# Keep diagnostics on stderr and return the directory to this shell.
+OUT=$(
+  exec 3>&1 >&2
+  source ./amd_step.sh || { echo 'Step FAILED. Next action: run from the updated repository root.' >&2; exit 1; }
+  amd_runbook_step 1
+  amd_next='Check the CPU identity and write access to RESULTS_DIR, then retry this step.'
+  cpu_tag=$(python3 -I -B cpu_identity.py amd-acpi 2 --slug)
+  mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
+  OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/${cpu_tag:?Cannot determine the CPU name}-20ms.XXXXXXXX")
+  printf '%s\n' "$OUT" >&3
+  exec 3>&-
+  printf 'Run=%s\n' "${OUT##*/}"
   test -d "$OUT"
-  test -z "$(git status --porcelain)"
-  git log -1 --oneline
+  amd_next='Check for uncommitted changes and verify the repository state before retrying.'
+  changes=$(git status --porcelain)
+  test -z "$changes"
+  git log -1 --format=%h
   git rev-parse HEAD > "$OUT/git-commit.txt"
   taskset -pc $$
+  amd_next='Check CPU2 affinity, ACPI policies, MSR devices and the selected CPU voltage input. Repeat step 1 with a verified sensor.'
   bash experiment_adapted.sh --trace-20ms-check
-  bash production_cpu_preflight.sh --cpu 2 --out "$OUT/pre"
-  cat "$OUT/pre/cpufreq.txt"
   cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+  amd_next='Check uv, the Python environment and network access, then repeat step 1.'
   bash plot_results.sh --check
-  bash plot_results.sh --offline --check
+  amd_next='Review the compiler or helper error. Confirm installation permission and resolve pending recovery before retrying step 1.'
   bash build_adapted_ftalat.sh
-  bash run_ftalat.sh --self-test --install-helper
+  bash run_ftalat.sh --amd-tools --install-helper
 )
 ```
 
@@ -79,50 +87,56 @@ printf 'Run=%s\n' "${OUT##*/}"
 
 ## 2. 各方向の予備測定
 
-手順1と同じBashで実行する。`$OUT/check` と手順3の `$OUT/response` はプログラムが新規作成する。事前に作成しない。
+手順1と同じBashで実行する。 `$OUT/check` と手順3の `$OUT/response` はプログラムが新規作成する。事前に作成しない。
 
 ```bash
 (
-  set -eu
-  test -z "$(git status --porcelain)"
+  source ./amd_step.sh || { echo 'Step FAILED. Next action: run from the updated repository root.' >&2; exit 1; }
+  amd_runbook_step 2
+  amd_next='Use the same clean commit and OUT directory as the previous step. Repeat preparation if either has changed.'
+  : "${OUT:?Set OUT to the original experiment directory}"
+  changes=$(git status --porcelain)
+  test -z "$changes"
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
+  amd_next='Stop before the main run. Verify restoration in helper.log and the CPUFreq snapshots. Review frequency coverage and voltage-status.json. Restart at step 1 with a new OUT.'
   bash experiment_adapted.sh --allow-global --trace-20ms-pilot "$OUT/check"
-  diff -u "$OUT/check/"{before,after}/cpufreq.txt
-  grep -qx 'state=complete' "$OUT/check/comparison-status.txt"
   cat "$OUT/check/plan.txt"
   for d in "$OUT"/check/trace-20ms-pilot/*; do
-    grep -qx 'HELPER_RESTORATION errors=0 child_status=0' "$d/helper.log"
-    grep -qx 'BOOST_RESTORATION errors=0' "$d/helper.log"
-    diff -u "$OUT/check/before/cpufreq.txt" "$d/after/cpufreq.txt"
     cat "$d/trace-trials.csv" "$d/voltage-status.json"
     if [[ -f "$d/voltage-trials.csv" ]]; then cat "$d/voltage-trials.csv"; fi
+    test -s "$d/trace-frequency.png"
     echo "${d##*/}/trace-frequency.png"
   done
 )
 ```
 
-電圧の読み取り件数、欠測、最大間隔を確認する。大きな欠測や説明できない開始値・終盤値があれば本測定を保留する。復元に失敗した場合や設定差分が残る場合は手順5を参照する。
+電圧の読み取り件数、欠測、最大間隔を確認する。大きな欠測や説明できない開始値・終盤値があれば本測定を保留する。復元に失敗した場合や設定差分が残る場合は手順6を参照する。
 
 ### 予備測定の合格条件
 
-各方向の復元後にその方向の2試行を検査し、本測定開始前に全予備試行を再検査する。各試行で以下の条件をすべて満たす必要がある。失敗したら本測定を保留し、該当方向の `probe.csv`、エラーに表示された試行番号と測定値、復元ログを確認する。
+各方向の復元後にその方向の2試行を検査し、本測定開始前に全予備試行を再検査する。各試行で以下の条件をすべて満たす必要がある。失敗したら本測定を保留し、該当方向の `probe.csv` 、エラーに表示された試行番号と測定値、復元ログを確認する。
 
 - 要求前5ブロック中4個以上が有効で、各実効MHzが開始値の±5%以内。
 - 要求後18～20 msに有効10ブロック以上。その実効MHz中央値が目標値の±5%以内。
 - 0～20 msの有効ブロック合計時間が90%以上。無効ブロックと観測区間の両端を含め、有効な観測がない連続時間は最大250 µs。1.5 GHzでは1ブロックが約94 µsあるため、無効ブロック1個（最長200 µs）とその前後の隙間までを許容する。
 
-`quality_failures` は不合格の条件を示す。最長の欠測区間の始点と終点は `unobserved_begin_us`、`unobserved_end_us` に記録する。時刻の単位は要求完了からのµs。不合格時は元の結果を残し、復元を確認してから手順1で新しい `OUT` を用意する。以前の上限100 µsで停止した場合も、新版で手順1・2をやり直す。旧版の予備測定を新しい閾値で合格扱いにしない。
+`quality_failures` は不合格の条件を示す。最長の欠測区間の始点と終点は `unobserved_begin_us` 、 `unobserved_end_us` に記録する。時刻の単位は要求完了からのµs。不合格時は元の結果を残し、復元を確認してから手順1で新しい `OUT` を用意する。以前の上限100 µsで停止した場合も、新版で手順1・2をやり直す。旧版の予備測定を新しい閾値で合格扱いにしない。
 
-本測定でも各試行の `quality_ok`、`start_hits`、`max_unobserved_us` などを `trace-trials.csv` に残す。終盤の未到達などを事後に除外せず、図と併せて確認する。
+本測定でも各試行の `quality_ok` 、 `start_hits` 、 `max_unobserved_us` などを `trace-trials.csv` に残す。終盤の未到達などを事後に除外せず、図と併せて確認する。
 
 ## 3. 本測定と作図
 
 ```bash
 (
-  set -eu
-  test -z "$(git status --porcelain)"
+  source ./amd_step.sh || { echo 'Step FAILED. Next action: run from the updated repository root.' >&2; exit 1; }
+  amd_runbook_step 3
+  amd_next='Use the same clean commit and OUT directory as the previous step. Repeat preparation if either has changed.'
+  : "${OUT:?Set OUT to the original experiment directory}"
+  changes=$(git status --porcelain)
+  test -z "$changes"
   test "$(git rev-parse HEAD)" = "$(cat "$OUT/git-commit.txt")"
   D="$OUT/response"
+  amd_next='Keep all data. Verify restoration before retrying. Review the pilot and helper logs. If only plotting failed, rerun the offline plot command.'
   bash experiment_adapted.sh --allow-global --trace-20ms "$OUT/check" "$D"
   grep -qx 'state=complete' "$D/comparison-status.txt"
   diff -u "$D/"{before,after}/cpufreq.txt
@@ -133,6 +147,7 @@ printf 'Run=%s\n' "${OUT##*/}"
     diff -u "$D/before/cpufreq.txt" "$d/after/cpufreq.txt"
     cat "$d/trace-trials.csv" "$d/voltage-status.json"
     if [[ -f "$d/voltage-trials.csv" ]]; then cat "$d/voltage-trials.csv"; fi
+    test -s "$d/trace-frequency.png"
     (cd "$d" && printf '%s\n' trace-*.png)
   done
 )
@@ -140,7 +155,7 @@ printf 'Run=%s\n' "${OUT##*/}"
 
 ## 4. 実験プログラムが行う操作
 
-**目標の書き込み完了を0 µsとして、最初に20 msに達するブロックの終了まで記録する。** 周波数は各区間のPMUサイクル数から求める。[遅延測定](EPYC-LATENCY-ja.md)の2点校正、20標本窓、初回到達による打ち切りは行わない。
+**目標の書き込み完了を0 µsとして、最初に20 msに達するブロックの終了まで記録する。** 周波数は各区間のPMUサイクル数から求める。 [遅延測定](EPYC-LATENCY-ja.md) の2点校正、20標本窓、初回到達による打ち切りは行わない。
 
 ### 4.1 設定の確認と役割分担
 
@@ -149,14 +164,14 @@ printf 'Run=%s\n' "${OUT##*/}"
 | 1 | [実行スクリプト](experiment_adapted.sh) | CPU2の機能、affinity、全policy、SMT構成、共通周波数、配布ファイルのハッシュを検査する。読み取り専用チェックは計画を表示して終了する |
 | 2 | 実行スクリプト | 変更前の設定を保存する。予備と本測定の照合にはカーネル、起動IDのハッシュ、ソースとヘルパー、トポロジー、周波数、CPUFreq設定、予備の完了・復元結果を使う。CPU情報は `cpu.json` に別途保存する |
 | 3 | [TSC校正](tsc_calibrate.c) | CPU2で約200 msのスリープを5回行い、各回のTSC増分を実経過時間で割る。最大と最小の差が中央値の1%以下、中央値が100～10,000 tick/µsであることを確認する。全方向にこの実測中央値を使う |
-| 4 | [計画生成処理](grid_sweep.py) | 選択した2点または3点の全方向を固定シード `9175` で並べ替え、`plan.txt` に保存する。以下の操作は方向ごとに繰り返す |
+| 4 | [計画生成処理](grid_sweep.py) | 選択した2点または3点の全方向を固定シード `9175` で並べ替え、 `plan.txt` に保存する。以下の操作は方向ごとに繰り返す |
 | 5 | [監督ヘルパー](ftalat_cpufreq_helper.c) | CPU2と別の物理コアで監督する。各policyのガバナー・上下限、元が `userspace` の場合の要求値、全体と各policyのBoost状態を保存する。全体のBoostを無効にし、各policyの `boost` と各CPUのMSR（HWCRのCPB_DIS）で確認する |
 | 6 | 監督ヘルパー | 全policyを `userspace` にしてCPU2に許可範囲内の最小の対応値、ほかの全CPUに共通表で選んだ最低値を要求する。背景負荷用スレッドは起動しない |
 | 7 | CPU2の測定プロセス | 通常優先度の一般ユーザーでCPU2に固定する。ヘルパーから渡されたFD 3で `policy2/scaling_setspeed` に書き、FD 4で自スレッドの固定PMUサイクルイベントを読む。各要求に `sudo` や別プロセスの起動は伴わない |
 
-`identity.txt` と `settings.txt` に `online_cpus`、`smt`、`cpu2_sibling`（相方なしは `-1`）を記録する。構成が変わった場合は新しい予備測定が必要になる。PMUは測定区間の実行時間が増え、有効時間と実行時間の増分が等しいことを確認する。読み出し不能や計数の中断があれば停止する。
+`identity.txt` と `settings.txt` に `online_cpus` 、 `smt` 、 `cpu2_sibling` （相方なしは `-1` ）を記録する。構成が変わった場合は新しい予備測定が必要になる。PMUは測定区間の実行時間が増え、有効時間と実行時間の増分が等しいことを確認する。読み出し不能や計数の中断があれば停止する。
 
-20 ms観測では、[電圧取得プロセス](voltage_trace.py)が入力を確認し、`voltage-source.json` に記録する。本測定前には予備の入力との一致、全方向の記録と合格条件を再検査する。入力があるときは監督ヘルパーを起動してから、一般ユーザーの電圧取得プロセスだけをCPU2とそのSMT相方以外のCPUに固定する。
+20 ms観測では、 [電圧取得プロセス](voltage_trace.py) が入力を確認し、 `voltage-source.json` に記録する。本測定前には予備の入力との一致、全方向の記録と合格条件を再検査する。入力があるときは監督ヘルパーを起動してから、一般ユーザーの電圧取得プロセスだけをCPU2とそのSMT相方以外のCPUに固定する。
 
 ### 4.2 1試行の流れ
 
@@ -171,7 +186,7 @@ flowchart LR
     F -->|はい| G["全policyを再照合"]
 ```
 
-| 区間 | CPU2の[測定処理](adapted_ftalat.c) | 別コアの電圧記録を試行に対応付ける条件 |
+| 区間 | CPU2の [測定処理](adapted_ftalat.c) | 別コアの電圧記録を試行に対応付ける条件 |
 |---|---|---|
 | 開始要求後 | 開始周波数を要求し、40 msと疑似乱数による追加時間だけ能動待機する。追加時間は `helper.log` の `GRID_WAIT` に残す | 方向全体を通して読み取る |
 | 目標要求前 | 設定を確認し、−5～−1の5ブロックを記録する。開始状態の良否は記録後に検査する | 0 µsの5 ms前から書き込み開始までに読み取り全体が収まる |
@@ -182,7 +197,7 @@ flowchart LR
 
 ### 4.3 1ブロックで測る量と有効性
 
-[ブロック計測](settling_probe.c)では、依存するADD命令1,024個を含む命令列の前後のTSC差を1標本とする。100標本を一括して次の順に計時する。
+[ブロック計測](settling_probe.c) では、依存するADD命令1,024個を含む命令列の前後のTSC差を1標本とする。100標本を一括して次の順に計時する。
 
 ```text
 壁時計開始 → PMU開始 → スレッドCPU時計開始
@@ -195,14 +210,14 @@ flowchart LR
 | 段階 | 判定と出力 |
 |---|---|
 | 取得・形式検査 | 1試行の容量は要求前を含め1,024ブロック。容量超過、PMUの計数中断、試行やブロックの欠落、時刻順の矛盾、非正のΔTSC、20 ms未満での終了などはエラー |
-| 周波数ブロック | **全条件を満たすと `valid=1`**。壁時計の長さが正で200 µs以下、スレッドCPU時間÷壁時計時間が0.90～1.05、サイクル増分が正、終了時刻が20 ms以下。境界を超えた最終ブロックは生データに残る |
+| 周波数ブロック | **全条件を満たすと `valid=1`** 。壁時計の長さが正で200 µs以下、スレッドCPU時間÷壁時計時間が0.90～1.05、サイクル増分が正、終了時刻が20 ms以下。境界を超えた最終ブロックは生データに残る |
 | 実効周波数 | サイクル増分÷スレッドCPU時間（µs）で区間平均MHzを求める。読み取り時刻のずれも含む |
 | ADD列の実行時間 | ΔTSC全100個の算術平均を実測TSC増加率（tick/ns）で割る。中央値も別に出力する |
 | 外れ値を除いた平均 | 中央値の2倍を超えるΔTSCを除き、90標本以上が残り、長さが200 µs以下なら `latency_ticks` に算術平均を記録する。この列の有無と `valid` は別に判定する |
 
 ### 4.4 予備試行の合否と本測定の診断
 
-[集計処理](plot_results.py)は有効ブロックについて、次の4条件を**試行ごと**に検査する。予備では全方向の全試行が合格することを要求する。本測定では `quality_ok` と `quality_failures` を保存し、不合格の試行を丸ごと除外・補充する処理は行わない。
+[集計処理](plot_results.py) は有効ブロックについて、次の4条件を **試行ごと** に検査する。予備では全方向の全試行が合格することを要求する。本測定では `quality_ok` と `quality_failures` を保存し、不合格の試行を丸ごと除外・補充する処理は行わない。
 
 | 判定 | 合格条件 |
 |---|---|
@@ -211,13 +226,13 @@ flowchart LR
 | 観測時間 | 要求後の有効ブロックの壁時計時間が合計18 ms以上（90%以上） |
 | 未観測時間 | 0から最初の有効ブロックまで、有効ブロック間、最後から20 msまでを含め最長250 µs以下。無効ブロックも未観測時間に含め、ns単位で比較する |
 
-診断列 `start_ok` は要求前の有効ブロックが3個以上で、その中央値が開始値の±5%以内なら1。予備合格に必要な `start_hits` は各ブロックを個別に数える。`tail_ok` は表の終盤条件を満たすと1になる。
+診断列 `start_ok` は要求前の有効ブロックが3個以上で、その中央値が開始値の±5%以内なら1。予備合格に必要な `start_hits` は各ブロックを個別に数える。 `tail_ok` は表の終盤条件を満たすと1になる。
 
 ### 4.5 出力と復元
 
 1. 方向ごとに予備2試行または本測定10試行をメモリに保持し、全試行終了後に `probe.csv` へ書き出す。測定プロセスの上限は1方向120秒。電圧読み取りの開始は最大125秒、125,000回まで。
 2. ヘルパーは中断・異常時もガバナー、元が `userspace` の場合の要求値、Boostの順で復元を試みる。終了状態、復元ログ、設定差分、試行数、記録範囲と予備の品質を検査し、失敗時は後続を止める。電圧必須時は読み取りエラーや要求後の電圧が0件の試行も停止理由になる。
-3. 開始期限の30分を過ぎたら次の方向を開始しない。全方向の復元確認後にオフラインで作図する。`state=complete` は取得・復元・形式検査の完了を示す。実効MHzは区間平均であり、PLLの切り替え時刻は確定できない。
+3. 開始期限の30分を過ぎたら次の方向を開始しない。全方向の復元確認後にオフラインで作図する。 `state=complete` は取得・復元・形式検査の完了を示す。実効MHzは区間平均であり、PLLの切り替え時刻は確定できない。
 
 ## 5. 図とCSVを読む
 
@@ -230,28 +245,33 @@ flowchart LR
 | `trace-ticks` | 各ブロックで測ったADD列100回分のΔTSCの中央値（tick） |
 | `trace-latency-ticks` | ブロック内の中央値の2倍を超えるΔTSCを取り除き、90標本以上残った場合の平均。CSVの `latency_ticks` は200 µs超または標本不足で空欄。図と100 µs集計には有効ブロックだけを使う |
 | `probe.csv` | 要求開始・完了、ブロック開始・終了の絶対ns、スレッドCPU時間差、サイクル数、生ΔTSC各100個。ブロック−5～−1は要求前 |
-| `trace-blocks.csv` | 相対µs、隙間、実効MHz（`cycles_per_thread_us`）、実行時間、ΔTSCの平均・中央値・外れ値除去後の平均、valid |
+| `trace-blocks.csv` | 相対µs、隙間、実効MHz（ `cycles_per_thread_us` ）、実行時間、ΔTSCの平均・中央値・外れ値除去後の平均、valid |
 | `trace-trials.csv` | 書き込み時間、最初の観測時刻、最終時刻、最大の隙間、有効時間割合、開始・終盤の実効MHz中央値 |
 | `trace-100us.csv` | 0～20 msの200区間。中点で分類し、各試行内の中央値から試行間中央値を求める。欠測は空欄 |
 
 ### 電圧の記録
 
-- `voltage-source.json` に入力パス、センサー名、ラベル、更新周期の申告値と選択状態を保存する。`voltage-raw.csv` は方向全体の読み取り開始・終了の絶対ns、電圧（mV）、エラーを保持する。
-- `trace-voltage.csv` は試行番号、要求完了時刻、相対開始・終了・中点（µs）、電圧（mV）を含む。読み取り全体が要求完了の5 ms前から書き込み開始まで、または完了から20 ms後までに収まるものだけを用いる。書き込みや境界をまたぐ読み取りは除外する。`trace-voltage.png` とSVGの点は読み取り中点に置く。センサー内部の変換時刻は不明。補間しない。
-- `voltage-trials.csv` で要求後の件数、異なるmV値の数、初回・最終中点、両端を含む最大間隔（µs）を確認する。`voltage-status.json` の `recorded` は全試行で要求後に1件以上かつ読み取りエラーなし、`partial` はエラーまたは欠測試行あり、`unavailable` は入力なしを表す。全点同値でもセンサーの更新を確認できなければ電圧一定とは判断できない。入力がなければ電圧CSVと図は生成しない。
+- `voltage-source.json` に入力パス、センサー名、ラベル、更新周期の申告値と選択状態を保存する。 `voltage-raw.csv` は方向全体の読み取り開始・終了の絶対ns、電圧（mV）、エラーを保持する。
+- `trace-voltage.csv` は試行番号、要求完了時刻、相対開始・終了・中点（µs）、電圧（mV）を含む。読み取り全体が要求完了の5 ms前から書き込み開始まで、または完了から20 ms後までに収まるものだけを用いる。書き込みや境界をまたぐ読み取りは除外する。 `trace-voltage.png` とSVGの点は読み取り中点に置く。センサー内部の変換時刻は不明。補間しない。
+- `voltage-trials.csv` で要求後の件数、異なるmV値の数、初回・最終中点、両端を含む最大間隔（µs）を確認する。 `voltage-status.json` の `recorded` は全試行で要求後に1件以上かつ読み取りエラーなし、 `partial` はエラーまたは欠測試行あり、 `unavailable` は入力なしを表す。全点同値でもセンサーの更新を確認できなければ電圧一定とは判断できない。入力がなければ電圧CSVと図は生成しない。
 
-- `voltage-status.json` の `declared_interval_us` と `warnings` を確認する。更新周期が不明または1 ms以上、要求後2点未満、最大間隔2 ms超、全試行で試行内変化が見えない場合に注意を促す。`recorded` でも約1 msの遷移を分解できる保証はない。電圧遷移の分析には、更新周期と実際の読み取り間隔が対象の遷移時間に対して十分短いことを別途確認する。
+- `voltage-status.json` の `declared_interval_us` と `warnings` を確認する。更新周期が不明または1 ms以上、要求後2点未満、最大間隔2 ms超、全試行で試行内変化が見えない場合に注意を促す。 `recorded` でも約1 msの遷移を分解できる保証はない。電圧遷移の分析には、更新周期と実際の読み取り間隔が対象の遷移時間に対して十分短いことを別途確認する。
 
 作図だけが失敗した場合や旧版の20 ms記録を再集計する場合は `bash plot_results.sh --offline "$OUT/response"` を実行する。生データを保持し、派生CSVと図を更新する。
 
 ## 6. 中断・異常時
 
-エラー・中断・タイムアウト時もヘルパーの復元終了を待つ。直近の `helper.log`、`before/cpufreq.txt`、該当段階または方向の `after/cpufreq.txt` を確認する。全機種でBoostの復元も確認する。`Recovery needed` が出た場合に限り、当該ヘルパーの終了と保存状態を確認し、表示されたPIDで `sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID` を実行する。差が残る場合は再開せず管理者に連絡する。
+エラー・中断・タイムアウト時もヘルパーの復元終了を待つ。直近の `helper.log` 、 `before/cpufreq.txt` 、該当段階または方向の `after/cpufreq.txt` を確認する。全機種でBoostの復元も確認する。 `Recovery needed` が出た場合に限り、当該ヘルパーの終了と保存状態を確認し、表示されたPIDで `sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID` を実行する。差が残る場合は再開せず管理者に連絡する。
 
 ```bash
-D="$OUT/check"  # 本測定時は "$OUT/response"
-bash production_cpu_preflight.sh --cpu 2 --out "$OUT/recovered"
-diff -u "$D/before/cpufreq.txt" "$OUT/recovered/cpufreq.txt"
+(
+  source ./amd_step.sh || { echo 'Step FAILED. Next action: run from the updated repository root.' >&2; exit 1; }
+  amd_runbook_step recovery
+  : "${OUT:?Set OUT to the original experiment directory}"
+  D="$OUT/check"  # For the main run, use "$OUT/response".
+  bash production_cpu_preflight.sh --cpufreq-only --cpu 2 --out "$OUT/recovered"
+  diff -u "$D/before/cpufreq.txt" "$OUT/recovered/cpufreq.txt"
+)
 ```
 
 ## 旧版の記録

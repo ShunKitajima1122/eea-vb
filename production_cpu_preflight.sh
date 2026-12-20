@@ -2,14 +2,15 @@
 # Read-only preparation for CPU-frequency experiments; no sudo and no workloads.
 set -euo pipefail
 export LC_ALL=C
-CPU='' OUT=''
+CPU='' OUT='' CPUFREQ_ONLY=0
 while (($#)); do
     case "$1" in
+        --cpufreq-only) CPUFREQ_ONLY=1; shift;;
         --cpu|--out)
             (($#>=2)) || { echo "Missing value: $1" >&2; exit 1; }
             if [[ $1 == --cpu ]]; then CPU=$2; else OUT=$2; fi
             shift 2;;
-        --help|-h) echo 'Usage: bash production_cpu_preflight.sh [--cpu N] [--out NEW_DIRECTORY]'; exit 0;;
+        --help|-h) echo 'Usage: bash production_cpu_preflight.sh [--cpu N] [--out NEW_DIRECTORY] [--cpufreq-only]'; exit 0;;
         *) echo "Unknown option: $1" >&2; exit 1;;
     esac
 done
@@ -21,6 +22,7 @@ if [[ -z $CPU ]]; then CPU=${allowed%%[-,]*}; fi
 OUT=${OUT:-cpu-preflight-$(date +%Y%m%d-%H%M%S)}
 mkdir -m 0700 -- "$OUT"
 OUT=$(cd -- "$OUT" && pwd -P)
+if ((!CPUFREQ_ONLY)); then
 {
     printf 'captured_utc=%s\n' "$(date -u +%FT%TZ)"
     printf 'selected_cpu=%s\nallowed_cpus=%s\n' "$CPU" "$allowed"
@@ -44,6 +46,7 @@ OUT=$(cd -- "$OUT" && pwd -P)
         if [[ -r $p ]]; then printf '%s=%s\n' "$p" "$(cat "$p")"; fi
     done
 } > "$OUT/system.txt"
+fi
 {
     printf 'selected_cpu=%s\n' "$CPU"
     for name in thread_siblings_list core_id physical_package_id; do
@@ -67,5 +70,5 @@ OUT=$(cd -- "$OUT" && pwd -P)
         if [[ -r /sys/devices/system/cpu/$name ]]; then printf '%s=%s\n' "$name" "$(cat "/sys/devices/system/cpu/$name")"; fi
     done
 } > "$OUT/cpufreq.txt"
-printf 'Saved read-only system snapshot: %s\n' "${OUT##*/}"
+printf 'Saved read-only snapshot: %s\n' "${OUT##*/}"
 printf 'No CPU settings or services were changed. No benchmark was started.\n'

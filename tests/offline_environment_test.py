@@ -40,9 +40,8 @@ static int sched_getcpu(void){return 2;}
 int main(int argc,char **argv){
     if(argc!=2)return 3;
     expected_online=argv[1];
-    if(!strcmp(argv[1],"0-31"))expected_online=epyc_online(0,"smt");
-    if(!strcmp(argv[1],"0-47"))expected_online=epyc_online(1,"smt");
-    if(!expected_online || strcmp(argv[1],expected_online))return 4;
+    unsigned levels[3]={0};
+    if(!strncmp(argv[1],"0-",2) && !amd_plan("1500000,2800000",argv[1],levels))return 4;
     verify_environment();
     return 0;
 }

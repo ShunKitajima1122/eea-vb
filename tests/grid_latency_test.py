@@ -19,13 +19,13 @@ class SignatureTest(unittest.TestCase):
                'model name : AMD EPYC 7373X 16-Core Processor\n')
         other = amd.replace('7373X','7373XL')
         mixed = other.replace('processor : 2','processor : 0')+'\n'+amd
-        self.assertEqual(identify(2,'amd-auto',mixed)['profile'],'epyc7373x')
-        self.assertEqual(identify(2,'amd-auto',amd.replace('7373X','7443P'))['profile'],'epyc7443p')
-        self.assertEqual(identify(2,'amd-auto',other+flags)['profile'],'amd-acpi')
-        for bad in (amd.replace('25','26')+flags, amd.replace('AuthenticAMD','GenuineIntel')+flags,
-                    other, amd+'\n'+amd, amd.replace('processor : 2','processor : 0')):
+        for record in (mixed, amd.replace('7373X','7443P'), other, amd.replace('25','26'),
+                       amd.split('model name')[0]):
+            self.assertEqual(identify(2,'amd-acpi',record+flags)['vendor'],'AuthenticAMD')
+        for bad in (amd, amd.replace('AuthenticAMD','GenuineIntel')+flags, other,
+                    amd+flags+'\n'+amd+flags, amd.replace('processor : 2','processor : 0')+flags):
             with self.assertRaises(ValueError):
-                identify(2,'amd-auto',bad)
+                identify(2,'amd-acpi',bad)
 
     def test_selected_cpu(self):
         amd = ('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\n'
@@ -112,12 +112,19 @@ class GridTest(unittest.TestCase):
         self.assertEqual(len(list(sweep['plan']('grid-sweep', legacy=True))),60)
         for mode, legacy, n in [('latency-only', False, 10000), ('latency-only', True, 100),
                                 ('latency-only-pilot', False, 10)]:
-            actual = list(sweep['plan'](mode, legacy=legacy))
+            actual = list(sweep['plan'](mode, legacy=legacy, pairs=sweep['PAIRS']))
             self.assertEqual(actual, [(b,x,y,n) for b,x,y,_ in tasks])
         for count in (100,1000,10000):
-            archive = list(sweep['plan']('latency-only',recorded_trials=count))
+            archive = list(sweep['plan']('latency-only',recorded_trials=count,pairs=sweep['PAIRS']))
             self.assertEqual(archive, [(b,x,y,count) for b,x,y,_ in tasks])
-        self.assertEqual({n for *_,n in sweep['plan']('trace-20ms')},{10})
+        for mode in ('trace-20ms','trace-20ms-pilot','latency-only','latency-only-pilot'):
+            with self.assertRaises(ValueError):
+                list(sweep['plan'](mode))
+            pairs=((800000,2500000),(2500000,800000))
+            actual=list(sweep['plan'](mode,pairs=pairs))
+            self.assertEqual({(a,b) for _,a,b,_ in actual},set(pairs))
+            self.assertEqual(len(actual),2)
+        self.assertEqual({n for *_,n in sweep['plan']('trace-20ms',pairs=pairs)},{10})
         refs={k:dict(mean_center_ticks=17+4500000/(k/1000)) for k in (1500000,4200000)}
         model=grid['fit_ticks'](refs)
         self.assertAlmostEqual(grid['estimate_mhz'](17+4500000/2800,model),2800)

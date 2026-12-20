@@ -163,38 +163,26 @@ def latency(folder):
 
 TRACE_V2 = 'epyc_trace_v2'
 MATCHED_TRACES = (TRACE_V2, 'epyc7373x_matched_trace_v1')
-LEGACY_TRACES = {'epyc7373x_trace_v1': 'epyc7373x', 'epyc7443p_trace_v1': 'epyc7443p',
-                 'epyc7373x_matched_trace_v1': 'epyc7373x'}
-PROFILE_TRACES = (*LEGACY_TRACES, TRACE_V2)
-BASE_MHZ = {'epyc9175f': 4200, 'epyc7373x': 3050, 'epyc7443p': 2850, 'epyc9124': 3000}
+# These are file format identifiers for archived traces.
+PROFILE_TRACES = (*MATCHED_TRACES, 'epyc7373x_trace_v1', 'epyc7443p_trace_v1')
 
 
 def read_trace(folder):
     s = settings(folder)
     if s.get('method') not in PROFILE_TRACES:
         return list(iter_trace(folder, grid_stats=True))
-    profile = LEGACY_TRACES.get(s['method'], s.get('cpu_profile'))
-    generic = profile == 'amd-acpi' and s['method'] == TRACE_V2
-    if not generic and profile not in BASE_MHZ:
-        raise ValueError('unexpected EPYC CPU profile')
-    base = BASE_MHZ.get(profile)
     rate = float(s['tsc_ticks_per_ns'])
     trials = int(s['trials'])
     expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
     if s['method'] in MATCHED_TRACES:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
-        levels = sweep['acpi_levels'](s['levels_khz'], profile)
-        if profile == 'epyc9175f' and rate != 4.2:
-            raise ValueError('unexpected 9175F trace clock')
+        levels = sweep['acpi_levels'](s['levels_khz'])
         if low == high or low not in levels or high not in levels:
             raise ValueError('unexpected matched trace pair')
-    elif not 1000000 <= low <= 2000000 or not 2800000 <= high <= base*1000:
-        raise ValueError('unexpected trace endpoints')
-    if (s.get('cpu_profile') != profile or trials != expected.get(s['strategy'])
-            or not (.1 <= rate <= 10 if generic else base*98/100000 <= rate <= base*102/100000)
-            or low%1000 or high%1000):
-        raise ValueError(f'invalid {profile} trace settings')
+    if (trials != expected.get(s['strategy']) or not .1 <= rate <= 10
+            or not 800000 <= low < high < 10000000 or low%1000 or high%1000):
+        raise ValueError('invalid AMD trace settings')
     blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate,
                              capacity=1024 if s['method'] == TRACE_V2 else 768))
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
@@ -373,7 +361,7 @@ def trace(folder, dest=None):
     from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
     for stem, (key, label) in zip(stems, metrics):
         fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
-        model = 'EPYC '+s['cpu_profile'][4:].upper() if profile_trace else 'Request response'
+        model = 'AMD' if profile_trace else 'Request response'
         fig.suptitle(f'{model}    |    {start:g} → {target:g} MHz    ·    CPU 2    ·    n = {trials}', weight='bold')
         values = np.array([r[key] if r[key] != '' else np.nan for r in blocks])
         # Fall back to automatic intervals for a very wide range or test fixtures.

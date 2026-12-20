@@ -16,11 +16,7 @@ FAKE = r"""
 #include <sched.h>
 #include <assert.h>
 #define BLOCK_N 100
-#ifdef FTALAT_ACPI_PMU
 #define FTALAT_WALL_SECONDS 210
-#else
-#define FTALAT_WALL_SECONDS 120
-#endif
 static void alarm(unsigned seconds){assert(seconds==10U*FTALAT_WALL_SECONDS);}
 static unsigned cpu,khz,requests,count;
 static uint64_t clock_ns;
@@ -35,14 +31,24 @@ static void active_us(unsigned us){
     if(requests>2)assert(us>=5000 && us<6000);
     clock_ns+=us*1000ULL;
 }
-#ifdef FTALAT_ACPI_PMU
 static uint64_t cycles_read(void){return clock_ns*khz/1000000*(!strcmp(scenario,"pmubad")?2:1);}
-#endif
 static uint64_t now_ns(clockid_t id){assert(id==CLOCK_MONOTONIC_RAW || id==CLOCK_THREAD_CPUTIME_ID);return clock_ns;}
 static uint64_t request_frequency(unsigned f){requests++;khz=f;count=0;return clock_ns+=2000;}
 static unsigned long loop(void){
     unsigned j=count%100,b=count++/100;
     clock_ns+=500;
+    if(!strncmp(scenario,"example",7)){
+        unsigned long center=khz==1500000?2200:1120;
+        if(requests<=2){
+            /* Ten invalid blocks, ten outside the band and eighty hits.
+             * Exactly ten discarded samples still leave a valid block. */
+            if(b<10U+(!strcmp(scenario,"example89")))return j<11?10000:center;
+            if(b<20U+(!strcmp(scenario,"example79")))return center+200;
+            return j<10?10000:center;
+        }
+        if(khz==3000000 && (count<=7 || (count>=128 && count<=147)))return 2200;
+        return center;
+    }
     if(!strcmp(scenario,"generic"))return 3600000000UL/khz+j%2;
     if(!strcmp(scenario,"milan"))return 3294000000UL/khz+j%2;
     if(!strcmp(scenario,"milan24"))return 3078000000UL/khz+j%2;
@@ -77,12 +83,12 @@ def build_and_check(root, base):
     source = (root/'latency_only.c').read_text().replace('#include "settling_probe.c"', FAKE)
     binary = base/'build/latency_only'
     subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-I'+str(root), '-x', 'c', '-', '-o', str(binary)], input=source, text=True, check=True)
+                    '-I'+str(root), '-x', 'c', '-', '-o', str(binary), '-lm'], input=source, text=True, check=True)
 
     def run(case, target='4200000'):
         mode='latency-only' if case=='ok' else 'latency-only-pilot'
         return subprocess.run([str(binary), mode, '1500000', target,
-                               'epyc9175f', '1500000,2800000,4200000', '4199.99'],
+                               'amd-acpi', '1500000,2800000,4200000', '4199.99', '0-15'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
     for case, expected in [('ok', 1010), ('irregular', 1010), ('constant', 10), ('noisy', 1015.5), ('gap', 1335.5), ('four',1010),
@@ -106,55 +112,33 @@ def build_and_check(root, base):
     for case in ('zero_cal','zero_trial'):
         proc=run(case)
         assert proc.returncode and 'zero TSC delta' in proc.stderr
-    def turin(*extra, rate='4200', top='4100000', case='turin'):
-        return subprocess.run([str(binary),'latency-only-pilot','1600000',top,
-                               'epyc9175f','1600000,2700000,'+top,rate,*extra],
-                              text=True,capture_output=True,env=dict(os.environ,CASE=case),timeout=8)
-    assert turin(rate='4179').returncode == turin(rate='4221').returncode == 0
-    assert turin('smt').returncode == 0
-    assert turin('nosmt').returncode == turin(rate='4222').returncode == turin(top='4201000').returncode == 2
-    def fixed(proc):
-        rows = [dict(kv.split('=', 1) for kv in line.split()[1:])
-                for line in proc.stderr.splitlines() if line.startswith('LATENCY_FIXED ')]
-        return {int(r['khz']): float(r['ratio']) for r in rows}
-    ok = fixed(run('ok'))
-    assert set(ok) == {1500000, 4200000} and all(abs(v - 1) < .03 for v in ok.values()), ok
-    # A rejected endpoint is still logged, and the other endpoint is measured before stopping.
-    slow = run('slow')
-    ratios = fixed(slow)
-    assert slow.returncode and 'implausible fixed ADD duration' in slow.stderr, slow.stderr
-    assert set(ratios) == {1500000, 4200000} and abs(ratios[1500000] - 3528/3024) < .03, ratios
-    assert abs(ratios[4200000] - 1) < .03 and 'LATENCY_CONTROL' not in slow.stderr, slow.stderr
+    slow=run('slow')
+    assert slow.returncode and 'inconsistent fixed ADD durations' in slow.stderr, slow.stderr
+    assert slow.stderr.count('LATENCY_FIXED ')==2 and 'LATENCY_CONTROL' not in slow.stderr
     assert run('ok', '4100000').returncode == run('ok', '1500000').returncode == 2
-    # SMT does not relax the TSC and level checks for a named profile.
-    def milan24(*extra, profile='epyc7443p'):
-        return subprocess.run([str(binary), 'latency-only-pilot', '1500000', '2850000', profile,
-                               '1500000,2200000,2850000', '2849.9', *extra],
-                              text=True, capture_output=True, env=dict(os.environ, CASE='milan24'), timeout=8)
-    assert milan24().returncode == milan24('smt').returncode == 0
-    assert milan24('nosmt').returncode == milan24('smt', 'smt').returncode == 2
-    assert milan24('smt', profile='epyc7373x').returncode == 2
-    # EPYC 9124: three ACPI levels up to its 3.0 GHz base and TSC.
-    def genoa(*extra, levels='1500000,2200000,3000000', target='3000000', tsc='2999.9', profile='epyc9124'):
-        return subprocess.run([str(binary), 'latency-only-pilot', '1500000', target, profile,
-                               levels, tsc, *extra],
-                              text=True, capture_output=True, env=dict(os.environ, CASE='genoa'), timeout=8)
-    assert genoa().returncode == 0
-    assert genoa('smt').returncode == 0
-    assert genoa('smt',profile='epyc7373x',tsc='3050').returncode == 0
-    assert genoa('invalid').returncode == genoa(tsc='3080').returncode == 2
-    assert genoa(levels='1500000,2200000,3050000', target='3050000').returncode == 2
-    assert genoa(levels='1500000,2200000,3050000', target='3050000', tsc='3049.9',
-                 profile='epyc7373x').returncode == 0
 
-    generic = base/'build/latency_acpi'
-    subprocess.run(['gcc','-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
-                    '-DFTALAT_ACPI_PMU','-I'+str(root),'-x','c','-','-o',str(generic),'-lm'],
-                   input=source,text=True,check=True)
-    def amd(levels='800000,2400000',online='0-127',case='generic'):
-        return subprocess.run([str(generic),'latency-only-pilot','800000','2400000','amd-acpi',
-                               levels,'3000',online],text=True,capture_output=True,
+    # Reproduce the runbook example at 0.5 us per sample.
+    def example(case):
+        return subprocess.run([str(binary),'latency-only-pilot','1500000','3000000','amd-acpi',
+                               '1500000,2200000,3000000','3000','0-15'],text=True,capture_output=True,
                               env=dict(os.environ,CASE=case),timeout=8)
+    demo=example('example')
+    assert demo.returncode==0 and demo.stderr.count('usable=90 hits=80')==2,demo.stderr
+    assert 'center=1120.000000 low=1102.580645 high=1138.620690' in demo.stderr
+    for row in csv.DictReader(io.StringIO(demo.stdout)):
+        assert [float(row[k]) for k in ('arrival_us','confirmed_us','end_us')]==[13.5,53.5,103.5]
+        assert row['validation_hits']=='4'
+    for case,error in [('example89','invalid latency controls'),('example79','unstable latency controls')]:
+        failed=example(case)
+        assert failed.returncode and error in failed.stderr,failed.stderr
+
+    def amd(levels='800000,2400000',online='0-127',case='generic',rate='3000',profile='amd-acpi'):
+        return subprocess.run([str(binary),'latency-only-pilot','800000','2400000',profile,
+                               levels,rate,online],text=True,capture_output=True,
+                              env=dict(os.environ,CASE=case),timeout=8)
+    assert amd(rate='99').returncode == amd(rate='10001').returncode == 2
+    assert amd(profile='epyc9175f').returncode==2
+    assert amd(levels='800000,1600000,2400000',online='0-47',rate='4222').returncode==0
     assert amd().returncode==0 and amd().stderr.count('LATENCY_PMU ')==2
     for bad in ('800000','800000,2400000,','800000,950000,2400000','800000,2000000'):
         assert amd(levels=bad).returncode==2

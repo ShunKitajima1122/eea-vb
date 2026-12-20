@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bounded EPYC sweep. Analysis only, no privileged operations."""
+"""AMD ACPI plans and legacy grid sweeps. Analysis only, no privileged operations."""
 import csv
 from itertools import groupby, permutations
 import hashlib
@@ -27,48 +27,21 @@ METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTS
            'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
 
 
-# Cores and highest non-boost request (kHz) for the two six-direction experiments.
-ACPI_PROFILES = {'epyc9175f': (16, 4200000), 'epyc7373x': (16, 3050000),
-                 'epyc7443p': (24, 2850000), 'epyc9124': (16, 3000000)}
-
-
-def acpi_levels(text, profile='epyc7373x'):
+def acpi_levels(text):
     levels = tuple(map(int, text.split(',')))
-    if profile == GENERIC:
-        if (len(levels) not in (2, 3) or any(v%1000 or not 800000 <= v < 10000000 for v in levels)
-                or any(b-a < 200000 for a,b in zip(levels,levels[1:]))):
-            raise ValueError(f'unsupported AMD frequency plan: {text}')
-        return levels
-    if (len(levels) != 3 or any(v%1000 for v in levels)
-            or not 1000000 <= levels[0] <= 2000000
-            or not 2800000 <= levels[2] <= ACPI_PROFILES[profile][1]
-            or min(levels[1]-levels[0], levels[2]-levels[1]) < 200000):
-        raise ValueError(f'unsupported {profile} frequency plan: {text}')
+    if (len(levels) not in (2, 3) or any(v%1000 or not 800000 <= v < 10000000 for v in levels)
+            or any(b-a < 200000 for a,b in zip(levels,levels[1:]))):
+        raise ValueError(f'unsupported AMD frequency plan: {text}')
     return levels
 
 
 def pairs_for(cfg):
-    model = cfg.get('cpu_profile', 'epyc9175f')
-    # Historical sweeps and early latency results had no saved profile.
-    if model == 'epyc9175f' and ('cpu_profile' not in cfg or cfg.get('method') not in LATENCY):
-        if 'levels_khz' in cfg and cfg['levels_khz'] != ','.join(map(str, DEFAULTS)):
-            raise ValueError('unexpected EPYC 9175F frequencies')
-        return PAIRS
-    if model not in (*ACPI_PROFILES, GENERIC) or cfg['method'] not in LATENCY:
-        raise ValueError('unexpected CPU profile')
-    return tuple(permutations(acpi_levels(cfg['levels_khz'], model), 2))
-
-
-def named_levels(common, profile):
-    ceiling = ACPI_PROFILES[profile][1]
-    # Exclude boost pseudo-states. Never raise a policy limit to make a run pass.
-    candidates = sorted(v for v in common if 1000000 <= v <= ceiling and v%1000==0)
-    if len(candidates)<3:
-        raise ValueError(f'need three common ACPI levels at or below {ceiling//1000} MHz: {sorted(common)}')
-    low,high = candidates[0],candidates[-1]
-    middle = min(candidates[1:-1],key=lambda v:abs(2*v-low-high))
-    text = f'{low},{middle},{high}'
-    return acpi_levels(text, profile)
+    if cfg.get('method') in LATENCY and ('levels_khz' in cfg or cfg['method']=='latency_only_v2'):
+        return tuple(permutations(acpi_levels(cfg['levels_khz']), 2))
+    # Legacy grid sweeps and early v1 archives used a fixed grid.
+    if 'levels_khz' in cfg and cfg['levels_khz'] != ','.join(map(str, DEFAULTS)):
+        raise ValueError('unexpected legacy grid')
+    return PAIRS
 
 
 def cpu_set(text):
@@ -89,7 +62,7 @@ def private_domain(root, i, text, core=None):
         return False
 
 
-def amd_profile(root, profile=GENERIC):
+def amd_profile(root):
     """Inspect the real core layout, independently of logical CPU numbering."""
     online = (root/'online').read_text().strip()
     if not online.startswith('0-') or not online[2:].isdigit() or not 2 <= int(online[2:]) < 4096:
@@ -114,9 +87,6 @@ def amd_profile(root, profile=GENERIC):
         if (p/'boost').read_text().strip() not in ('0','1'):
             raise ValueError(f'{p}: cannot verify per-policy Boost')
         table = set(map(int,(p/'scaling_available_frequencies').read_text().split()))
-        if profile != GENERIC:
-            common = table if common is None else common & table
-            continue
         low, high = (int((p/k).read_text()) for k in ('scaling_min_freq','scaling_max_freq'))
         if (p/'base_frequency').exists():
             high = min(high, int((p/'base_frequency').read_text()))
@@ -130,22 +100,13 @@ def amd_profile(root, profile=GENERIC):
     if any(topology[i]!=topology[j] for i in cores for j in cores[i]):
         raise ValueError('inconsistent SMT siblings')
     sockets = len({t[0] for t in topology})
-    if profile != GENERIC:
-        expected = ACPI_PROFILES[profile][0]
-        # Require one complete, reciprocal sibling set per physical core.
-        if (sockets != 1 or count not in (expected,2*expected)
-                or len({t[1] for t in topology}) != expected
-                or any(len(group) != count//expected for group in cores.values())):
-            raise ValueError(f'{profile} requires one socket, {expected} cores and 1 or 2 threads per core')
-        levels = named_levels(common, profile)
-    else:
-        if len(common)<2 or max(common)-min(common)<200000:
-            raise ValueError(f'need two common ACPI levels at least 200 MHz apart: {sorted(common)}')
-        low,high = min(common),max(common)
-        inner = sorted(v for v in common if low+200000<=v<=high-200000)
-        levels = [low,high]
-        if inner:
-            levels.insert(1,min(inner,key=lambda v:abs(2*v-low-high)))
+    if len(common)<2 or max(common)-min(common)<200000:
+        raise ValueError(f'need two common ACPI levels at least 200 MHz apart: {sorted(common)}')
+    low,high = min(common),max(common)
+    inner = sorted(v for v in common if low+200000<=v<=high-200000)
+    levels = [low,high]
+    if inner:
+        levels.insert(1,min(inner,key=lambda v:abs(2*v-low-high)))
     preflight(root, levels, count, groups=cores)
     digest = hashlib.sha256(repr(topology).encode()).hexdigest()
     return (','.join(map(str,levels)), count, max(map(len,cores.values())),
@@ -202,11 +163,9 @@ def verify_pilot(root, method='grid_sweep_v1'):
             if method=='latency_only_v2':
                 keys = ('fixed_wait_us','window_samples','confirmation_windows','validation_windows',
                         'required_hits','zero','timeout_us','return_timeout_us')
-                generic = s['cpu_profile']==GENERIC
-                fd = '4' if generic else 'none'
-                if (any(cfg.get(k)!=s.get(k) for k in keys)
-                        or not any(t.startswith('MEASUREMENT ') and t.endswith(' fd_cycles='+fd) for t in log)
-                        or (generic and sum(t.startswith('LATENCY_PMU ') for t in log)!=2)
+                if (s['cpu_profile']!=GENERIC or any(cfg.get(k)!=s.get(k) for k in keys)
+                        or not any(t.startswith('MEASUREMENT ') and t.endswith(' fd_cycles=4') for t in log)
+                        or sum(t.startswith('LATENCY_PMU ') for t in log)!=2
                         or f'LATENCY_COMPLETE trials=10 start_khz={start} target_khz={target}' not in log):
                     raise ValueError(f'incompatible moving-window pilot: {folder}')
             if (cfg.get('cpu_profile') != s.get('cpu_profile') or pairs_for(cfg) != pairs
@@ -224,7 +183,11 @@ def verify_pilot(root, method='grid_sweep_v1'):
 LATENCY_TRIALS = 10000
 
 
-def plan(mode, *, legacy=False, pairs=PAIRS, recorded_trials=None):
+def plan(mode, *, legacy=False, pairs=None, recorded_trials=None):
+    if pairs is None:
+        if mode not in ('grid-sweep','grid-sweep-pilot'):
+            raise ValueError('AMD plans require explicit ACPI frequency pairs')
+        pairs = PAIRS
     # Preserve single-batch 100- and 1,000-trial latency archives.
     # Only offline readers supply a recorded size. New plans always use 10,000.
     latency_n = 100 if legacy else LATENCY_TRIALS
@@ -277,10 +240,8 @@ def moving_rows(rows, folder, n, cfg):
     fields = ('trial accepted arrival_us reason baseline_hits validation_hits jitter_us '
               'return_candidate_us return_confirmed_us return_end_us return_hits '
               'candidate_us confirmed_us end_us').split()
-    limit = DURATION
-    if cfg['cpu_profile'] == GENERIC:
-        levels = acpi_levels(cfg['levels_khz'], GENERIC)
-        limit = 1000*min(80,max(40,10+(levels[-1]-levels[0]+99999)//100000))
+    levels = acpi_levels(cfg['levels_khz'])
+    limit = 1000*min(80,max(40,10+(levels[-1]-levels[0]+99999)//100000))
     if (len(rows)!=n or list(rows[0])!=fields or cfg.get('timeout_us')!=str(limit)
             or cfg.get('window_samples')!='20' or cfg.get('fixed_wait_us')!='5000'
             or cfg.get('confirmation_windows')!='5' or cfg.get('validation_windows')!='5'
@@ -562,25 +523,19 @@ def report(root):
 
 if __name__ == '__main__':
     action, arg, *options = sys.argv[1:]
-    if action in (*ACPI_PROFILES, GENERIC) and options in ([], ['--topology']):
-        result = amd_profile(Path(arg), action)
-        if options or action == GENERIC:
-            print(*result)
-        else:
-            print(result[0])
+    if action == GENERIC and options in ([], ['--topology']):
+        print(*amd_profile(Path(arg)))
         sys.exit(0)
-    if options and not ((action == 'pilot' and len(options) == 1) or
-                        (action == 'plan' and (len(options) == 1 or
-                         (len(options) == 2 and options[1] in (*ACPI_PROFILES,GENERIC))))):
+    if options and not (action in ('pilot','plan') and len(options)==1):
         sys.exit('Unexpected options')
     if action == 'preflight':
         preflight(Path(arg))
     elif action == 'pilot':
         verify_pilot(Path(arg), *options)
     elif action == 'plan':
-        if options and arg not in ('latency-only','latency-only-pilot','trace-20ms','trace-20ms-pilot'):
+        if options and arg in ('grid-sweep','grid-sweep-pilot'):
             sys.exit('Unexpected custom levels')
-        pairs = tuple(permutations(acpi_levels(*options),2)) if options else PAIRS
+        pairs = tuple(permutations(acpi_levels(*options),2)) if options else None
         for row in plan(arg, pairs=pairs):
             print(*row)
     elif action == 'batch':

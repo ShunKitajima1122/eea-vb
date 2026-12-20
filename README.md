@@ -10,7 +10,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 |---|---|
 | Intelで依存ADDのΔTSCを連続取得し、2 msの周波数変化を推定する | [PMU事前確認・100 MHz刻みの校正・TSCのみの測定（非対象800 MHz）](INTEL-TSC-ja.md) |
 | Intel 3機種で周波数要求直後の2 msに中間段があるか調べる（全非対象CPUに800 MHzを要求） | [実効周波数とΔTSCの同時観測、固定対照、方向別の図](INTEL-RESPONSE-ja.md) |
-| AMD CPU（acpi-cpufreq）で周波数要求直後から20 msの実効周波数・実行性能・CPU電源電圧（対応センサーが必要）を測る | [汎用とEPYC 4機種の共通手順。遅延測定と同じ2または6方向、全policy変更、Boost一時無効化](EPYC-20MS-ja.md) |
+| AMD CPU（acpi-cpufreq）で周波数要求直後から20 msの実効周波数・実行性能・CPU電源電圧（対応センサーが必要）を測る | [AMD共通手順。遅延測定と同じ2または6方向、全policy変更、Boost一時無効化](EPYC-20MS-ja.md) |
 | AMD CPU（acpi-cpufreq）で周波数遷移遅延を測る | [復帰確認＋5 ms＋乱数待機、20標本の移動平均。各方向10,000試行、全policyを変更しBoostを一時無効化](EPYC-LATENCY-ja.md) |
 | Xeon E-2136で1.5 ↔ 2.8 GHzの周期要求に対する追従性を測る | [高頻度要求の実験手順（PMU・短い命令列）](INTEL-PERIODIC-ja.md) |
 | 著者版を移植した測定で、単発の遷移遅延を調べる | `run_ftalat.sh`、[運用手順](OPERATIONS-ja.md) |
@@ -23,7 +23,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
-AMDの遷移遅延測定と20 ms観測ではCPU2の型番・署名とSMT相方を自動判定します。EPYC 9175F・7373X・7443P・9124には機種別の条件を、その他のAMD CPUには汎用条件を適用します。SMT設定は変更しません。読み取り専用の事前確認は全機種で共通です。
+AMDの遷移遅延測定と20 ms観測では、全CPUで共通の検査を行い、全policyの共通ACPI表から2点または3点を選びます。CPU2のSMT相方は実機から取得し、TSC増加率は実測します。SMT設定は変更しません。読み取り専用の事前確認は全機種で共通です。
 
 ```bash
 bash experiment_adapted.sh --latency-only-check
@@ -32,7 +32,7 @@ bash experiment_adapted.sh --trace-20ms-check
 
 予備・本測定では全ソケットのpolicyとBoostに影響するため、許可された専用時間帯に `--allow-global` を指定します。論理CPUごとに独立したpolicy、MSR、PMUなどの条件は各手順書を参照してください。
 
-`python3 -I -B cpu_identity.py amd-auto 2` でAMDの適用条件名だけを確認できます。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
+`python3 -I -B cpu_identity.py amd-acpi 2` でCPU2のAMDベンダーと必要な機能を検査し、識別情報を表示できます。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 

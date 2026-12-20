@@ -90,22 +90,22 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','epyc7373x','1500000,2400000,3050000'],
+    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','amd-acpi','1500000,2400000,3050000','0-15'],
                            env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
-    for profile,high,case in [('epyc9175f','4200000','20'),('epyc7373x','3050000','17'),
-                              ('epyc9124','3000000','21')]:
-        result=subprocess.run([str(binary),'trace-20ms-pilot','1500000',high,profile,
-                               '1500000,2200000,'+high,'smt'],
+    for high,case in [('4200000','20'),('3050000','17'),('3000000','21')]:
+        result=subprocess.run([str(binary),'trace-20ms-pilot','1500000',high,'amd-acpi',
+                               '1500000,2200000,'+high,'0-31'],
                               env=dict(os.environ,ADAPTED_TEST_CASE=case,TEST_BACKGROUND='1500000'),
                               stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=5)
         assert result.returncode==0,result.stderr
     def genoa_trace(levels,target):
-        return subprocess.run([str(binary),'trace-20ms',target,'1500000','epyc9124',levels],
+        return subprocess.run([str(binary),'trace-20ms',target,'1500000','amd-acpi',levels,'0-15'],
                               env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     genoa_pmu=genoa_trace('1500000,2200000,3000000','3000000')
     assert genoa_pmu.returncode==1 and 'incomplete PMU coverage' in genoa_pmu.stderr
-    assert genoa_trace('1500000,2200000,3050000','3050000').returncode==2
+    assert genoa_trace('1500000,2200000,3050000','3050000').returncode==1
+    assert genoa_trace('1500000,2200000,2350000','2350000').returncode==2
     def run(case,strategy='iqr-stable',reverse=False,background='1500000',median=False,post=False):
         directory=base/f'run-{next(ids)}';directory.mkdir()
         start,target=('1500000','2800000') if reverse else ('2800000','1500000')
@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     for start,target,direction in [('2800000','1500000','forward'),('1500000','2800000','reverse')]:
         directory=fixture_dir/('trace-20ms-'+direction)
         directory.mkdir()
-        proc=subprocess.run([str(binary),'trace-20ms',start,target,'epyc9175f','1500000,2800000,4200000'],
+        proc=subprocess.run([str(binary),'trace-20ms',start,target,'amd-acpi','1500000,2800000,4200000','0-15'],
             env=dict(os.environ,ADAPTED_TEST_CASE='14',TEST_BACKGROUND='1500000'),
             capture_output=True,text=True,timeout=10,check=True)
         assert 'TEST_REQUESTS=20' in proc.stderr and 'TRACE_COMPLETE trials=10' in proc.stderr

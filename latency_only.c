@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * AMD latency-only experiment. Generic calibration checks PMU outside trials.
+ * AMD latency-only experiment. Calibration checks PMU outside trials.
  * Reuse the ADD loop, request writer, wall clock and environment checks. */
 #define FTALAT_COMPANION_NO_MAIN
-static const char *latency_online="0-15";
+static const char *latency_online;
 #define FTALAT_ONLINE_EXPECTED latency_online
 static unsigned background_khz;
 #define FTALAT_BACKGROUND_REQUEST background_khz
-#ifdef FTALAT_ACPI_PMU
 #define FTALAT_TIMED_CYCLES 1
-#endif
 #include "settling_probe.c"
 #include "amd_acpi.h"
 
@@ -18,7 +16,7 @@ static uint64_t limit_ns=40000000ULL;
 #define MATCHES 5U
 #define GAP_NS 100000ULL
 #define BLOCK_NS 200000ULL
-static double tsc_mhz=4200;
+static double tsc_mhz;
 
 struct band { double center, low, high; };
 struct detection {
@@ -75,7 +73,6 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     request_frequency(khz);
     active_us(200000);
     verify_environment();
-#ifdef FTALAT_ACPI_PMU
     /* Independent check: actual cycles over busy thread time, with a pinned
      * event. The moving-window detector never reads the PMU. */
     uint64_t w0=now_ns(CLOCK_MONOTONIC_RAW),c0=cycles_read(),t0=now_ns(CLOCK_THREAD_CPUTIME_ID);
@@ -85,9 +82,8 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     double mhz=dt?1000.*dc/dt:0;
     fprintf(stderr,"LATENCY_PMU khz=%u measured_mhz=%.6f thread_ns=%llu wall_ns=%llu\n",
             khz,mhz,(unsigned long long)dt,(unsigned long long)wall);
-    if(dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>fmin(50.,khz*.00005))
+    if(!dt || dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>fmin(50.,khz*.00005))
         ftalat_abort("fixed PMU frequency mismatch");
-#endif
     for(unsigned i=0;i<100;i++) {
         double d=measure();
         if(d)c->means[c->count++]=d;
@@ -99,16 +95,9 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     /* Record the core cycles implied by the requested frequency before any
      * plausibility decision, so a rejected endpoint still leaves its value. */
     double cycles=d*(khz/1000.)/tsc_mhz;
-    fprintf(stderr,"LATENCY_FIXED khz=%u median_ticks=%.6f usable=%u tsc_mhz=%.9f cycles=%.3f expected_cycles=1080 ratio=%.6f min=%.6f max=%.6f\n",
-            khz,d,c->count,tsc_mhz,cycles,cycles/1080.,c->means[0],c->means[c->count-1]);
+    fprintf(stderr,"LATENCY_FIXED khz=%u median_ticks=%.6f usable=%u tsc_mhz=%.9f cycles=%.3f min=%.6f max=%.6f\n",
+            khz,d,c->count,tsc_mhz,cycles,c->means[0],c->means[c->count-1]);
     return d;
-}
-
-/* Independent plausibility guard for this 1024-ADD sequence at the selected TSC rate.
- * Stable values at a wrong endpoint must not define their own good band.
- * Checked after both endpoints are logged. */
-static int plausible(unsigned khz,double d) {
-    return fabs(d*(khz/1000.)/(1080.*tsc_mhz)-1)<=.05;
 }
 
 static struct band make_band(unsigned khz,double d,double slope,const struct fixed *c) {
@@ -210,8 +199,6 @@ static unsigned endpoint(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(argc!=7 && argc!=8)return 2;
-#ifdef FTALAT_ACPI_PMU
     if(argc!=8 || strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[7],levels))return 2;
     latency_online=argv[7];
     char *end;
@@ -221,27 +208,6 @@ int main(int argc,char **argv) {
     unsigned spread=(levels[2]?levels[2]:levels[1])-levels[0];
     unsigned ms=10+(spread+99999)/100000;
     if(ms>40)limit_ns=(ms>80?80:ms)*1000000ULL;
-#else
-    {
-        int p24=!strcmp(argv[4],"epyc7443p"),g16=!strcmp(argv[4],"epyc9124");
-        int f16=!strcmp(argv[4],"epyc9175f");
-        if(!p24 && !g16 && !f16 && strcmp(argv[4],"epyc7373x"))return 2;
-        latency_online=epyc_online(p24,argc==8?argv[7]:NULL);
-        if(!latency_online)return 2;
-        unsigned base=f16?4200:p24?2850:g16?3000:3050;
-        char tail;
-        if(sscanf(argv[5],"%7u,%7u,%7u%c",&levels[0],&levels[1],&levels[2],&tail)!=3 ||
-           levels[0]<1000000 || levels[0]>2000000 || levels[2]<2800000 || levels[2]>base*1000U ||
-           levels[1]<levels[0]+200000 || levels[2]<levels[1]+200000 ||
-           levels[0]%1000 || levels[1]%1000 || levels[2]%1000)return 2;
-        char *end;
-        double measured=strtod(argv[6],&end);
-        double tolerance=f16?21.:base*.02;
-        if(*end || !isfinite(measured) || fabs(measured-base)>tolerance)return 2;
-        background_khz=levels[0];
-        if(!f16)tsc_mhz=measured;
-    }
-#endif
     unsigned n=!strcmp(argv[1],"latency-only-pilot")?10:!strcmp(argv[1],"latency-only")?MAX_TRIALS:0;
     unsigned start=endpoint(argv[2]),target=endpoint(argv[3]);
     if(!n || !start || !target || start==target)return 2;
@@ -256,11 +222,8 @@ int main(int argc,char **argv) {
     struct fixed ctrl[2]={0};
     double dl=latency_calibrate(low,&ctrl[0]);
     double dh=latency_calibrate(high,&ctrl[1]);
-#ifdef FTALAT_ACPI_PMU
     if(fabs(dl*low/(dh*high)-1)>.05)ftalat_abort("inconsistent fixed ADD durations");
-#else
-    if(!plausible(low,dl) || !plausible(high,dh))ftalat_abort("implausible fixed ADD duration");
-#endif
+    /* dl and dh are medians of valid block means. Frequencies are in MHz. */
     double slope=(dl-dh)/(1000./low-1000./high);
     if(slope<=0)ftalat_abort("invalid endpoint order");
     struct band l=make_band(low,dl,slope,&ctrl[0]);

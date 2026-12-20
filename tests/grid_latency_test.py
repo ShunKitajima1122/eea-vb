@@ -53,10 +53,10 @@ class GridTest(unittest.TestCase):
             (folder/'settings.txt').write_text(
                 'method=amd_trace_v3\ntrace_us=30000\nstrategy=trace-30ms-pilot\ntrials=2\n'
                 'tsc_ticks_per_ns=3\nlevels_khz=1500000,3000000\nstart_khz=1500000\ntarget_khz=3000000\n')
-            # D(f) = 40 + 3240000/f. Both checks are exactly at the 50 MHz limit.
+            # D(f) = 40 + 3240000/f. Both checks are exactly at the 75 MHz limit.
             calibration = folder/'trace-calibration.csv'
             calibration.write_text('khz,center_ticks,check_ticks,usable,pmu_mhz,estimated_mhz,error_mhz\n'
-                                   '1500000,2200,2200,90,1550,1500,50\n3000000,1120,1120,99,2950,3000,50\n')
+                                   '1500000,2200,2200,90,1575,1500,75\n3000000,1120,1120,99,2925,3000,75\n')
             with (folder/'probe.csv').open('w') as stream:
                 w = csv.writer(stream)
                 w.writerow('trial block write_begin_ns write_done_ns begin_ns end_ns'.split()+
@@ -74,7 +74,7 @@ class GridTest(unittest.TestCase):
             quality = plot['matched_quality'](rows[:305],1500,3000,30000,'estimated_mhz')
             self.assertEqual((quality['quality_ok'],quality['tail_blocks'],quality['coverage_fraction']),(1,20,1))
             plot['validate_trace'](folder)
-            calibration.write_text(calibration.read_text().replace('1550,1500,50','1551,1500,51'))
+            calibration.write_text(calibration.read_text().replace('1575,1500,75','1576,1500,76'))
             with self.assertRaisesRegex(ValueError,'cross-check failed'):
                 plot['validate_trace'](folder)
 

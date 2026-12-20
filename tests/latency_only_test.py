@@ -31,7 +31,10 @@ static void active_us(unsigned us){
     if(requests>2)assert(us>=5000 && us<6000);
     clock_ns+=us*1000ULL;
 }
-static uint64_t cycles_read(void){return clock_ns*khz/1000000*(!strcmp(scenario,"pmubad")?2:1);}
+static uint64_t cycles_read(void){
+    unsigned offset=!strcmp(scenario,"plus75")?75000:!strcmp(scenario,"plus76")?76000:0;
+    return clock_ns*(khz+offset)/1000000*(!strcmp(scenario,"pmubad")?2:1);
+}
 static uint64_t now_ns(clockid_t id){assert(id==CLOCK_MONOTONIC_RAW || id==CLOCK_THREAD_CPUTIME_ID);return clock_ns;}
 static uint64_t request_frequency(unsigned f){requests++;khz=f;count=0;return clock_ns+=2000;}
 static unsigned long loop(void){
@@ -91,6 +94,8 @@ def build_and_check(root, base):
                                'amd-acpi', '1500000,2800000,4200000', '4199.99', '0-15'],
                               text=True, capture_output=True, env=dict(os.environ, CASE=case), timeout=8)
 
+    assert run('plus75').returncode==0
+    assert 'fixed PMU frequency mismatch' in run('plus76').stderr
     for case, expected in [('ok', 1010), ('irregular', 1010), ('constant', 10), ('noisy', 1015.5), ('gap', 1335.5), ('four',1010),
                            ('return_timeout', None), ('return_validation', None),
                            ('baseline', None), ('timeout', None), ('validation', None)]:
@@ -139,6 +144,8 @@ def build_and_check(root, base):
     assert amd(rate='99').returncode == amd(rate='10001').returncode == 2
     assert amd(profile='epyc9175f').returncode==2
     assert amd(levels='800000,1600000,2400000',online='0-47',rate='4222').returncode==0
+    # At 800 MHz the 5% cap still limits the error to 40 MHz.
+    assert 'fixed PMU frequency mismatch' in amd(case='plus75').stderr
     assert amd().returncode==0 and amd().stderr.count('LATENCY_PMU ')==2
     for bad in ('800000','800000,2400000,','800000,950000,2400000','800000,2000000'):
         assert amd(levels=bad).returncode==2

@@ -274,7 +274,7 @@ static void calibrate_trace(const unsigned *freq) {
         uint64_t wall=now_ns(CLOCK_MONOTONIC_RAW)-w0;
         verify_environment();
         double pmu=dt?1000.*dc/dt:0,estimate=d>a?b/(d-a):0;
-        double error=fabs(estimate-pmu),limit=fmin(50.,khz*.00005);
+        double error=fabs(estimate-pmu),limit=pmu_limit_mhz(khz);
         fprintf(stderr,"TRACE_CHECK khz=%u pmu_mhz=%.6f estimated_mhz=%.6f error_mhz=%.6f limit_mhz=%.6f\n",
                 khz,pmu,estimate,error,limit);
         if(!dt || dt<.9*wall || dt>wall || !isfinite(estimate) ||

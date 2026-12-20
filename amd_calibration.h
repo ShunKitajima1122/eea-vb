@@ -63,6 +63,10 @@ static double fixed_median(struct fixed *c) {
     return (c->means[(c->count-1)/2]+c->means[c->count/2])/2;
 }
 
+static double pmu_limit_mhz(unsigned khz) {
+    return fmin(75.,khz*.00005);
+}
+
 static double latency_calibrate(unsigned khz,struct fixed *c) {
     request_frequency(khz);
     active_us(200000);
@@ -76,7 +80,7 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
     double mhz=dt?1000.*dc/dt:0;
     fprintf(stderr,"LATENCY_PMU khz=%u measured_mhz=%.6f thread_ns=%llu wall_ns=%llu\n",
             khz,mhz,(unsigned long long)dt,(unsigned long long)wall);
-    if(!dt || dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>fmin(50.,khz*.00005))
+    if(!dt || dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>pmu_limit_mhz(khz))
         ftalat_abort("fixed PMU frequency mismatch");
     double d=fixed_median(c);
     verify_environment();

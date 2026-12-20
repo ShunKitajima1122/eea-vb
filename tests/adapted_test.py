@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
             assert result.returncode==1 and 'trace frequency cross-check failed' in result.stderr
         else:
             assert result.returncode==0,result.stderr
+            assert result.stderr.count('limit_mhz=75.000000')==2
     def genoa_trace(levels,target):
         return subprocess.run([str(binary),'trace-30ms',target,'1500000','amd-acpi',levels,'0-15','4200',str(base/f'check-{next(ids)}.csv')],
                               env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)

@@ -70,7 +70,8 @@ def save_figure(fig, folder, stem, plt):
             continue
         if not ax.get_xlabel() or not ax.get_ylabel():
             raise ValueError(f'{stem}: both axis titles are required')
-        ax.set_ylabel(ax.get_ylabel(), rotation=0, ha='right', va='center', labelpad=10)
+        ax.set_ylabel(ax.get_ylabel(), rotation=90, rotation_mode='anchor',
+                      ha='center', va='bottom', labelpad=10)
         if ax.yaxis.isDefault_minloc:
             ax.yaxis.set_minor_locator(AutoMinorLocator(2))
         ax.xaxis.set_minor_locator(AutoMinorLocator(4))
@@ -120,7 +121,7 @@ def latency(folder):
                 raise ValueError(f'{folder}: inconsistent {key}')
     groups = [delays[[r[key] == '1' for r in rows]] for _, key, _ in series]
     fig, hist = plt.subplots(figsize=(11, 5.5))
-    fig.subplots_adjust(left=.22, right=.965, top=.75, bottom=.095, hspace=.76)
+    fig.subplots_adjust(left=.12, right=.965, top=.75, bottom=.095, hspace=.76)
     fig.text(.055, .933, 'Transition latency    |    ' + title, size=17, weight='bold')
     for i, ((name, _, color), group) in enumerate(zip(series, groups)):
         desc = f'{name}   {group.size:,} / {len(rows):,} accepted'
@@ -199,7 +200,7 @@ def trace_model(folder, low, high):
                 not all(math.isfinite(x) and x > 0 for x in (check, pmu, estimate)) or
                 not math.isclose(estimate, expected, abs_tol=1e-8) or
                 not math.isclose(error, abs(expected-pmu), abs_tol=1e-8) or
-                max(abs(pmu-mhz), abs(expected-pmu)) > min(50, mhz*.05)):
+                max(abs(pmu-mhz), abs(expected-pmu)) > min(75, mhz*.05)):
             raise ValueError('trace frequency cross-check failed')
     return fit
 

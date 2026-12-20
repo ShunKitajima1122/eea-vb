@@ -20,8 +20,8 @@ def inspect(fig, folder, stem, plt):
         charts[stem] = ax
     save(fig, folder, stem, plt)
     assert ax.get_xlabel() and '(' in ax.get_ylabel()
-    assert ax.yaxis.label.get_rotation() == 0
-    assert ax.yaxis.label.get_horizontalalignment() == 'right'
+    assert ax.yaxis.label.get_rotation() == 90
+    assert ax.yaxis.label.get_horizontalalignment() == 'center'
     assert ax.yaxis.get_label_position() == 'left'
 
 

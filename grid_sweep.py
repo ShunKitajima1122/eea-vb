@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""AMD ACPI plans and legacy grid sweeps. Analysis only, no privileged operations."""
+"""AMD ACPI plans, Intel measured levels and legacy grid sweeps. Analysis only, no privileged operations."""
 import csv
 from itertools import groupby, permutations
 import hashlib
@@ -19,7 +19,7 @@ DEFAULTS = (1500000, 2800000, 4200000)
 PAIRS = tuple(permutations(DEFAULTS, 2))
 DURATION = 40000
 GENERIC = 'amd-acpi'
-LATENCY = ('latency_only_v1', 'latency_only_v2')
+LATENCY = ('latency_only_v1', 'latency_only_v2', 'intel_latency_v1')
 BIN = 100
 HISTOGRAM_US = 25
 METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
@@ -36,7 +36,17 @@ def acpi_levels(text):
     return levels
 
 
+def intel_levels(text):
+    levels = tuple(map(int, text.split(',')))
+    if (len(levels)!=3 or not 100000 < levels[0] < levels[-1] < 10000000
+            or any(b-a <= 100000 for a,b in zip(levels, levels[1:]))):
+        raise ValueError('need three distinct measured Intel levels with disjoint bands')
+    return levels
+
+
 def pairs_for(cfg):
+    if cfg.get('method') == 'intel_latency_v1':
+        return tuple(permutations(intel_levels(cfg['levels_khz']), 2))
     if cfg.get('method') in LATENCY and ('levels_khz' in cfg or cfg['method']=='latency_only_v2'):
         return tuple(permutations(acpi_levels(cfg['levels_khz']), 2))
     # Legacy grid sweeps and early v1 archives used a fixed grid.
@@ -209,8 +219,12 @@ def plan(mode, *, legacy=False, pairs=None, recorded_trials=None):
             yield batch, start, target, n
 
 
+def mhz(khz):
+    return khz//1000 if khz%1000 == 0 else khz/1000
+
+
 def name(start, target):
-    return f'{start//1000}-to-{target//1000}'
+    return f'{mhz(start)}-to-{mhz(target)}'
 
 
 def read_rows(file):
@@ -241,7 +255,8 @@ def moving_rows(rows, folder, n, cfg):
     fields = ('trial accepted arrival_us reason baseline_hits validation_hits jitter_us '
               'return_candidate_us return_confirmed_us return_end_us return_hits '
               'candidate_us confirmed_us end_us').split()
-    levels = acpi_levels(cfg['levels_khz'])
+    parse = intel_levels if cfg.get('method') == 'intel_latency_v1' else acpi_levels
+    levels = parse(cfg['levels_khz'])
     limit = 1000*min(80,max(40,10+(levels[-1]-levels[0]+99999)//100000))
     if (len(rows)!=n or list(rows[0])!=fields or cfg.get('timeout_us')!=str(limit)
             or cfg.get('window_samples')!='20' or cfg.get('fixed_wait_us')!='5000'
@@ -278,7 +293,7 @@ def moving_rows(rows, folder, n, cfg):
 def latency_rows(folder, n):
     rows = read_rows(folder/'latency.csv')
     cfg = settings(folder)
-    if cfg.get('method') == 'latency_only_v2':
+    if cfg.get('method') in ('latency_only_v2','intel_latency_v1'):
         return moving_rows(rows, folder, n, cfg)
     if len(rows) != n or list(rows[0]) != ['trial','accepted','arrival_us','reason','baseline_hits','validation_hits']:
         raise ValueError(f'{folder}: incomplete latency batch')
@@ -395,13 +410,13 @@ def histogram_limits(groups, np):
 
 def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None):
     dest.mkdir(exist_ok=True)
-    title = f'{start//1000} → {target//1000} MHz'
+    title = f'{mhz(start)} → {mhz(target)} MHz'
     if not latency:
         write_csv(dest/'grid-trials.csv', trials)
     kept = [t for t in trials if int(t['accepted'])]
     times = np.array([float(t['arrival_us']) for t in kept])
-    diff = abs(target-start)//1000
-    summary = dict(start_mhz=start//1000, target_mhz=target//1000,
+    diff = mhz(abs(target-start))
+    summary = dict(start_mhz=mhz(start), target_mhz=mhz(target),
                    direction='up' if target > start else 'down', difference_mhz=diff,
                    steps=(diff//100 if diff%100==0 else diff/100), attempted=len(trials), accepted=len(kept))
     for key, p in [('min', 0), ('p05', 5), ('median', 50), ('p95', 95), ('p99', 99), ('max', 100)]:
@@ -524,7 +539,7 @@ def report(root):
             batches.append(load_bins(path, n, batch, np))
         summaries.append(condition(dest, start, target, trials, plt, np, latency=latency, hist=hist))
         if not latency:
-            draw_series(dest, f'{start//1000} → {target//1000} MHz', np.concatenate(batches), plt, np)
+            draw_series(dest, f'{mhz(start)} → {mhz(target)} MHz', np.concatenate(batches), plt, np)
     write_csv(root/'difference-summary.csv', summaries)
     relationship(root, summaries, plt, np)
 

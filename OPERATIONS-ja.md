@@ -1,5 +1,7 @@
 # 実行と復元の手順
 
+Intel の `intel_cpufreq` を使う周波数要求遅延測定と 30 ms 周波数測定は [専用の実行・復元手順](INTEL-TRANSITIONS-ja.md) を参照してください。
+
 対象：EPYC 9175F、CPU2、acpi-cpufreq、SMTをUEFIで無効にした構成。ヘルパーの先頭行は `ftalat-privsep-3-background` 。既存のv3ヘルパーが今回のビルドと一致すれば、v9での再インストールは不要。
 
 ## 1. 実験時間と初期状態

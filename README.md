@@ -8,6 +8,8 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 | 目的 | 入口・手順 |
 |---|---|
+| Intel（ `intel_cpufreq` ）の実測 3 点で周波数要求遅延を測る | [6 方向・各 10,000 試行の手順](INTEL-TRANSITIONS-ja.md#4-周波数要求遅延測定) |
+| Intel（ `intel_cpufreq` ）の実測 3 点で要求から 30 ms の推定周波数を記録する | [6 方向・各 10 試行と電圧の取得手順](INTEL-TRANSITIONS-ja.md#5-30-ms-周波数測定) |
 | Intelで依存ADDのΔTSCを連続取得し、2 msの周波数変化を推定する | [PMU事前確認・100 MHz刻みの校正・TSCのみの測定（非対象800 MHz）](INTEL-TSC-ja.md) |
 | Intel 3機種で周波数要求直後の2 msに中間段があるか調べる（全非対象CPUに800 MHzを要求） | [実効周波数とΔTSCの同時観測、固定対照、方向別の図](INTEL-RESPONSE-ja.md) |
 | AMD CPU（acpi-cpufreq）で周波数要求直後から30 msの推定周波数・実行性能・CPU電源電圧（対応センサーが必要）を測る | [AMD共通手順。遅延測定と同じ2または6方向、全policy変更、Boost一時無効化](EPYC-30MS-ja.md) |
@@ -23,6 +25,8 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
+Intel の [周波数要求遅延測定と 30 ms 測定](INTEL-TRANSITIONS-ja.md) は `python3 -I -B experiment_intel_transitions.py --check` で読み取り専用の確認を行います。CPU2 の policy の許可範囲内で実効周波数を確認し、最小・中点付近・最大の要求値を選びます。機種の指定は不要です。
+
 AMDの遷移遅延測定と30 ms観測では、全CPUで共通の検査を行い、全policyの共通ACPI表から2点または3点を選びます。CPU2のSMT相方は実機から取得し、TSC増加率は実測します。SMT設定は変更しません。読み取り専用の事前確認は全機種で共通です。
 
 ```bash
@@ -32,7 +36,7 @@ bash experiment_adapted.sh --trace-30ms-check
 
 予備・本測定では全ソケットのpolicyとBoostに影響するため、許可された専用時間帯に `--allow-global` を指定します。論理CPUごとに独立したpolicy、MSR、PMUなどの条件は各手順書を参照してください。
 
-`python3 -I -B cpu_identity.py amd-acpi 2` でCPU2のAMDベンダーと必要な機能を検査し、識別情報を表示できます。Intel向けは `e2136` 、 `gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
+`python3 -I -B cpu_identity.py amd-acpi 2` でCPU2のAMDベンダーと必要な機能を検査し、識別情報を表示できます。旧来のIntel実験では `e2136` 、 `gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 

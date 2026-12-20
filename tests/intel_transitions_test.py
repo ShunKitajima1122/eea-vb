@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Intel transition integration with simulated sysfs, clocks, FD 3/4 and guardian."""
+import csv
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from unittest import TestCase
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+api = runpy.run_path(str(ROOT/'experiment_intel_transitions.py'))['main'].__globals__
+raises = TestCase().assertRaises
+real_run = subprocess.run
+
+FAKES = r"""
+static uint64_t ns;
+#define sync_rdtsc1(x) do { (x)=ns*3; } while(0)
+#define sync_rdtsc2(x) sync_rdtsc1(x)
+static int released;
+static unsigned current;
+static uint64_t now_ns(clockid_t clock) {
+    if(released && clock!=CLOCK_MONOTONIC_RAW)abort();
+    return ns+=100;
+}
+static uint64_t cycles_read(void) {
+    if(released)abort();
+    unsigned effective=current;
+    if(current<400000 || current>2801000 || current==1600500)effective+=150000;
+    return ns*effective/1000000;
+}
+static int release_counter(int fd){if(fd!=4 || released)abort();released=1;return 0;}
+static unsigned long loop(void) {
+    unsigned long ticks=3240000000UL/current;
+    ns+=ticks/3;
+    return ticks;
+}
+static void active_us(unsigned us){ns+=us*1000ULL;}
+static void active_until(uint64_t deadline){ns=deadline;}
+void ftalat_abort(const char *msg){fprintf(stderr,"%s\n",msg);exit(1);}
+void ftalat_port_init(unsigned c){
+    fprintf(stderr,"MEASUREMENT uid=1000 euid=1000 cpu=%u scheduler=0 priority=0 fd_frequency=3 fd_cycles=4\n",c);
+}
+void pinCPU(int c){if(c!=2)abort();}
+void setFreq(unsigned c,unsigned khz){if(c!=2)abort();current=khz;ns+=2000;}
+void waitCurFreq(unsigned c,unsigned khz){(void)c;(void)khz;abort();}
+char openFreqSetterFiles(void){return 0;}
+void closeFreqSetterFiles(void){}
+"""
+
+
+def build(path):
+    core = (ROOT/'settling_probe.c').read_text().replace('#include "patched/loop.h"','')
+    core = core[:core.index('static uint64_t now_ns(')]+FAKES+core[core.index('static struct row *new_row'):]
+    core = core.replace('sched_getcpu()!=2','0').replace('/sys/devices/system/cpu/',str(path/'sys')+'/')
+    for name,src in [('intel_scan','intel_scan.c'),('intel_latency','latency_only.c'),('intel_trace30','adapted_ftalat.c')]:
+        text = (ROOT/src).read_text().replace('#include "settling_probe.c"',core)
+        text = text.replace('if(close(4))','if(release_counter(4))')
+        real_run(['gcc','-DFTALAT_INTEL_TRANSITIONS','-DFTALAT_WALL_SECONDS=210','-std=gnu11',
+                  '-O2','-Wall','-Werror','-Wno-unused-function','-Wno-unused-variable',
+                  '-I'+str(ROOT),'-x','c','-','-lm','-o',str(path/name)],input=text,text=True,check=True)
+    tool = path/'tsc_calibrate'
+    tool.write_text('#!/bin/sh\necho tsc_ticks_per_us=3000 >&2\n')
+    tool.chmod(0o700)
+
+
+def fixture(base):
+    sysroot = base/'sys'
+    sysroot.mkdir()
+    (sysroot/'online').write_text('0-3')
+    for i in range(4):
+        p = sysroot/f'cpufreq/policy{i}'
+        p.mkdir(parents=True)
+        for k,v in dict(scaling_driver='intel_cpufreq',scaling_governor='schedutil',
+                        scaling_available_governors='userspace schedutil',scaling_setspeed='<unsupported>',related_cpus=i,affected_cpus=i,
+                        cpuinfo_min_freq=398000,cpuinfo_max_freq=2803000,scaling_min_freq=399000,
+                        scaling_max_freq=2802000).items():
+            (p/k).write_text(str(v))
+    for i in (2,3):
+        (sysroot/f'cpu{i}/topology').mkdir(parents=True)
+        (sysroot/f'cpu{i}/topology/thread_siblings_list').write_text('2,3')
+    (sysroot/'cpu2/cpufreq').symlink_to(sysroot/'cpufreq/policy2')
+    return sysroot
+
+
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp)
+    root = fixture(base)
+    build(base)
+    policy = root/'cpu2/cpufreq'
+    scan = base/'scan'
+    invoked = []
+    restoration_error = 0
+
+    def command(cmd, **kw):
+        if cmd[0]=='sudo':
+            assert cmd==['sudo','-v']
+            return
+        if 'sudo' not in cmd:
+            assert cmd[0] in ('sha256sum','bash',str(base/'tsc_calibrate'))
+            return real_run(cmd,**kw)
+        child = cmd[cmd.index('--',cmd.index('--watch-pid'))+1:]
+        assert Path(child[0]).parent==base and '--cycles-times' in cmd and '--boost-off-all' not in cmd
+        assert cmd[cmd.index('--scope')+1]=='policy'
+        invoked.append(child[0])
+        log = kw['stderr']
+        log.write(b'CONTROLLER cpu=0\nSCHEDULING requested_rt_priority=0\nPOLICY id=2 baseline=399000\n')
+        log.flush()
+        (policy/'scaling_governor').write_text('userspace')
+        result = real_run(child,timeout=15,**kw)
+        (policy/'scaling_governor').write_text('schedutil')
+        log.write(f'HELPER_RESTORATION errors={restoration_error} child_status={result.returncode}\n'.encode())
+        if result.returncode:
+            raise AssertionError(Path(log.name).read_text())
+        return result
+
+    def run(*args):
+        with patch.object(sys,'argv',['intel',*map(str,args)]):
+            api['main']()
+
+    identity = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify']
+    record = ('processor : 2\nvendor_id : GenuineIntel\nmodel name : Intel test CPU\n'
+              'cpu family : 6\nmodel : 230\nflags : lm constant_tsc nonstop_tsc rdtscp\n')
+    with raises(ValueError):
+        identity(2,'intel-transition',record.replace('GenuineIntel','AuthenticAMD'))
+    info = identity(2,'intel-transition',record)
+    api.update(SYS=root,BUILD=base,HELPER=base/'intel_scan')
+    api['common']['verify_helper'] = lambda build: None
+    api['voltage']['HWMON'] = base/'no-hwmon'
+    load_script = runpy.run_path
+    def scripts(name,*a,**kw):
+        if name.endswith('cpu_identity.py'):
+            return {'identify':lambda cpu,profile:info}
+        return load_script(name,*a,**kw)
+
+    with patch.object(runpy,'run_path',scripts),patch.object(subprocess,'run',command), \
+            patch.object(os,'sched_getaffinity',return_value={0,2,3}),patch.object(os,'geteuid',return_value=1000):
+        run('--check')
+        run('--check','--allow-all-policies')
+        for wrong in ('intel_pstate','acpi-cpufreq'):
+            (policy/'scaling_driver').write_text(wrong)
+            with raises(ValueError):run('--discover',scan)
+        (policy/'scaling_driver').write_text('intel_cpufreq')
+        with patch.object(os,'sched_getaffinity',return_value={2,3}),raises(ValueError):run('--check')
+        table = policy/'scaling_available_frequencies'
+        table.write_text('2803000 2801000 1600500 400000 398000')
+        assert api['candidates'](api['policy_config'](policy))==[400000,1600500,2801000]
+        table.unlink()
+        with raises(ValueError):run('--check','--mode','30ms','--voltage','required')
+        assert not invoked
+        assert api['middle']([800000,1500000,1600000,2300000],800000,2300000,True)==[1500000,1600000]
+        with raises(ValueError):api['middle']([800000,2300000],800000,2300000,True)
+        run('--discover',scan)
+        assert api['load'](scan/'levels.json')['levels_khz']==[400000,1600000,2801000]
+        run('--check','--compare-before',scan/'low/before.json','--levels',scan)
+        (policy/'scaling_max_freq').write_text('2801000')
+        with raises(ValueError):run('--check','--compare-before',scan/'low/before.json')
+        with raises(ValueError):run('--levels',scan,'--mode','latency','--pilot',base/'different')
+        (policy/'scaling_max_freq').write_text('2802000')
+        assert len(invoked)==3
+        for mode in ('latency','30ms'):
+            pilot,main = base/(mode+'pilot'),base/(mode+'main')
+            args = ['--mode',mode,'--levels',scan]
+            run(*args,'--pilot',pilot)
+            run(*args,'--run',pilot,main)
+            assert api['load'](main/'status.json')['complete']
+            if mode=='latency':
+                with (main/'difference-summary.csv').open() as f:
+                    rows = list(csv.DictReader(f))
+                assert len(rows)==6 and all(r['accepted']=='10000' for r in rows)
+            else:
+                plots = list(main.glob('*/trace-frequency.svg'))
+                assert len(plots)==6 and all('Intel' in p.read_text() for p in plots)
+            calls = len(invoked)
+            (pilot/'plan.txt').write_text('corrupt\n')
+            with raises(ValueError):run(*args,'--run',pilot,base/'blocked')
+            assert len(invoked)==calls
+        (scan/'low/scan.csv').write_text('invalid\n')
+        with raises(ValueError):run('--levels',scan,'--mode','latency','--pilot',base/'invalid')
+        assert len(invoked)==27
+        restoration_error = 1
+        with raises(ValueError):run('--discover',base/'not-restored')
+        assert len(invoked)==28 and not (base/'not-restored/high').exists()
+print('PASS: Intel driver, empirical limits, midpoint fallback, six directions, plots and pilot checks')

@@ -96,6 +96,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with raw.open('a') as v:
         csv.writer(v).writerows([[zero+29998000,zero+30000000,975,''],[zero+30001000,zero+30002000,976,'']])
     assert [r['millivolts'] for r in analyze(folder,write=False)]==[800,900,950,990,990]*2+[975]
+    (folder/'settings.txt').write_text('method=intel_trace_v1\ntrace_us=30000\n')
+    assert [r['millivolts'] for r in analyze(folder,write=False)]==[800,900,950,990,990]*2+[975]
     raw.write_text(','.join(api['RAW'])+'\n1000000100,1000000300,,OSError\n')
     with raises(ValueError):
         analyze(folder)

@@ -140,6 +140,25 @@ static int read_word(const char *path,char *value,size_t n) {
     if(!ok)return -1;
     value[strcspn(value,"\r\n")]=0;return 0;
 }
+#ifdef FTALAT_INTEL_TRANSITIONS
+/* Intel passive mode has no AMD Boost interface. The governor can report
+ * a rounded P-state, so the independent PMU check determines tracking. */
+static void verify_environment(void) {
+    char value[16384];
+    const char *base="/sys/devices/system/cpu/cpu2/cpufreq/";
+    const char *attrs[]={"scaling_driver","scaling_governor","affected_cpus","related_cpus"};
+    const char *expected[]={"intel_cpufreq","userspace","2","2"};
+    if(cpu!=2 || sched_getcpu()!=2 || !FTALAT_ONLINE_EXPECTED ||
+       read_word("/sys/devices/system/cpu/online",value,sizeof(value)) ||
+       strcmp(value,FTALAT_ONLINE_EXPECTED))ftalat_abort("Intel CPU or topology changed");
+    for(unsigned i=0;i<4;i++){
+        char path[256];
+        snprintf(path,sizeof(path),"%s%s",base,attrs[i]);
+        if(read_word(path,value,sizeof(value)) || strcmp(value,expected[i]))
+            ftalat_abort("Intel target driver, governor or policy changed");
+    }
+}
+#else
 static void verify_environment(void) {
     char value[128],path[512];glob_t g={0};
     if(read_word("/sys/devices/system/cpu/cpufreq/boost",value,sizeof(value)) || strcmp(value,"0"))
@@ -190,6 +209,7 @@ static void verify_environment(void) {
 #endif
     if(sched_getcpu()!=(int)cpu)ftalat_abort("diagnostic CPU affinity changed");
 }
+#endif
 static void finish_reference(struct row *r,struct reference *ref,unsigned khz) {
     summarize(r,NULL,CAL_N);ref->khz=khz;ref->mean=r->mean;ref->sd=r->sd;
     ref->low=r->low;ref->high=r->high;

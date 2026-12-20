@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * AMD latency-only experiment. Calibration checks PMU outside trials.
+ * AMD and Intel latency-only experiment. Calibration checks PMU outside trials.
  * Reuse the ADD loop, request writer, wall clock and environment checks. */
 #define FTALAT_COMPANION_NO_MAIN
 static const char *latency_online;
@@ -8,7 +8,11 @@ static unsigned background_khz;
 #define FTALAT_BACKGROUND_REQUEST background_khz
 #define FTALAT_TIMED_CYCLES 1
 #include "settling_probe.c"
+#ifdef FTALAT_INTEL_TRANSITIONS
+#include "intel_levels.h"
+#else
 #include "amd_acpi.h"
+#endif
 
 #define MAX_TRIALS 10000
 static uint64_t limit_ns=40000000ULL;
@@ -115,7 +119,11 @@ static unsigned endpoint(const char *arg) {
 }
 
 int main(int argc,char **argv) {
+#ifdef FTALAT_INTEL_TRANSITIONS
+    if(argc!=8 || strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
+#else
     if(argc!=8 || strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[7],levels))return 2;
+#endif
     latency_online=argv[7];
     char *end;
     tsc_mhz=strtod(argv[6],&end);
@@ -134,9 +142,15 @@ int main(int argc,char **argv) {
     pinCPU(cpu);
     if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
         ftalat_abort("expected normal scheduling and delegated CPU2");
+#ifdef FTALAT_INTEL_TRANSITIONS
+    verify_environment();
+#endif
     unsigned low=start<target?start:target,high=start<target?target:start;
     struct band l,h;
     calibrate_pair(low,high,&l,&h);
+#ifdef FTALAT_INTEL_TRANSITIONS
+    if(close(4))ftalat_abort("cannot release calibration PMU event");
+#endif
     static struct result results[MAX_TRIALS];
     unsigned long x=123456789,y=362436069,z=521288629;
     for(unsigned i=0;i<n;i++) {

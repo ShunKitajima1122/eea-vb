@@ -1,9 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Shared fixed-frequency controls for AMD latency and request traces. */
+ * Shared fixed-frequency controls for AMD and Intel latency and request traces. */
 #ifndef AMD_CALIBRATION_H
 #define AMD_CALIBRATION_H
 
 #define BLOCK_NS 200000ULL
+#ifdef FTALAT_INTEL_TRANSITIONS
+/* 100 dependent ADD sequences alone can exceed 200 us below 512 MHz. */
+static uint64_t control_block_ns=BLOCK_NS;
+#else
+#define control_block_ns BLOCK_NS
+#endif
 static double tsc_mhz;
 
 struct band { double center, low, high; };
@@ -47,7 +53,7 @@ static double measure(void) {
     unsigned long v[BLOCK_N];
     uint64_t start,end;
     record_ticks(v,&start,&end);
-    if(end<=start || end-start>BLOCK_NS)return 0;
+    if(end<=start || end-start>control_block_ns)return 0;
     return trimmed(v);
 }
 
@@ -105,6 +111,9 @@ static struct band make_band(unsigned khz,double d,double slope,const struct fix
 
 
 static double calibrate_pair(unsigned low,unsigned high,struct band *lower,struct band *upper) {
+#ifdef FTALAT_INTEL_TRANSITIONS
+    if(low<800000)control_block_ns=(160000000000ULL+low-1)/low;
+#endif
     struct fixed ctrl[2]={0};
     double dl=latency_calibrate(low,&ctrl[0]);
     double dh=latency_calibrate(high,&ctrl[1]);

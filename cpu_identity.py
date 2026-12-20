@@ -40,6 +40,10 @@ def identify(cpu, profile, text=None):
         flags = set(fields.get('flags', '').split())
         if vendor != 'AuthenticAMD' or not {'lm', 'constant_tsc', 'nonstop_tsc', 'rdtscp', 'msr'} <= flags:
             raise ValueError('AMD x86-64 with invariant TSC, RDTSCP and MSR required')
+    elif profile == 'intel-transition':
+        flags = set(fields.get('flags', '').split())
+        if vendor != 'GenuineIntel' or not {'lm', 'constant_tsc', 'nonstop_tsc', 'rdtscp'} <= flags:
+            raise ValueError('CPU2 needs GenuineIntel, invariant TSC and RDTSCP')
     elif profile != 'x86' and not any(signature == MODELS[key][:3] and
             re.match(MODELS[key][3]+r'(?:\s|$)', name) for key in PROFILES[profile]):
         raise ValueError(f'CPU{cpu}: {signature} {name} does not match {profile}')
@@ -50,7 +54,7 @@ def identify(cpu, profile, text=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', choices=['x86', 'amd-acpi', *PROFILES])
+    parser.add_argument('profile', choices=['x86', 'amd-acpi', 'intel-transition', *PROFILES])
     parser.add_argument('cpu', type=int)
     parser.add_argument('--slug', action='store_true')
     args = parser.parse_args()

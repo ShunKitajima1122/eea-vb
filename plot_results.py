@@ -167,17 +167,26 @@ def latency(folder):
 
 TRACE_V2 = 'epyc_trace_v2'
 TRACE_V3 = 'amd_trace_v3'
-MATCHED_TRACES = (TRACE_V3, TRACE_V2, 'epyc7373x_matched_trace_v1')
+INTEL_TRACE = 'intel_trace_v1'
+CALIBRATED_TRACES = (TRACE_V3, INTEL_TRACE)
+MATCHED_TRACES = (*CALIBRATED_TRACES, TRACE_V2, 'epyc7373x_matched_trace_v1')
 # These are file format identifiers for archived traces.
 PROFILE_TRACES = (*MATCHED_TRACES, 'epyc7373x_trace_v1', 'epyc7443p_trace_v1')
 
 
 def trace_parameters(s):
-    if s.get('method') == TRACE_V3:
+    if s.get('method') in CALIBRATED_TRACES:
         if s.get('trace_us') != '30000':
             raise ValueError('expected a 30 ms observation window')
         return 30000, 'estimated_mhz'
     return 20000, 'cycles_per_thread_us'
+
+
+def block_ns(s):
+    if s.get('method') == INTEL_TRACE:
+        low = min(int(s[k]) for k in ('start_khz','target_khz'))
+        return max(200000, (160000000000+low-1)//low)
+    return 200000
 
 
 def trace_model(folder, low, high):
@@ -217,15 +226,15 @@ def read_trace(folder, *, model_out=None):
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
     if s['method'] in MATCHED_TRACES:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
-        levels = sweep['acpi_levels'](s['levels_khz'])
+        levels = sweep['intel_levels' if s['method']==INTEL_TRACE else 'acpi_levels'](s['levels_khz'])
         if low == high or low not in levels or high not in levels:
             raise ValueError('unexpected matched trace pair')
     if (trials != expected.get(s['strategy']) or not .1 <= rate <= 10
-            or not 800000 <= low < high < 10000000 or low%1000 or high%1000):
-        raise ValueError('invalid AMD trace settings')
-    fit = trace_model(folder, low, high) if s['method'] == TRACE_V3 else None
-    capacity = {TRACE_V2: 1024, TRACE_V3: 4096}.get(s['method'], 768)
-    blocks = list(iter_trace(folder, trials, duration, capacity, rate, fit=fit))
+            or (s['method'] != INTEL_TRACE and (not 800000 <= low < high < 10000000 or low%1000 or high%1000))):
+        raise ValueError('invalid request trace settings')
+    fit = trace_model(folder, low, high) if s['method'] in CALIBRATED_TRACES else None
+    capacity = {TRACE_V2: 1024, TRACE_V3: 4096, INTEL_TRACE: 4096}.get(s['method'], 768)
+    blocks = list(iter_trace(folder, trials, duration, capacity, rate, fit=fit, max_ns=block_ns(s)))
     if fit and model_out:
         write_csv(model_out / 'tick-model.csv', [fit])
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
@@ -238,7 +247,7 @@ def read_trace(folder, *, model_out=None):
 MAX_UNOBSERVED_US = 250
 
 
-def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per_thread_us'):
+def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per_thread_us', max_ns=200000):
     """Include invalid blocks and both edges when measuring unobserved time."""
     good = [r for r in run if r['valid']]
     post = [r for r in good if r['block'] >= 0]
@@ -253,14 +262,16 @@ def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per
     failures = []
     if hits < 4:
         failures.append('start_hits<4')
-    if len(tail) < 10:
-        failures.append('tail_blocks<10')
+    minimum = max(1, 2000000//max_ns)
+    if len(tail) < minimum:
+        failures.append(f'tail_blocks<{minimum}')
     elif abs(median(tail)-target)>target*.05:
         failures.append('tail_error>5%')
     if coverage < .90:
         failures.append('coverage<90%')
-    if gap > MAX_UNOBSERVED_US:
-        failures.append(f'gap>{MAX_UNOBSERVED_US}us')
+    max_gap = MAX_UNOBSERVED_US + (max_ns-200000+999)//1000
+    if gap > max_gap:
+        failures.append(f'gap>{max_gap}us')
     return dict(start_hits=hits, max_unobserved_us=gap, coverage_fraction=coverage,
                 unobserved_begin_us=left/1000, unobserved_end_us=right/1000,
                 tail_blocks=len(tail), tail_median_mhz=median(tail) if tail else '',
@@ -273,12 +284,12 @@ def validate_trace(folder):
     if s.get('method') in MATCHED_TRACES and s['strategy'].endswith('-pilot'):
         for t in range(int(s['trials'])):
             report = matched_quality([r for r in blocks if r['trial']==t],
-                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000, *trace_parameters(s))
+                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000, *trace_parameters(s), block_ns(s))
             if not report['quality_ok']:
                 raise ValueError(f'{folder.name}: trial {t} failed matched pilot: {report}')
 
 
-def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS, *, grid_stats=False, fit=None):
+def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS, *, grid_stats=False, fit=None, max_ns=200000):
     """Validate ordering, true elapsed coverage and all raw sample positions."""
     header = 'trial block write_begin_ns write_done_ns begin_ns end_ns'.split()
     if fit is None:
@@ -303,7 +314,7 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=
                 raise ValueError('request timestamp changed during trial')
             begin_us, end_us = (start-done)/1000, (end-done)/1000
             gap = (start-done if b == 0 else start-last_end) / 1000 if b != -5 else 0
-            valid = end-start <= 200000 and end_us <= duration_us
+            valid = end-start <= max_ns and end_us <= duration_us
             center = median(ticks)
             mean = sum(ticks)/100
             trimmed, outliers = trimmed_mean(ticks)
@@ -346,13 +357,14 @@ def trace(folder, dest=None):
     plt, np = plot_modules()
     duration_us, frequency = trace_parameters(s)
     blocks = read_trace(folder, model_out=dest)
+    max_ns = block_ns(s)
     profile_trace = s.get('method') in PROFILE_TRACES
     trials = int(s['trials']) if profile_trace else 10
     rate = float(s['tsc_ticks_per_ns']) if profile_trace else TSC_TICKS_PER_NS
     if s.get('method') in MATCHED_TRACES:
         for row in blocks:
             row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
-                                    and row['end_us']-row['begin_us'] <= 200 else '')
+                                    and row['end_us']-row['begin_us'] <= max_ns/1000 else '')
     calibrated = s.get('method') == 'grid_latency_v1'
     if calibrated:
         grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
@@ -365,7 +377,7 @@ def trace(folder, dest=None):
     metrics = [('execution_ns',f'Mean execution time per 1024 ADD (ns)   ·   ΔTSC / {rate:g}'),
                ('cycles_per_thread_us','Core cycles / thread µs (approx. MHz)'),
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
-    if s.get('method') == TRACE_V3:
+    if s.get('method') in CALIBRATED_TRACES:
         metrics[1] = ('estimated_mhz', 'Estimated frequency (MHz)   ·   trimmed ΔTSC = a + b/f')
     if calibrated:
         metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
@@ -390,9 +402,9 @@ def trace(folder, dest=None):
                               baseline_mhz=median(baseline) if baseline else '',
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)-start)<=start*.05),
-                              tail_ok=int(len(tail)>=10 and abs(median(tail)-target)<=target*.05)))
+                              tail_ok=int(len(tail)>=max(1,2000000//max_ns) and abs(median(tail)-target)<=target*.05)))
         if s.get('method') in MATCHED_TRACES:
-            summaries[-1].update(matched_quality(run,start,target,duration_us,frequency))
+            summaries[-1].update(matched_quality(run,start,target,duration_us,frequency,max_ns))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
     for b in range(duration_us//100):
@@ -419,8 +431,8 @@ def trace(folder, dest=None):
     from matplotlib.ticker import AutoMinorLocator, MaxNLocator, MultipleLocator
     for stem, (key, label) in zip(stems, metrics):
         fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
-        model = 'AMD' if profile_trace else 'Request response'
-        fig.suptitle(f'{model}    |    {start:g} → {target:g} MHz    ·    CPU 2    ·    n = {trials}', weight='bold')
+        model = 'Intel' if s.get('method') == INTEL_TRACE else 'AMD' if profile_trace else 'Request response'
+        fig.suptitle(f'{model}    |    {start:.7g} → {target:.7g} MHz    ·    CPU 2    ·    n = {trials}', weight='bold')
         values = np.array([r[key] if r[key] != '' else np.nan for r in blocks])
         # Fall back to automatic intervals for a very wide range or test fixtures.
         span = np.ptp(values[valid]) if valid.any() else 0
@@ -528,7 +540,7 @@ def main():
     if args.replay:
         runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))['replay'](root, args.replay)
         return
-    if settings(root).get('method') in ('grid_sweep_v1', 'latency_only_v1', 'latency_only_v2'):
+    if settings(root).get('method') in ('grid_sweep_v1', 'latency_only_v1', 'latency_only_v2', 'intel_latency_v1'):
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
         sweep['report'](root)
         return

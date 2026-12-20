@@ -1,0 +1,174 @@
+# Intel CPU の周波数要求遅延測定と 30 ms 周波数測定
+
+`experiment_intel_transitions.py` で、CPU2 が実際に追従できた低・中・高の 3 点を探索する。2 つの実験は同じ探索結果を使える。どちらも低↔中、低↔高、中↔高の 6 方向を測る。片方だけを実行する場合は、共通手順の後で該当する実験に進む。
+
+| 実験 | 予備 / 本測定（各方向） | 測る量 |
+|---|---|---|
+| 周波数要求遅延 | 10 / 10,000 試行 | 要求書き込み完了から、到達が確認された先頭窓の終了までの時間 |
+| 30 ms 周波数測定 | 2 / 10 試行 | 要求書き込み完了から 30 ms 間の ΔTSC による推定周波数、実行時間、対応機ではセンサー電圧 |
+
+## 1. 対象と変更範囲の確認
+
+対象は Linux x86-64 の Intel CPU で、 `scaling_driver` が **intel_cpufreq** の場合に限る。これは [Linux の Intel P-state ドライバーの passive モード](https://docs.kernel.org/admin-guide/pm/intel_pstate.html#passive-mode) である。 `intel_pstate` や `acpi-cpufreq` と表示された場合は停止する。ドライバーの切り替え、Turbo、周波数上下限、SMT、CPU のオンライン状態は変更しない。
+
+- 許可されたホストで、CPU2 とその SMT 相方の使用状況を確認する。CPU2 は単独の CPUFreq policy を持ち、 `userspace` が利用できること。CPU2 と、同じ物理コアに属さない制御用 CPU が affinity で許可されていること。通常優先度で実行する。
+- 既定の変更対象は CPU2 の policy だけ。相方の負荷や要求値が結果に影響し得る。 **全 policy への変更が許可された専用時間帯に限り** 、下の `scope=()` を `scope=(--allow-all-policies)` に置き換えられる。この場合は全オンライン CPU に独立した policy が必要で、非対象 CPU には各 policy の最低値を要求する。条件は探索から本測定まで統一する。
+- GCC、Bash、Python 3、Git、GNU coreutils、uv、利用可能な PMU サイクルカウンタが必要。初回の描画環境構築にはネットワークが必要。保存先に 512 MiB 以上の空きを確保する。開始後は他の CPUFreq 操作を避ける。
+
+[取得・更新手順](GIT-SERVER-ja.md) に従い、最新の `main` のリポジトリ直下で、同じ Bash を使う。実行入口全体に `sudo` を付けない。まず読み取り専用で型番、ドライバー、CPU 範囲、SMT、制御 CPU、候補範囲を確認する。ここではまだ周波数を要求しない。
+
+```bash
+export LC_ALL=C
+scope=()
+runner=(python3 -I -B experiment_intel_transitions.py "${scope[@]}")
+"${runner[@]}" --check
+```
+
+各手順で `Step PASSED` を確認してから進む。 `FAILED` の場合は `Next action` と末尾の復旧手順を確認する。
+
+## 2. ビルドと保存先の作成
+
+共通ヘルパーの設置・更新が許可されていることを確認する。既設版とビルドが同一なら表示のみ。異なる場合は既設版を退避して更新し、未設置なら新規に設置する。次のブロックは CPUFreq を変更しない。
+
+```bash
+OUT=$(
+  exec 3>&1 >&2
+  source ./amd_step.sh || { echo 'Step FAILED. Next action: use the repository root.'; exit 1; }
+  amd_runbook_step 1
+  test "$(git branch --show-current)" = main
+  changes=$(git status --porcelain)
+  test -z "$changes"
+  git log -1 --format=%h
+  "${runner[@]}" --check
+  amd_next='Check uv and the network, then retry preparation.'
+  bash plot_results.sh --check
+  amd_next='Check GCC, shared helper permissions and pending recovery before retrying.'
+  bash build_adapted_ftalat.sh --intel-transitions
+  bash run_ftalat.sh --transition-tools --install-helper
+  amd_next='Check output permissions and available disk space.'
+  cpu_tag=$(python3 -I -B cpu_identity.py intel-transition 2 --slug)
+  results_dir="${RESULTS_DIR:-$(dirname "$PWD")/results}"
+  mkdir -p -- "$results_dir"
+  d=$(mktemp -d "$results_dir/$cpu_tag-transitions.XXXXXXXX")
+  git rev-parse HEAD > "$d/git-commit.txt"
+  printf 'Output directory: %s\n' "$d"
+  printf '%s\n' "$d" >&3
+)
+```
+
+## 3. 共通の 3 点を実測する
+
+ここから CPU2 に負荷をかけ、対象 policy を一時変更する。出力の子ディレクトリはプログラムが作成する。既存のディレクトリは上書きしない。
+
+```bash
+"${runner[@]}" --discover "${OUT:?}/levels"
+```
+
+`Measured levels (kHz)` は低・中・高の順。 `range midpoint (kHz)` と中点の採用値に差がある場合は、 `levels/middle/scan.csv` で候補ごとの判定を確認する。次の読み取り専用コマンドで探索データと現環境の整合性を再確認できる。
+
+```bash
+"${runner[@]}" --check --levels "${OUT:?}/levels"
+```
+
+## 4. 周波数要求遅延測定
+
+予備測定では各方向で 10 試行中 8 試行以上の採用が必要。遅延測定では電圧センサーを探索しない。
+
+```bash
+"${runner[@]}" --mode latency --levels "${OUT:?}/levels" --pilot "$OUT/latency-pilot"
+```
+
+成功後に本測定を行う。各方向 10,000 試行で、棄却分は補充しない。各方向に少なくとも 1 件の採用が必要。成功時も採用率と棄却理由を確認する。
+
+```bash
+"${runner[@]}" --mode latency --levels "${OUT:?}/levels" --run "$OUT/latency-pilot" "$OUT/latency-main"
+```
+
+## 5. 30 ms 周波数測定
+
+電圧の取得可否を読み取り専用で確認する。 `auto` は一意に識別できる読み取り可能な CPU 電源レールがあれば使用し、特定できなければ警告を出して周波数測定を続ける。電圧を必須とする場合は `voltage=required` 、または配線と単位を確認済みの hwmon の `in*_input` の絶対パスを指定する。
+
+```bash
+voltage=auto
+trace=("${runner[@]}" --mode 30ms --voltage "$voltage" --levels "${OUT:?}/levels")
+"${trace[@]}" --check
+```
+
+全 6 方向、各 2 試行のすべてが下記の品質条件を満たすことを確認する。
+
+```bash
+"${trace[@]}" --pilot "$OUT/30ms-pilot"
+```
+
+成功後に各方向 10 試行の本測定を行う。予備測定と同じ電圧設定を使う。
+
+```bash
+"${trace[@]}" --run "$OUT/30ms-pilot" "$OUT/30ms-main"
+```
+
+## 6. 実験プログラムが行う操作
+
+### 要求値の探索
+
+[CPUFreq の userspace governor](https://docs.kernel.org/admin-guide/pm/cpufreq.html#userspace) で要求した値と実際の動作周波数には差が生じ得る。そこで、周波数の読み戻しだけで合否を決めず、CPU2 が実行したサイクル数から確認する。
+
+```text
+CPU2 の cpuinfo 範囲 ∩ 現在の scaling 範囲
+  ├── 低い順に要求 → 最初に合格した L
+  └── 高い順に要求 → 最初に合格した H
+             ↓
+       (L + H) / 2 に近い順に要求 → 最初に合格した M
+             ↓
+       L ↔ M     L ↔ H     M ↔ H
+```
+
+1. `cpuinfo_min_freq` 以上 `cpuinfo_max_freq` 以下で、 `scaling_min_freq` 以上 `scaling_max_freq` 以下に限定する。 `scaling_available_frequencies` があれば範囲内の表の値を使う。表がない場合は両端の正確な値と 1 MHz の整数倍を候補とする。実装上の範囲は 100 MHz 超、10 GHz 未満、最大 10,000 候補。
+2. 各候補を `scaling_setspeed` に書き、40 ms 能動待機する。続く 5 ms の能動実行を 3 回測る。各窓で `実効 MHz = 1000 × サイクル数の差 / スレッド CPU 時間の差（ns）` を計算し、 **3 回とも要求値との差が 75 MHz と要求値の 5% の小さい方以下** なら合格。PMU の稼働が不完全、またはスレッド CPU 時間が経過時間の 90～100% から外れた場合は探索を中止する。
+3. 中央値は実測で選んだ両端の算術中点とする。表がなければ 1 kHz 未満を切り捨てた中点も試す。中点に追従しない場合は近い候補を順に試し、同距離では低い方を先にする。到達範囲を分離するため隣接する要求値の差はそれぞれ 100 MHz 超とし、3 点揃わなければ停止する。
+4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に採用した kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での Turbo 持続を保証しない。
+
+### 各方向の校正
+
+予備・本測定の開始時に CPU2 の TSC 増加率を実測する。方向順はシード 9175 でシャッフルし、 `plan.txt` に保存する。各方向で、その 2 点の低い方から高い方へ順に校正する。
+
+| 順序 | 操作と検査 |
+|---|---|
+| 1 | 各端点を要求して 200 ms 能動待機し、5 ms の実効 MHz が探索と同じ許容差内か確認する。 |
+| 2 | 依存 ADD 1,024 個の前後の ΔTSC を 1 標本とする。100 標本で 1 ブロック。所要時間は正で、上限 B は `max(200000, ceil(160000000000 / 低い側の kHz))` ns。低周波での命令列の実行時間を考慮する。中央値の 2 倍を超える標本を除き、90 標本以上残ったブロックの算術平均を使う。 |
+| 3 | 各端点で 100 ブロック中 90 個以上が有効なら、有効平均の中央値を $D_L$ 、 $D_H$ とする。要求 MHz を $f_L$ 、 $f_H$ とし、 $0.95 \le (D_L f_L)/(D_H f_H) \le 1.05$ を確認する。 |
+| 4 | 2 点を通る $D(f)=a+b/f$ を求める。 $b=(D_L-D_H)/(1/f_L-1/f_H)>0$ 、 $a=D_L-b/f_L$ 。端点ごとに $D(f)$ と $D(f+100)$ の中間から $D(f)$ と $D(f-100)$ の中間までを到達範囲とする。両端の範囲が重ならず、各 100 ブロック中 80 個以上が有効かつ範囲内であることを要求する。 |
+
+### 遅延を決める時刻
+
+開始側を要求し、目標側と同じ方法で復帰を確認する。復帰検証終了後、5 ms と疑似乱数 0～999 µs を足した時間だけ能動待機する。新しい 20 標本ずつの 5 窓中 4 窓以上が開始範囲内なら目標値を書き込む。計測中の判定には PMU を使わない。
+
+```text
+書き込み完了       同じ位置合わせで 5 窓連続一致       新しい 5 窓で検証
+   t0 ── … ── [○][○][○][○][○] ── [○][×][○][○][○]
+               ↑           ↑                    ↑
+               t1          確定                  採用（4/5）
+         遅延 = t1 − t0
+```
+
+20 標本の算術平均を 1 標本ずつずらして調べる。20 標本離れた窓同士の一致をつなぎ、重ならない 5 窓が初めて連続一致したときの **先頭窓の終了** を到達時刻とする。直後の検証に失敗した試行は棄却する。窓は 200 µs 以内、標本間隔が 100 µs を超えると探索をリセットし、検証中は失敗とする。検証の 5 窓全体は 1 ms 以内。各要求の期限は全 3 点の最大差を MHz で表した Δf から `10 + ceil(Δf / 100)` ms を求め、40～80 ms に制限する。確定は期限未満、検証終了は期限以下とする。
+
+### 30 ms の観測と品質判定
+
+1. 各方向の校正後、両端で再びそれぞれ 200 ms 待ち、新たな 100 ブロックから推定した $f=b/(D-a)$ とその間の PMU 実効 MHz を照合する。実効値と要求値の差、推定値と実効値の差がともに探索時の許容差内なら PMU を閉じる。
+2. 開始側を要求し、40 ms と 0～999 µs の能動待機後に 5 ブロック取得する。目標の書き込み完了を 0 とし、30 ms に達するまで ΔTSC とブロックの開始・終了時刻を記録する。観測中はサイクルカウンタとスレッド CPU 時計を読まない。30 ms をまたぐブロックは生データに残し、集計から外す。
+3. 予備測定では、開始前 5 ブロック中 4 個以上が開始値の ±5% 以内、有効時間率 90% 以上、最長の未観測区間が `ceil(B / 1000) + 50` µs 以下であることを確認する。28～30 ms に収まる有効ブロックが `max(1, floor(2000000 / B))` 個以上あり、その推定 MHz の中央値が目標の ±5% 以内であることも必要。本測定では試行ごとの品質を記録する。
+4. 電圧取得時は別の物理コアから約 1 ms 間隔で読み、読み取り時刻を要求完了に揃える。センサーの更新間隔は読み取り間隔とは異なり得る。CPU2 単独の電圧とは限らない。
+
+## 7. 結果と復元
+
+- 探索の各段階と各測定方向で、ヘルパーが元の governor と必要な要求値を退避し、対象を `userspace` にする。一般ユーザーの CPU2 測定プロセスに要求用 FD 3 と校正用 FD 4 を渡す。 `sudo` は認証とヘルパー起動に使い、試行中は呼ばない。探索は各段階 660 秒、遅延は各方向で予備 210 秒・本測定 2,100 秒、30 ms は各方向 120 秒が測定プロセスの上限。外側の監視にはさらに 30 秒の余裕がある。
+- 正常終了、異常終了、割り込み、タイムアウト時にヘルパーが復元を試みる。各 `helper.log` の `HELPER_RESTORATION errors=0 child_status=0` と `before.json` ・ `after.json` の一致を検査する。異常時は後続を停止する。 `Recovery needed` があれば当該ヘルパーの終了と保存状態を確認し、表示された PID で `sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID` を実行する。該当する `before.json` を指定して `"${runner[@]}" --check --compare-before /path/to/before.json` で照合し、元の設定との相違や復元漏れがあれば管理者に連絡する。
+- 予備・本測定の `status.json` の `complete` は復元検査と作図まで成功すると `true` になる。本測定前に同じモードの予備結果、入力ファイル、バイナリ、ヘルパー、起動環境、policy、SMT、affinity、探索結果を再照合する。変更があれば新しい保存先で探索からやり直す。
+
+| 保存場所 | 主な内容 |
+|---|---|
+| 遅延の各方向の `batch-0/latency.csv` | `accepted` 、 `reason` 、採用時の `arrival_us` 、判定候補・確定・検証終了の各時刻 |
+| 遅延の `difference-summary.csv` と各方向の図 | 採用数、分布、周波数差との関係。 `grid-histogram` の階級幅は 25 µs |
+| 30 ms の各方向 | `trace-calibration.csv` 、 `probe.csv` 、 `trace-frequency` の図、 `voltage-status.json` 、取得時の `voltage-raw.csv` |
+
+再作図のみの場合は `bash plot_results.sh --offline "$OUT/latency-main"` または `bash plot_results.sh --offline "$OUT/30ms-main"` を使う。再作図によって不合格の予備測定を合格扱いにはできない。

@@ -161,7 +161,8 @@ def analyze(folder, write=True):
                 raise ValueError('invalid voltage sample')
             samples.append((a,b,int(mv)))
     config = folder/'settings.txt'
-    duration_us = 30000 if config.exists() and 'method=amd_trace_v3' in config.read_text().splitlines() else 20000
+    methods = {'method=amd_trace_v3','method=intel_trace_v1'}
+    duration_us = 30000 if config.exists() and methods.intersection(config.read_text().splitlines()) else 20000
     windows = []
     with (folder/'probe.csv').open() as stream:
         for row in csv.DictReader(stream):
@@ -219,20 +220,20 @@ def plot_voltage(folder, dest, plt, save_figure, settings):
     if not points:
         return
     source = json.loads((folder/'voltage-source.json').read_text())
-    start,target = (int(settings[key])//1000 for key in ('start_khz','target_khz'))
+    start,target = (int(settings[key])/1000 for key in ('start_khz','target_khz'))
     fig, ax = plt.subplots(figsize=(11,5),layout='constrained')
     for first,color,label in ((False,'#9ab5c4','Other trials'),(True,'#c65119','Trial 0')):
         group = [r for r in points if (r['trial']==0)==first]
         ax.scatter([r['mid_us']/1000 for r in group],[r['millivolts'] for r in group],
                    color=color,s=20,label=label)
     ax.axvline(0,color='#627488',lw=1)
-    end_ms = 30 if settings.get('method') == 'amd_trace_v3' else 20
+    end_ms = 30 if settings.get('method') in ('amd_trace_v3','intel_trace_v1') else 20
     ax.set_xticks(range(-5,end_ms+1))
     ax.set(xlim=(-5,end_ms),xlabel='Time from request write completion (ms)',ylabel='Sensor voltage (mV)')
     ax.ticklabel_format(axis='y',style='plain',useOffset=False)
     label = source['label'] or Path(source['path']).name
     n = int(settings.get('trials',10))
-    ax.set_title(f"{start} → {target} MHz    |    {source['chip']} {label}    |    n = {n}    |    hwmon read times")
+    ax.set_title(f"{start:.7g} → {target:.7g} MHz    |    {source['chip']} {label}    |    n = {n}    |    hwmon read times")
     ax.legend(loc='upper center',bbox_to_anchor=(.5,-.15),ncols=2)
     save_figure(fig,dest,'trace-voltage',plt)
 

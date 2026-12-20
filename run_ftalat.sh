@@ -35,6 +35,7 @@ Usage: bash run_ftalat.sh [options]   (do NOT prefix with sudo)
   --wall-seconds N        Per-pair process time limit (default: 3600)
   --all                  Every ordered pair within the target policy limits
   --out NEW_DIRECTORY    Result directory
+  --transition-tools     Alias of --amd-tools for Intel and AMD transitions
   --amd-tools            Limit --build-only or --install-helper to the guardian and TSC tool
   --build-only           Compile as the regular user
   --install-helper       Compare the build; sudo install only if different or missing
@@ -48,7 +49,7 @@ die(){ printf 'ERROR: %s\n' "$*" >&2;exit 1; }
 while (($#));do
  case "$1" in
   --run)RUN=1;shift;; --all)ALL=1;shift;; --build-only)BUILD=1;shift;; --install-helper)INSTALL=1;shift;; --self-test)TEST=1;shift;;
-  --amd-tools)AMD_TOOLS=1;shift;;
+  --amd-tools|--transition-tools)AMD_TOOLS=1;shift;;
   --boost-off-all)BOOST_OFF_ALL=1;shift;;
   --trial-diagnostics)TRIAL_DIAG=1;shift;;
   --calibration-samples)CAL_SAMPLES=1;shift;;

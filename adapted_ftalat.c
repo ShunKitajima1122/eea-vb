@@ -15,7 +15,11 @@ static const char *trace_online;
 #endif
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
+#ifdef FTALAT_INTEL_TRANSITIONS
+#include "intel_levels.h"
+#else
 #include "amd_acpi.h"
+#endif
 #include "amd_calibration.h"
 #include <sys/resource.h>
 
@@ -410,7 +414,11 @@ static unsigned sweep_khz(const char *arg) {
 int main(int argc,char **argv) {
     if(argc==9 && (!strcmp(argv[1],"trace-30ms") || !strcmp(argv[1],"trace-30ms-pilot"))) {
         unsigned levels[3]={0}, f[2];
+#ifdef FTALAT_INTEL_TRANSITIONS
+        if(strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
+#else
         if(strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[6],levels))return 2;
+#endif
         for(int i=0;i<2;i++) {
             const char *s=argv[i+2];
             if(strlen(s)<6 || strlen(s)>7 || *s=='0' || strspn(s,"0123456789")!=strlen(s))return 2;
@@ -426,8 +434,14 @@ int main(int argc,char **argv) {
         background_requested=levels[0];
         trace30=1;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
+#ifdef FTALAT_INTEL_TRANSITIONS
+        verify_environment();
+#endif
         return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-30ms")?TRIALS:2U,0);
     }
+#ifdef FTALAT_INTEL_TRANSITIONS
+    return 2;
+#endif
     if(argc==6 && (!strcmp(argv[1],"grid-sweep") || !strcmp(argv[1],"grid-sweep-pilot"))) {
         unsigned start=sweep_khz(argv[2]),target=sweep_khz(argv[3]);
         int pilot=!strcmp(argv[1],"grid-sweep-pilot");

@@ -2,6 +2,10 @@
 
 実行コマンド、共有サーバーへの影響、復旧手順は [OPERATIONS-ja.md](OPERATIONS-ja.md) に集約した。この文書は測定方法と出力の定義を管理する。
 
+## Intel の周波数遷移実験
+
+[周波数の探索・校正・到達判定・30 ms 観測](INTEL-TRANSITIONS-ja.md#6-実験プログラムが行う操作) は `intel_cpufreq` 専用。CPU2 の能力範囲と現在の policy 制限の共通部分で候補を試し、連続 3 回の 5 ms 実効周波数がすべて要求値の ±5% かつ ±75 MHz 以内に入る最小・最大と、中点に最も近い合格値を選ぶ。既定では CPU2 の policy だけを変更する。 `intel_latency_v1` と `intel_trace_v1` で 6 方向を共用し、方向ごとに ΔTSC と要求 MHz の関係を校正する。
+
 ## AMDの周波数遷移実験
 
 [遷移遅延測定](EPYC-LATENCY-ja.md#4-実験プログラムが行う操作) と [30 ms観測](EPYC-30MS-ja.md#4-実験プログラムが行う操作) は、全AMD CPUで同じ `amd-acpi` の処理を使う。型番と署名は記録用。AMDベンダー、必要な命令と時計、論理CPUごとに独立したpolicy、SMT相方、許可CPU、Boost制御、MSR、PMUを確認する。全policyのACPI表と許可範囲からBoost候補を除いて共通の2点または3点を選ぶ。CPU2で計測し、SMT相方を含む非対象CPUには最低値を要求する。監督ヘルパーと電圧読み取りは測定コアの外で動かす。

@@ -189,6 +189,12 @@ def block_ns(s):
     return 200000
 
 
+def tail_minimum(s):
+    # Intel blocks can last almost B, so only floor(2 ms / B) - 1 always fit in the last 2 ms.
+    n = 2000000//block_ns(s)
+    return max(1, n-1 if s.get('method') == INTEL_TRACE else n)
+
+
 def trace_model(folder, low, high):
     """Recompute the model and verify the separate PMU comparison on replay."""
     with (folder/'trace-calibration.csv').open() as stream:
@@ -247,7 +253,7 @@ def read_trace(folder, *, model_out=None):
 MAX_UNOBSERVED_US = 250
 
 
-def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per_thread_us', max_ns=200000):
+def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per_thread_us', max_ns=200000, minimum=None):
     """Include invalid blocks and both edges when measuring unobserved time."""
     good = [r for r in run if r['valid']]
     post = [r for r in good if r['block'] >= 0]
@@ -262,7 +268,7 @@ def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per
     failures = []
     if hits < 4:
         failures.append('start_hits<4')
-    minimum = max(1, 2000000//max_ns)
+    minimum = minimum or max(1, 2000000//max_ns)
     if len(tail) < minimum:
         failures.append(f'tail_blocks<{minimum}')
     elif abs(median(tail)-target)>target*.05:
@@ -284,7 +290,8 @@ def validate_trace(folder):
     if s.get('method') in MATCHED_TRACES and s['strategy'].endswith('-pilot'):
         for t in range(int(s['trials'])):
             report = matched_quality([r for r in blocks if r['trial']==t],
-                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000, *trace_parameters(s), block_ns(s))
+                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000, *trace_parameters(s), block_ns(s),
+                                     tail_minimum(s))
             if not report['quality_ok']:
                 raise ValueError(f'{folder.name}: trial {t} failed matched pilot: {report}')
 
@@ -402,9 +409,9 @@ def trace(folder, dest=None):
                               baseline_mhz=median(baseline) if baseline else '',
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)-start)<=start*.05),
-                              tail_ok=int(len(tail)>=max(1,2000000//max_ns) and abs(median(tail)-target)<=target*.05)))
+                              tail_ok=int(len(tail)>=tail_minimum(s) and abs(median(tail)-target)<=target*.05)))
         if s.get('method') in MATCHED_TRACES:
-            summaries[-1].update(matched_quality(run,start,target,duration_us,frequency,max_ns))
+            summaries[-1].update(matched_quality(run,start,target,duration_us,frequency,max_ns,tail_minimum(s)))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
     for b in range(duration_us//100):

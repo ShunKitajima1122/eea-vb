@@ -140,19 +140,22 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     p=run('reject-check','--trace-20ms')
     assert p.returncode and not (base/'called').exists()
     (checkdir/'after/cpufreq.txt').write_text('')
-    def trace9175(*args):
-        return subprocess.run(['bash',str(wrapper),'--epyc9175f',*map(str,args)],
+    def check_amd(*args):
+        return subprocess.run(['bash',str(wrapper),*map(str,args)],
                               env=env,capture_output=True,text=True,timeout=60)
+    def cpu_tag():
+        return subprocess.check_output(['python3','-I','-B',str(base/'cpu_identity.py'),
+                                        'amd-auto','2','--slug'],text=True).strip()
     static=base/'static'
     table=policy/'scaling_available_frequencies'
     table.write_text('2800000 1500000')
-    assert trace9175('--trace-20ms-check').returncode
-    assert trace9175('--trace-20ms-pilot',static).returncode and not static.exists()
-    assert trace9175('--trace-20ms',checkdir,base/'forbidden').returncode
+    assert check_amd('--trace-20ms-check').returncode
+    assert check_amd('--trace-20ms-pilot',static).returncode and not static.exists()
+    assert check_amd('--trace-20ms',checkdir,base/'forbidden').returncode
     table.write_text('4200000 1500000')
-    assert trace9175('--trace-20ms-check').returncode
+    assert check_amd('--trace-20ms-check').returncode
     table.write_text('4200000 2800000 1500000')
-    p=trace9175('--trace-20ms-check')
+    p=check_amd('--trace-20ms-check')
     assert p.returncode==0 and not (base/'called').exists(),(p.stdout,p.stderr)
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
     assert not (base/'called').exists()
@@ -235,14 +238,14 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         table.write_text('4201000 4100000 2700000 2200000 1600000' +
                          (' 4200000 2800000 1500000' if i!=15 else ''))
     for mode in ('--trace-20ms-check','--latency-only-check'):
-        result=trace9175(mode)
+        result=check_amd(mode)
         assert result.returncode==0 and 'levels_khz=1600000,2700000,4100000 background_khz=1600000' in result.stdout
     common=table.read_text()
     table.write_text('4100000 1600000')
-    assert trace9175('--trace-20ms-check').returncode and trace9175('--latency-only-check').returncode
+    assert check_amd('--trace-20ms-check').returncode and check_amd('--latency-only-check').returncode
     table.write_text(common)
     def run9175(*args):
-        return subprocess.run(['bash',str(wrapper),'--epyc9175f','--allow-global',*map(str,args)],
+        return subprocess.run(['bash',str(wrapper),'--allow-global',*map(str,args)],
             env=dict(env,TEST_BACKGROUND='1600000',TEST_TRACE_CASE='20'),capture_output=True,text=True,timeout=180)
     pilot9175=test_trace(run9175,(1600,2700,4100),'9175',16)
     for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
@@ -314,17 +317,22 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             assert 'cpu_profile='+profile in fields and 'levels_khz='+levels in fields
         for path in folder.glob('*-to-*/grid-histogram.svg'):
             assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
-    for model in ('--epyc9175f','--epyc7373x','--epyc7443p','--epyc9124'):
-        for command in [('--latency-only-pilot',short),('--latency-only',short,base/'blocked')]:
-            p=latency(model,*command)
+    for old in ('--epyc9175f','--epyc7373x','--epyc7443p','--epyc9124','--amd-acpi'):
+        for mode in ('--latency-only-check','--trace-20ms-check'):
+            p=latency(old,mode)
+            assert p.returncode and 'CPU selection is automatic' in p.stderr
+    for mode in ('--latency-only','--trace-20ms'):
+        for command in [(mode+'-pilot',short),(mode,short,base/'blocked')]:
+            p=latency(*command)
             assert p.returncode and '--allow-global' in p.stderr
-    assert latency('--latency-only-pilot',short).returncode
-    assert latency('--latency-only-check').returncode==0
-    assert 'levels_khz=1500000,2800000,4200000' in latency('--epyc9175f','--latency-only-check').stdout
+        assert latency('--allow-global',mode,'',short).returncode
+        assert latency('--allow-global',mode+'-pilot',short,short).returncode
+        assert not short.exists()
+    assert 'epyc9175f: levels_khz=1500000,2800000,4200000' in latency('--latency-only-check').stdout
     for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
         table.write_text('4201000 4100000 2700000 2200000 1600000')
     def latency9175(*args,**flags):
-        return latency('--epyc9175f','--allow-global',*args,CASE='turin',TEST_BACKGROUND='1600000',**flags)
+        return latency('--allow-global',*args,CASE='turin',TEST_BACKGROUND='1600000',**flags)
     assert latency9175('--latency-only-check').returncode==0
     assert latency9175('--latency-only',pilot,base/'wrong-pilot').returncode
     assert (base/'called').read_text()==called
@@ -362,11 +370,15 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
 
     # Exercise the same shell, detector and plotter with an independent ACPI table.
     def milan(*args, **flags):
-        return latency('--epyc7373x',*args,TEST_BACKGROUND='1600000',CASE='milan',**flags)
+        return latency(*args,TEST_BACKGROUND='1600000',CASE='milan',**flags)
     def latency7373(*args,**flags):
         return milan('--allow-global',*args,**flags)
-    assert milan('--latency-only-check').returncode
-    assert milan('--trace-20ms-check').returncode
+    # A signature mismatch must not fall through to generic AMD, even with valid flags.
+    (base/'cpuinfo').write_text(cpuinfo.replace('model : 2','model : 3')+
+                                'flags : lm constant_tsc nonstop_tsc rdtscp msr\n')
+    for mode in ('--latency-only-check','--trace-20ms-check'):
+        p=latency(mode)
+        assert p.returncode and 'does not match epyc9175f' in p.stderr
     (base/'cpuinfo').write_text('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 1\nmodel name : AMD EPYC 7373X 16-Core Processor\n')
     (sysroot/'cpufreq/boost').write_text('1')
     for i in range(16):
@@ -382,7 +394,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert guide.returncode==0 and '1500000,2400000,3050000' in guide.stdout
     for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
         table.write_text('3051000 3050000 2450000 1600000')
-    assert latency('--latency-only-check').returncode
+    assert 'epyc7373x: levels_khz=' in latency('--latency-only-check').stdout
     assert milan('--grid-sweep-pilot').returncode
     for attr,bad in [('physical_package_id','1'),('thread_siblings_list','7,15'),('core_id','0')]:
         file=topo/attr
@@ -398,7 +410,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert latency7373('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
     assert 'background_khz=1600000 scope=all' in milan('--trace-20ms-check').stdout
-    assert trace9175('--trace-20ms-check').returncode
+    assert 'epyc7373x: levels_khz=' in latency('--trace-20ms-check').stdout
     assert milan('--trace-20ms-pilot',base/'forbidden').returncode
     assert milan('--match-latency','--trace-20ms-check').returncode
     for attr, bad in [('related_cpus','2 3'), ('scaling_max_freq','2800000'),
@@ -469,13 +481,12 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
 
     # EPYC 9124 (Zen 4) uses the same path with a 3.0 GHz base and its own ACPI table.
     def genoa(*args, **flags):
-        return latency('--epyc9124','--allow-global',*args,**dict(dict(TEST_RATE='2999.9',CASE='genoa',
+        return latency('--allow-global',*args,**dict(dict(TEST_RATE='2999.9',CASE='genoa',
                        TEST_BACKGROUND='1500000',TEST_TRACE_CASE='21'),**flags))
-    assert genoa('--latency-only-check').returncode
     cpuinfo7373=(base/'cpuinfo').read_text()
     (base/'cpuinfo').write_text(cpuinfo7373.replace('model : 1\n','model : 17\n').replace('7373X','9124'))
     for table in tables:table.write_text('3713151 3000000 2200000 1500000')
-    assert milan('--latency-only-check').returncode
+    assert 'epyc9124: levels_khz=' in latency('--latency-only-check').stdout
     p=genoa('--latency-only-check')
     assert p.returncode==0 and 'levels_khz=1500000,2200000,3000000' in p.stdout,(p.stdout,p.stderr)
     assert 'background_khz=1500000 scope=all' in genoa('--trace-20ms-check').stdout
@@ -495,7 +506,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     with (full/'difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
     assert len(rows)==6 and all(r['attempted']==r['accepted']=='10000' for r in rows)
-    assert latency('--epyc9124','--trace-20ms-pilot',base/'no-global').returncode
+    assert latency('--trace-20ms-pilot',base/'no-global').returncode
     trace=test_trace(genoa,(1500,2200,3000),'9124',16)
     called=(base/'called').read_text()
     for dest,mode,settings in [(trace,'--trace-20ms','trace-20ms-pilot/1500-to-2200/settings.txt'),
@@ -511,11 +522,11 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     print('PASS: 9124 CPU gate, ACPI levels, TSC, 60000 latency trials and mixed pilot rejection')
 
     def p24(*args, **flags):
-        return latency('--epyc7443p',*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
+        return latency(*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
                        TEST_BACKGROUND='1500000',TEST_TRACE_CASE='19'),**flags))
-    assert p24('--latency-only-check').returncode
     (base/'cpuinfo').write_text((base/'cpuinfo').read_text().replace('7373X 16','7443P 24'))
     assert p24('--trace-20ms-check').returncode
+    assert cpu_tag()=='epyc7443p'
     (sysroot/'online').write_text('0-23')
     import shutil
     for i in range(16,24):
@@ -544,7 +555,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (sysroot/'cpu24/online').write_text('1\n')
     assert p24('--latency-only-check').returncode
     (sysroot/'cpu24/online').write_text('0\n')
-    assert '1500000,2200000,2850000' in p24('--latency-only-check').stdout
+    assert 'epyc7443p: levels_khz=1500000,2200000,2850000' in p24('--latency-only-check').stdout
     (p/'related_cpus').write_text('22 23')
     assert p24('--latency-only-check').returncode
     (p/'related_cpus').write_text('23')
@@ -638,12 +649,13 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         (p/'scaling_max_freq').write_text('3000000')
         (p/'scaling_available_frequencies').write_text('2501000 2500000 2200000 1500000')
     def generic(*args,**flags):
-        return latency('--amd-acpi','--allow-global',*args,CASE='generic',TEST_RATE='3000',
+        return latency('--allow-global',*args,CASE='generic',TEST_RATE='3000',
                        TEST_BACKGROUND='1500000',**flags)
     def check_generic():
-        return latency('--amd-acpi','--latency-only-check')
+        return latency('--latency-only-check')
+    assert cpu_tag()=='epyc7502'
     guide=check_generic()
-    assert guide.returncode==0 and '1500000,2200000,2500000' in guide.stdout, (guide.stdout,guide.stderr)
+    assert guide.returncode==0 and 'amd-acpi: levels_khz=1500000,2200000,2500000' in guide.stdout, (guide.stdout,guide.stderr)
     assert 'sockets=2' in guide.stdout and 'CPU2_sibling=CPU3' in guide.stdout
     for bad in (info.replace('AuthenticAMD','GenuineIntel'),info.replace('rdtscp','')):
         (base/'cpuinfo').write_text(bad)
@@ -658,9 +670,9 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         path.write_text(original)
     (policy/'scaling_available_frequencies').write_text('2501000 2500000 1500000')
     assert 'directions=2' in check_generic().stdout
-    assert not latency('--amd-acpi','--trace-20ms-check').returncode
-    assert latency('--amd-acpi','--latency-only-pilot',base/'blocked').returncode
-    assert latency('--amd-acpi','--trace-20ms-pilot',base/'blocked').returncode
+    assert not latency('--trace-20ms-check').returncode
+    assert latency('--latency-only-pilot',base/'blocked').returncode
+    assert latency('--trace-20ms-pilot',base/'blocked').returncode
     test_trace(generic,[1500,2500],'amd',48)
     pilot=base/'generic-pilot'
     for dest,cmd in [(pilot,['--latency-only-pilot']), (base/'generic-full',['--latency-only',pilot])]:
@@ -705,8 +717,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         for p in sysroot.glob('cpufreq/policy*'):
             (p/'scaling_max_freq').write_text(str(high*1000))
             (p/'scaling_available_frequencies').write_text(f'{high*1000} 2200000 1500000')
+        assert cpu_tag()=='epyc'+model.lower()
         for mode in ('--latency-only-check','--trace-20ms-check'):
-            result=latency('--epyc'+model.lower(),mode)
+            result=latency(mode)
+            assert 'epyc'+model.lower()+': levels_khz=' in result.stdout,result.stderr
             sibling=18 if model=='7373X' else 3
             assert result.returncode==0 and f'policies=32 CPU2_sibling=CPU{sibling} ' in result.stdout,result.stderr
     # Only the two sibling threads in the affinity mask: no controller available.

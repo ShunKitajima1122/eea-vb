@@ -23,9 +23,16 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
-AMD汎用の読み取り専用チェックは `bash experiment_adapted.sh --amd-acpi --latency-only-check` と `bash experiment_adapted.sh --amd-acpi --trace-20ms-check` です。型番登録は不要です。CPU2、単独policy、全体と各policyのBoost制御、MSR、PMUなどの条件は各手順書を参照してください。予備測定からは全ソケットに影響するため、専用時間帯に `--allow-global` を指定します。遷移遅延測定と20 ms観測では、AMD汎用とEPYC 4機種のどちらもSMT相方を自動検出します。SMT設定は変更しません。
+AMDの遷移遅延測定と20 ms観測ではCPU2の型番・署名とSMT相方を自動判定します。EPYC 9175F・7373X・7443P・9124には機種別の条件を、その他のAMD CPUには汎用条件を適用します。SMT設定は変更しません。読み取り専用の事前確認は全機種で共通です。
 
-`python3 -I -B cpu_identity.py epyc9175f 2` は論理CPU2のベンダー、ファミリー、モデル番号、CPU名を読み取り、対象機種を照合します。EPYC 9124は `epyc9124` を指定します。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
+```bash
+bash experiment_adapted.sh --latency-only-check
+bash experiment_adapted.sh --trace-20ms-check
+```
+
+予備・本測定では全ソケットのpolicyとBoostに影響するため、許可された専用時間帯に `--allow-global` を指定します。論理CPUごとに独立したpolicy、MSR、PMUなどの条件は各手順書を参照してください。
+
+`python3 -I -B cpu_identity.py amd-auto 2` でAMDの適用条件名だけを確認できます。Intel向けは `e2136`、`gold6326` または `intel-periodic` を指定します。2 msの観測ではCore i5-6200Uも対象に含める `intel-response` を使います。汎用V-Bは `x86` でAMD・Intelの識別情報を確認し、機種固有の実験には個別の制約があります。これは構成の誤りを検出するための照合です。同型の個体は区別できません。実行前にCPUFreq policy、SMT、affinityと許可された実験範囲も確認してください。
 
 ## 遷移遅延の自動作図
 

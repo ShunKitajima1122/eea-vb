@@ -36,6 +36,13 @@ def identify(cpu, profile, text=None):
     signature = (vendor, int(fields.get('cpu family', '-1')), int(fields.get('model', '-1')))
     if not name or vendor not in ('AuthenticAMD', 'GenuineIntel') or min(signature[1:]) < 0:
         raise ValueError(f'CPU{cpu}: missing/unsupported CPU signature')
+    # Choose by brand first so a known EPYC with a conflicting signature
+    # cannot silently switch to the generic calibration.
+    auto = profile == 'amd-auto'
+    if auto:
+        profile = next((key for key, spec in MODELS.items()
+                        if spec[0] == 'AuthenticAMD' and re.match(spec[3]+r'(?:\s|$)', name)),
+                       'amd-acpi')
     # The portable V-B runner also supports unlisted x86 models.
     if profile == 'amd-acpi':
         flags = set(fields.get('flags', '').split())
@@ -44,19 +51,24 @@ def identify(cpu, profile, text=None):
     elif profile != 'x86' and not any(signature == MODELS[key][:3] and
             re.match(MODELS[key][3]+r'(?:\s|$)', name) for key in PROFILES[profile]):
         raise ValueError(f'CPU{cpu}: {signature} {name} does not match {profile}')
-    return dict(vendor=vendor, family=signature[1], model=signature[2],
+    info = dict(vendor=vendor, family=signature[1], model=signature[2],
                 stepping=fields.get('stepping'), brand=name)
+    if auto:
+        info['profile'] = profile
+    return info
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', choices=['x86', 'amd-acpi', *PROFILES])
+    parser.add_argument('profile', choices=['x86', 'amd-auto', 'amd-acpi', *PROFILES])
     parser.add_argument('cpu', type=int)
     parser.add_argument('--slug', action='store_true')
     args = parser.parse_args()
     try:
         info = identify(args.cpu, args.profile)
-        if args.slug:
+        if args.profile == 'amd-auto' and (not args.slug or info['profile'] != 'amd-acpi'):
+            print(info['profile'])
+        elif args.slug:
             brand = re.sub(r'\s+(?:\d+-Core Processor|with Radeon.*)$', '', info['brand'])
             slug = re.sub('[^a-z0-9]', '', re.sub('^AMD ', '', brand).lower())
             print(slug[:48] or f"amd{info['family']}m{info['model']}")

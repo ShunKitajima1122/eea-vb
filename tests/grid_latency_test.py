@@ -13,6 +13,20 @@ grid = runpy.run_path(str(ROOT/'grid_latency.py'))
 
 
 class SignatureTest(unittest.TestCase):
+    def test_automatic_amd_selection(self):
+        flags = 'flags : lm constant_tsc nonstop_tsc rdtscp msr\n'
+        amd = ('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 1\n'
+               'model name : AMD EPYC 7373X 16-Core Processor\n')
+        other = amd.replace('7373X','7373XL')
+        mixed = other.replace('processor : 2','processor : 0')+'\n'+amd
+        self.assertEqual(identify(2,'amd-auto',mixed)['profile'],'epyc7373x')
+        self.assertEqual(identify(2,'amd-auto',amd.replace('7373X','7443P'))['profile'],'epyc7443p')
+        self.assertEqual(identify(2,'amd-auto',other+flags)['profile'],'amd-acpi')
+        for bad in (amd.replace('25','26')+flags, amd.replace('AuthenticAMD','GenuineIntel')+flags,
+                    other, amd+'\n'+amd, amd.replace('processor : 2','processor : 0')):
+            with self.assertRaises(ValueError):
+                identify(2,'amd-auto',bad)
+
     def test_selected_cpu(self):
         amd = ('processor : 2\nvendor_id : AuthenticAMD\ncpu family : 26\nmodel : 2\n'
                'model name : AMD EPYC 9175F 16-Core Processor\n')

@@ -6,16 +6,18 @@ CPU2で目標の書き込みが完了してから、依存ADD命令列の実行�
 
 **全モードで予備・本測定は全policyを変更し、全体のBoostを一時無効化する。** [20 ms観測](EPYC-20MS-ja.md)と同じくCPU2以外の全CPUに最低値を要求する。全CPUへの変更とCPU2の連続負荷が許可された専用時間帯で実施する。通常優先度の一般ユーザーで実行し、権限が必要な操作は既設の監督ヘルパーに限る。SMT、オンライン状態、上下限、IRQ、カーネル設定は変更しない。
 
-### 型番を指定しない場合の条件
+### CPUの自動判定
 
-`--amd-acpi` は AMD x86-64 のCPU2を使い、型番やソケット数を固定しない。下表の4機種もこの入口を使える。機種別オプションとは校正条件が異なるため、予備から本測定まで同じ入口を使う。
+全機種で同じコマンドを使う。事前確認・予備測定・本測定のたびに、`/proc/cpuinfo` の論理CPU2からベンダー、型番、family、modelを読み取る。下表のEPYC 4機種には機種別の条件を、それ以外のAMD CPUには汎用の条件（`amd-acpi`）を自動で適用する。手動では切り替えられない。既知の型番と署名が一致しない場合や、適用した条件を満たさない場合は停止する。
+
+### その他のAMD CPUに適用する汎用条件
 
 - オンラインCPUが0からの連番（CPU2を含む、最大4,096論理CPU）で、各論理CPUに独立した `acpi-cpufreq` policyと `userspace` が必要。SMTは1コア1～2スレッド。相方の番号は実機から読み、周波数ドメインに他のオンラインコアが含まれる場合は停止する。CPU2と別の物理コアをaffinity内に確保する。
 - 全policyの表と現在の上下限の共通部分から800 MHz以上の整数MHzを使う。`base_frequency` があれば上限に加え、`scaling_boost_frequencies` の値と、最高値が次点より1 MHzだけ高い場合の最高値を除く。両端から200 MHz以上離れた中間候補のうち中点に最も近い値を選ぶ。同距離なら低い方を選ぶ。中間がなければ両端の往復のみ。両端の差も200 MHz未満なら停止する。
 - `constant_tsc`、`nonstop_tsc`、`rdtscp`、`msr`、全体と各policyのBoost制御、各CPUのMSRデバイス、固定PMUイベントを使用する。TSC増加率は実測し、5回の最大差が中央値の1%を超える場合は停止する。読み取り専用チェックでは権限が必要なMSR読み出しやPMUの実動作までは確認できない。
 - `amd-pstate`、共有policy、非連続のオンラインCPUなどは対象外。ドライバやCPU構成の自動変更は行わない。複数ソケットでも**全ソケット**に作用する。手順1で対象ホスト、CPU2、相方、制御側の実行範囲、全policy変更の許可、`levels_khz` と方向数を確認する。
 
-### 機種別オプションを使う場合
+### EPYC 4機種に適用する条件
 
 | 条件 | EPYC 9175F | EPYC 7373X | EPYC 7443P | EPYC 9124 |
 |---|---|---|---|---|
@@ -26,8 +28,8 @@ CPU2で目標の書き込みが完了してから、依存ADD命令列の実行�
 | TSC増加率の許容範囲 | 4,200 tick/µsの±0.5% | 3,050 tick/µsの±2%（暫定） | 2,850 tick/µsの±2%（暫定） | 3,000 tick/µsの±2%（暫定） |
 | ΔTSCの刻み | 42 tickの倍数を確認 | 固定値を仮定せず、校正時の最大公約数を記録 | 校正時の最大公約数を記録 | 校正時の最大公約数を記録 |
 
-- 機種別では1ソケットで全コアが一律に1スレッドまたは2スレッドの構成を使う。各論理CPUに独立した `acpi-cpufreq` policyが必要。周波数ドメインに別の物理コアのオンラインCPUが含まれる場合は停止する。
-- 汎用・機種別とも `thread_siblings_list` からCPU2のSMT相方を自動検出する。手順1で `CPU2_sibling` を確認する。相方にも最低値を要求し、制御と電圧読み取りにはCPU2と別の物理コアを使う。相方で動く他の処理は計測に影響し得る。
+- 表の4機種では1ソケットで全コアが一律に1スレッドまたは2スレッドの構成を使う。各論理CPUに独立した `acpi-cpufreq` policyが必要。周波数ドメインに別の物理コアのオンラインCPUが含まれる場合は停止する。
+- 汎用・機種別とも `thread_siblings_list` からCPU2のSMT相方を自動検出する。手順1で `CPU2_sibling` を確認する。相方にも最低値を要求し、制御にはCPU2と別の物理コアを使う。相方で動く他の処理は計測に影響し得る。
 - `identity.txt` と `settings.txt` に `online_cpus`、`smt`、`cpu2_sibling`（オンラインの相方なしは `-1`）を保存する。予備測定からコア構成や相方の割り当てが変わったら、本測定を停止する。新しい構成で予備測定からやり直す。
 
 [実験プログラムが行う操作](#4-実験プログラムが行う操作)に校正・到達・採否判定の順序を記す。各試行の遅延と採否を保存する。実効周波数の時系列が必要な場合は[20 ms観測](EPYC-20MS-ja.md)を使う。
@@ -36,21 +38,13 @@ CPU2で目標の書き込みが完了してから、依存ADD命令列の実行�
 
 ## 1. 取得・事前確認とヘルパーの準備
 
-[取得手順](GIT-SERVER-ja.md)でこのリポジトリのmainを用意し、対象ホストで**次のうち該当する1行だけ**を実行する。以降は同じ一般ユーザーのBashで手順1～3を実行し、エラー時には先へ進まない。
+[取得手順](GIT-SERVER-ja.md)でこのリポジトリのmainを用意する。対象ホストに一般ユーザーでログインする。手順1～3は同じBashで実行し、エラー時には先へ進まない。
 
 実行前に端末上で対象ホストと利用許可を確認する。リポジトリ内で開始し、結果の保存先を変更する場合は `RESULTS_DIR` にリポジトリ外の絶対パスを指定する。共有するログから端末プロンプト、アカウント名、パス、識別子を除く。
 
 **手順1の最後に共有ヘルパーを照合し、必要なら自動でインストールする。** 更新が許可され、他の測定や未復元状態がないときに実行する。一致時はメッセージを表示してsudoを使わず終了する。不一致時は旧版とSHA256SUMSを `build/helper-backup.XXXXXXXX/` に退避し、未設置時も含めてヘルパーだけをsudoで導入する。更新後の再照合に失敗したら先へ進まない。更新は実験後も残る。[退避と復旧](OPERATIONS-ja.md#epycの共有ヘルパー更新)を参照。
 
-| 機種 | 選択コマンド |
-|---|---|
-| AMD汎用 | `runner=(bash experiment_adapted.sh --amd-acpi --allow-global)` |
-| EPYC 9175F | `runner=(bash experiment_adapted.sh --epyc9175f --allow-global)` |
-| EPYC 7373X | `runner=(bash experiment_adapted.sh --epyc7373x --allow-global)` |
-| EPYC 7443P | `runner=(bash experiment_adapted.sh --epyc7443p --allow-global)` |
-| EPYC 9124 | `runner=(bash experiment_adapted.sh --epyc9124 --allow-global)` |
-
-手順1ではCPU設定を書き換えない。読み取り専用の `--latency-only-check` は `--allow-global` を省略できる。旧手順を使っていた場合も、予備・本測定には機種別オプションまたは `--amd-acpi` と `--allow-global` を明示する。初回の作図環境準備はuvとネットワークが必要。
+読み取り専用の事前確認には `--allow-global` は不要。全機種で予備・本測定のときだけ指定する。初回の作図環境準備はuvとネットワークが必要。
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
@@ -63,7 +57,7 @@ cd "$(git rev-parse --show-toplevel)"
   taskset -pc $$
   cat /sys/devices/system/cpu/online
   cat /sys/devices/system/cpu/cpufreq/policy2/{scaling_driver,scaling_available_frequencies}
-  "${runner[@]}" --latency-only-check
+  bash experiment_adapted.sh --latency-only-check
   bash plot_results.sh --check
   bash plot_results.sh --offline --check
   bash build_adapted_ftalat.sh --latency-only
@@ -71,7 +65,7 @@ cd "$(git rev-parse --show-toplevel)"
 )
 ```
 
-- CPU型番・署名、CPU2と制御用CPUのaffinity、全CPUのpolicy共有範囲・SMT相方・ドライバ・周波数範囲、配布ファイルのハッシュを検査する。各CPUの `/dev/cpu/N/msr` がない場合は管理者に確認する。機種、`levels_khz`、`background_khz`、各方向の実行計画が意図どおりか確認する。
+- CPU型番・署名、CPU2と制御用CPUのaffinity、全CPUのpolicy共有範囲・SMT相方・ドライバ・周波数範囲、配布ファイルのハッシュを検査する。各CPUの `/dev/cpu/N/msr` がない場合は管理者に確認する。自動判定された機種と条件、`levels_khz`、`background_khz`、各方向の実行計画が意図どおりか確認する。
 - 機種別では[7443P](https://www.amd.com/en/products/processors/server/epyc/7003-series/amd-epyc-7443p.html)は24コア、他の3機種は16コアであることを確認する。familyとmodelは9175Fが26と2、7373Xと7443Pが25と1、[9124](https://www.amd.com/en/products/processors/server/epyc/4th-generation-9004-and-8004-series/amd-epyc-9124.html)が[25と17](https://www.spec.org/cpu2017/results/res2025q4/cpu2017-20251121-50518.pdf#page=5)。
 - 全4機種で全policyの `scaling_available_frequencies` の共通部分から、1,000 MHz以上かつ機種上限（9175Fは4,200 MHz、7373Xは3,050 MHz、7443Pは2,850 MHz、9124は3,000 MHz）以下の整数MHzを抽出する。最低・最高とその中点に最も近い内側の1点を選ぶ。同距離なら低い方を使う。最低は2,000 MHz以下、最高は2,800 MHz以上、隣接差は200 MHz以上が必要。3点を選べない場合や要求がpolicyの上下限を外れる場合は停止する。
 - 機種別では測定プロセスには周波数要求用FD 3だけを委譲する。ヘルパーのperfイベントの事前オープンと測定プロセス用のオープンをどちらも省く。汎用では固定周波数での照合のためFD 4も使う。
@@ -81,11 +75,8 @@ cd "$(git rev-parse --show-toplevel)"
 ここから全CPUに影響する。結果はリポジトリの外の新規ディレクトリに保存する。`pilot` と `main` はプログラムが作成するため、事前に作成しない。別実験の定常確認や旧版の予備結果は流用できない。
 
 ```bash
-# 汎用ではCPU名を読み、機種別では指定した型番を使う。例 epyc9175f-latency.XXXXXXXX
-cpu_tag=${runner[2]#--}
-if [[ $cpu_tag == amd-acpi ]]; then
-  cpu_tag=$(python3 -I -B cpu_identity.py amd-acpi 2 --slug)
-fi
+# CPU2の型番を自動取得。例 epyc9175f-latency.XXXXXXXX
+cpu_tag=$(python3 -I -B cpu_identity.py amd-auto 2 --slug)
 mkdir -p "${RESULTS_DIR:-$(dirname "$PWD")/results}"
 OUT=$(mktemp -d "${RESULTS_DIR:-$(dirname "$PWD")/results}/${cpu_tag:?CPU名の取得に失敗}-latency.XXXXXXXX")
 printf 'Run=%s\n' "${OUT##*/}"
@@ -94,7 +85,7 @@ printf 'Run=%s\n' "${OUT##*/}"
   test -d "$OUT"
   test -z "$(git status --porcelain)"
   git rev-parse HEAD > "$OUT/git-commit.txt"
-  "${runner[@]}" --latency-only-pilot "$OUT/pilot"
+  bash experiment_adapted.sh --allow-global --latency-only-pilot "$OUT/pilot"
   python3 -I -B grid_sweep.py pilot "$OUT/pilot" latency_only_v2
   diff -u "$OUT/pilot/"{before,after}/cpufreq.txt
   cat "$OUT/pilot/"{settings.txt,tsc.txt,plan.txt,difference-summary.csv}
@@ -120,7 +111,7 @@ printf 'Run=%s\n' "${OUT##*/}"
   test "$(cat "$OUT/git-commit.txt")" = "$(git rev-parse HEAD)"
   test -z "$(git status --porcelain)"
   dest="$OUT/main"
-  "${runner[@]}" --latency-only "$OUT/pilot" "$dest"
+  bash experiment_adapted.sh --allow-global --latency-only "$OUT/pilot" "$dest"
   grep -qx 'state=complete' "$dest/comparison-status.txt"
   grep -qx 'trials_per_condition=10000' "$dest/settings.txt"
   python3 -I -B - "$dest/difference-summary.csv" <<'PY'
@@ -176,8 +167,8 @@ diff -u "$D/before/cpufreq.txt" "$OUT/recovered/cpufreq.txt"
 | 要求後の経過時間（µs） | `CLOCK_MONOTONIC_RAW` で要求書き込み直後と各標本の終了（校正では各ブロックの開始・終了）を計時する | 到達遅延の算出、時間切れと観測の途切れの判定に使う |
 
 - **1標本**　`CPUID → RDTSC` の後、同じレジスタ（EAX）に1を足す命令を128個ずつ8回、計1,024個実行し、`RDTSCP → CPUID` で計時を終える。前の加算結果を次の加算に使うため、コア周波数が高いほど、この命令列を終えるまでのΔTSCは小さくなる。計時区間にはループ等の処理も含まれる。
-- **校正専用の1ブロック**　100標本を続けて測る。ブロックが200 µsを超えたら無効とする。時間内の標本に0、または `--epyc9175f` で42 tickの倍数でない値があれば測定を中止する。ブロック内の中央値の2倍を超える標本を除き、90標本以上残れば平均を求める。無効なブロックは一致に数えない。生の標本はこの計算後に破棄する。
-- **両端の校正**　上昇・下降のどちらでも、まず低い方、次に高い方を要求する。それぞれCPU2で時計を読み続けて200 ms負荷をかけ、設定を照合してから100ブロックを測る。各端点で90ブロック以上が有効であることを確認する。`--epyc9175f` は各端点の少なくとも1ブロックで、最小値より42 tick大きい標本を要求する。その他のモードでは端点ごとに観測したΔTSCの最大公約数を `LATENCY_TSC` に記録する。
+- **校正専用の1ブロック**　100標本を続けて測る。ブロックが200 µsを超えたら無効とする。時間内の標本に0、または EPYC 9175Fで42 tickの倍数でない値があれば測定を中止する。ブロック内の中央値の2倍を超える標本を除き、90標本以上残れば平均を求める。無効なブロックは一致に数えない。生の標本はこの計算後に破棄する。
+- **両端の校正**　上昇・下降のどちらでも、まず低い方、次に高い方を要求する。それぞれCPU2で時計を読み続けて200 ms負荷をかけ、設定を照合してから100ブロックを測る。各端点で90ブロック以上が有効であることを確認する。EPYC 9175Fは各端点の少なくとも1ブロックで、最小値より42 tick大きい標本を要求する。その他のモードでは端点ごとに観測したΔTSCの最大公約数を `LATENCY_TSC` に記録する。
 - **到達範囲**　各端点の有効なブロック平均の中央値を使い、2点から `D(f) = a + b/f` を求める（fはMHz）。下限は `D(f)` と `D(f + 100)` の中点、上限は `D(f)` と `D(f − 100)` の中点で、両境界を含む。100 MHzは範囲を定める参照幅であり、CPUが100 MHzずつ、または1 msごとに動くことは仮定しない。**途中の周波数を100 MHzずつ順に要求する操作は行わない。**
 - **校正の合否**　各端点で校正100ブロック中80個以上が範囲内に入ること、低周波側の中央値の方が大きいこと、両範囲が重ならないことを確認する。機種別では要求の取り違えを検出する補助条件として、各中央値と要求MHzの積が `1,080 × TSC増加率（tick/µs）` の±5%以内にあることを要求する。9175Fでは4,200を用いて4,536,000 tick·MHzを基準とし、7373X・7443P・9124ではTSC増加率の実測値を使う。1,080は9175Fの実測に基づく依存ADD 1,024回と計時などのコアサイクル数の目安で、7373X・7443P・9124では暫定値として予備測定で適否を確認する。到達範囲は両端の実測値から求める。各端点の中央値、換算したコアサイクル数（`中央値 × 要求MHz ÷ TSC増加率`）と1,080との比を、合否判定の前に `LATENCY_FIXED` として `helper.log` に記録する。判定は両端点の記録後に行うため、片方が外れても両端点の値が残る。
 

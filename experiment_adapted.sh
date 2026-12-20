@@ -5,6 +5,7 @@ export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
+# The legacy probes below remain specific to the 9175F.
 profile=epyc9175f
 generic=0
 directions=6
@@ -16,23 +17,35 @@ allow_global=0
 latency=0
 trace_trials=10
 level_args=()
-if [[ ${1:-} == --amd-acpi || ${1:-} == --epyc9175f || ${1:-} == --epyc7373x || ${1:-} == --epyc7443p || ${1:-} == --epyc9124 ]];then
- profile=${1#--}
- if [[ $profile == epyc7443p ]];then base_mhz=2850;fi
- if [[ $profile == epyc9124 ]];then base_mhz=3000;fi
- if [[ $profile == amd-acpi ]];then generic=1;fi
- shift
- if [[ ${1:-} == --allow-global ]];then allow_global=1;shift;fi
- if [[ ${1:-} != --latency-only* ]];then
-  case "${1:-}:$#" in
-   --trace-20ms-check:1) ;;
-   --trace-20ms-pilot:2) trace_trials=2;set -- "$1" "" "$2" ;;
-   --trace-20ms:3) [[ -n $2 ]] || die 'Pilot directory required' ;;
-   *) die "$profile: expected --trace-20ms-check, --trace-20ms-pilot NEW_DIRECTORY, --trace-20ms PASSED_PILOT NEW_DIRECTORY or --latency-only mode" ;;
-  esac
-  [[ $1 == --trace-20ms-check || $allow_global == 1 ]] ||
-   die '20 ms runs change all policies and disable global Boost. Use --allow-global after the model in an approved time slot.'
+if [[ ${1:-} == --epyc* || ${1:-} == --amd-acpi ]];then
+ die 'CPU selection is automatic. Remove the model option and run --latency-only-check or --trace-20ms-check.'
+fi
+if [[ ${1:-} == --allow-global ]];then
+ allow_global=1;shift
+ [[ ${1:-} == --latency-only* || ${1:-} == --trace-20ms* ]] || die 'Expected latency or 20 ms mode after --allow-global'
+fi
+if [[ ${1:-} == --latency-only* || ${1:-} == --trace-20ms* ]];then
+ case "$1:$#" in
+  --latency-only-check:1|--trace-20ms-check:1) ;;
+  --latency-only-pilot:2|--trace-20ms-pilot:2) set -- "$1" "" "$2" ;;
+  --latency-only:3|--trace-20ms:3) [[ -n $2 ]] || die 'Pilot directory required' ;;
+  *) die 'Usage: bash experiment_adapted.sh [--allow-global] --{latency-only,trace-20ms}{-check,-pilot NEW_DIRECTORY, PASSED_PILOT NEW_DIRECTORY}' ;;
+ esac
+ [[ $1 == *-check || $allow_global == 1 ]] ||
+  die 'Measurements change all policies and disable global Boost. Use --allow-global before the measurement mode in an approved time slot.'
+ profile=$(python3 -I -B "$ROOT/cpu_identity.py" amd-auto 2) || die 'AMD CPU detection failed'
+ case "$profile" in
+  epyc9175f|epyc7373x) ;;
+  epyc7443p) base_mhz=2850 ;;
+  epyc9124) base_mhz=3000 ;;
+  amd-acpi) generic=1 ;;
+  *) die 'Unexpected AMD CPU profile' ;;
+ esac
+ if [[ $1 == --trace-20ms* ]];then
   trace20=1
+  if [[ $1 == --trace-20ms-pilot ]];then trace_trials=2;fi
+ else
+  latency=1
  fi
 fi
 # Only the latency and 20 ms protocols accept SMT. Older probes keep CPU2 alone.
@@ -71,10 +84,9 @@ check_affinity(){
  python3 -I -B -c 'import os,sys; a=os.sched_getaffinity(0); sys.exit(0 if 2 in a and a-{2,int(sys.argv[1])} else 1)' "${sibling2:-2}" ||
   die 'CPU2 and a control CPU outside its physical core must be available'
 }
-if [[ $# == 1 && ( $1 == --latency-only-check || $trace20 == 1 ) ]];then
+if [[ ${1:-} == --latency-only-check || ${1:-} == --trace-20ms-check ]];then
  ((EUID!=0)) || die 'Run without sudo'
  python3 -I -B "$ROOT/cpu_identity.py" "$profile" 2
- if [[ $1 == --latency-only-check ]];then latency=1;fi
  sweep_preflight
  (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
  if ((trace20));then
@@ -105,14 +117,8 @@ fi
 SWEEP=0;pilot=''
 program=adapted_ftalat
 helper_args=()
-if [[ ${1:-} == --latency-only* ]];then
- case "$1:$#" in
-  --latency-only-pilot:2) set -- "$1" "" "$2" ;;
-  --latency-only:3) pilot=$2; [[ -n $pilot ]] || die 'Pilot directory required' ;;
-  *) die 'Usage: bash experiment_adapted.sh --amd-acpi|--epyc9175f|--epyc7373x|--epyc7443p|--epyc9124 --allow-global --latency-only-pilot NEW_DIRECTORY | --latency-only PASSED_PILOT NEW_DIRECTORY' ;;
- esac
- ((allow_global)) || die "Latency measurements change all policies and disable global Boost. Use the CPU model option followed by --allow-global in an approved time slot."
- latency=1
+if ((latency));then
+ if [[ $1 == --latency-only ]];then pilot=$2;fi
  program=latency_only
  helper_args=(--no-cycles)
  if ((generic));then program=latency_acpi;helper_args=(--cycles-times);cycles_fd=4;fi
@@ -123,7 +129,6 @@ if [[ ${1:-} == --grid-sweep && $# == 4 ]];then
 elif [[ ${1:-} == --grid-sweep ]];then
  die 'Usage: bash experiment_adapted.sh --grid-sweep PASSED_CHECK NEW_DIRECTORY PASSED_PILOT'
 fi
-if [[ ${1:-} == --trace-20ms* ]] && ((!trace20));then die 'Specify the AMD profile and --allow-global for 20 ms runs';fi
 [[ $# == 3 && ( $1 == --compare || $1 == --iqr-stable || $1 == --wait-5ms || $1 == --grid-latency || $1 == --grid-sweep-pilot || $1 == --grid-sweep || $latency == 1 || $trace20 == 1 ) ]] || {
  echo 'Usage: bash experiment_adapted.sh [--rt-priority 0|99] [--compare-median | --post-5ms] [--background-khz 1500000|2800000] --compare|--iqr-stable|--wait-5ms|--grid-latency|--grid-sweep-pilot|--grid-sweep PASSED_CHECK NEW_DIRECTORY [PASSED_PILOT]' >&2;exit 2;
 }

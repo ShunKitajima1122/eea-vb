@@ -1,3 +1,7 @@
+Automatic AMD CPU selection for latency and 20 ms measurements / WSL Ubuntu x86-64:
+PASS: both builds and bash run_ftalat.sh --self-test. Simulated both measurements without model switches on 9175F, 7373X, 7443P, 9124 and an unlisted AMD CPU. Checked SMT, old option rejection, signature conflicts, missing global permission and incompatible pilots. The runbook commands passed Bash syntax checks. Verified CPU-based directory names for all ten combinations of CPU and measurement.
+No privileged installation or physical CPU changes. Hardware response and sensor availability still require fresh pilots.
+
 SMT for named EPYC latency and 20 ms profiles / WSL Ubuntu x86-64:
 PASS: both builds, bash run_ftalat.sh --self-test, separate extended C environment checks for 32 and 48 policies, and Bash syntax checks for the runbooks.
 Additional simulated runs for 9175F, 7373X and 9124 with 32 policies each completed the latency pilot and 60,000 main trials, plus all six 20 ms pilot and main directions. The 7443P tests covered 24 and 48 policies. Checked CPU2 siblings 3, 18 and 26, controller and voltage reader placement, inconsistent topology, shared policies, background request changes and rejection of mismatched pilots.

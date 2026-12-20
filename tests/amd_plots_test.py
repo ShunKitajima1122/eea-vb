@@ -19,6 +19,10 @@ def inspect(fig, folder, stem, plt):
         assert ax.axison and ax.get_xlim()[0] == ax.get_ylim()[0] == 0
         charts[stem] = ax
     save(fig, folder, stem, plt)
+    assert ax.get_xlabel() and '(' in ax.get_ylabel()
+    assert ax.yaxis.label.get_rotation() == 0
+    assert ax.yaxis.label.get_horizontalalignment() == 'right'
+    assert ax.yaxis.get_label_position() == 'left'
 
 
 plot['save_figure'] = inspect

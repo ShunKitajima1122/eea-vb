@@ -24,7 +24,7 @@ BIN = 100
 HISTOGRAM_US = 25
 METRICS = {'estimated_mhz': ('frequency', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'),
            'execution_ns': ('execution', 'Time per 1024 ADD (ns)   ·   ΔTSC / 4.2'),
-           'cycles_per_thread_us': ('cycles', 'Core cycles / thread µs'),
+           'cycles_per_thread_us': ('cycles', 'Effective frequency (MHz)'),
            'median_ticks': ('ticks', 'Median ΔTSC (ticks)')}
 
 
@@ -195,7 +195,7 @@ def plan(mode, *, legacy=False, pairs=None, recorded_trials=None):
     if mode == 'latency-only' and recorded_trials in (100, 1000, LATENCY_TRIALS):
         latency_n = recorded_trials
     sizes = {'grid-sweep-pilot': 10, 'grid-sweep': 100,
-             'trace-20ms-pilot': 2, 'trace-20ms': 10,
+             'trace-30ms-pilot': 2, 'trace-30ms': 10,
              'latency-only-pilot': 10, 'latency-only': latency_n}
     if mode not in sizes:
         raise ValueError('unexpected sweep mode')
@@ -414,9 +414,9 @@ def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None)
         summary[reason+'_failures'] = sum(reason in t['reason'].split('|') for t in trials)
     fig, ax = plt.subplots(figsize=(11, 5), layout='constrained')
     ax.set_title(f'{title}    |    {len(kept):,} / {len(trials):,} accepted')
+    ax.set(xlabel='Trial index', ylabel='Arrival latency (ms)', xlim=(-.5, len(trials)-.5))
     if kept:
         ax.scatter([int(t['trial']) for t in kept], times/1000, s=10, color=plot['BLUE'])
-        ax.set(xlabel='Trial index', ylabel='Arrival latency (ms)', xlim=(-.5, len(trials)-.5))
     else:
         plot['message'](ax, 'No accepted trials')
     plot['save_figure'](fig, dest, 'grid-latency', plt)
@@ -431,7 +431,7 @@ def condition(dest, start, target, trials, plt, np, *, latency=False, hist=None)
         detail = f'median {np.median(times)/1000:.3f} ms'
     else:
         detail = 'No accepted trials'
-    ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials',
+    ax.set(xlabel='Arrival latency (ms)', ylabel='Accepted trials (count)',
            xlim=(0, edges[-1]/1000), ylim=(0, peak*1.1))
     ax.set_title(f'{title}    |    {HISTOGRAM_US} µs bins    ·    {detail}'
                  f'    |    {len(kept)} / {len(trials)} accepted')

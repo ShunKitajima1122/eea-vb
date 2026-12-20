@@ -74,8 +74,8 @@ def discover(root, choice):
                 interval = str(int(source['update_interval_ms'])*1000)
             if not interval.isdigit() or int(interval)==0:
                 print('WARNING: unknown sensor update interval', file=sys.stderr)
-            elif int(interval)>=20000:
-                print('WARNING: sensor update interval >= 20 ms', file=sys.stderr)
+            elif int(interval)>=30000:
+                print('WARNING: sensor update interval >= 30 ms', file=sys.stderr)
             return dict(source, state='enabled', required=choice!='auto', period_ns=PERIOD_NS,
                         declared_interval_us=int(interval) if interval.isdigit() and int(interval)>0 else None,
                         clock='CLOCK_MONOTONIC_RAW', unit='mV')
@@ -160,6 +160,8 @@ def analyze(folder, write=True):
             if not 0<int(mv)<=2000:
                 raise ValueError('invalid voltage sample')
             samples.append((a,b,int(mv)))
+    config = folder/'settings.txt'
+    duration_us = 30000 if config.exists() and 'method=amd_trace_v3' in config.read_text().splitlines() else 20000
     windows = []
     with (folder/'probe.csv').open() as stream:
         for row in csv.DictReader(stream):
@@ -169,7 +171,7 @@ def analyze(folder, write=True):
     for trial,before,zero in windows:
         post = []
         for a,b,mv in samples:
-            if a < zero-5_000_000 or b>zero+20_000_000 or (a<zero and b>before):
+            if a < zero-5_000_000 or b>zero+duration_us*1000 or (a<zero and b>before):
                 continue
             mid = ((a-zero)+(b-zero))/2000
             points.append(dict(trial=trial,write_done_ns=zero,begin_us=(a-zero)/1000,
@@ -178,7 +180,7 @@ def analyze(folder, write=True):
                 post.append((mid,mv))
         times = [t for t,_ in post]
         values = {v for _,v in post}
-        edges = [0,*times,20000]
+        edges = [0,*times,duration_us]
         summaries.append(dict(trial=trial,post_reads=len(post),distinct_mv=len(values),
                               first_us=times[0] if times else '',last_us=times[-1] if times else '',
                               max_gap_us=max(b-a for a,b in zip(edges,edges[1:]))))
@@ -193,8 +195,8 @@ def analyze(folder, write=True):
     warnings = []
     if not interval:
         warnings.append('sensor update interval unknown')
-    elif interval >= 20000:
-        warnings.append('sensor update interval >= 20 ms')
+    elif interval >= duration_us:
+        warnings.append(f'sensor update interval >= {duration_us//1000} ms')
     elif interval >= 1000:
         warnings.append('sensor update interval >= 1 ms')
     if any(r['post_reads'] < 2 or r['max_gap_us'] > 2000 for r in summaries):
@@ -224,8 +226,9 @@ def plot_voltage(folder, dest, plt, save_figure, settings):
         ax.scatter([r['mid_us']/1000 for r in group],[r['millivolts'] for r in group],
                    color=color,s=20,label=label)
     ax.axvline(0,color='#627488',lw=1)
-    ax.set_xticks(range(-5,21))
-    ax.set(xlim=(-5,20),xlabel='Time from request write completion (ms)',ylabel='Sensor voltage (mV)')
+    end_ms = 30 if settings.get('method') == 'amd_trace_v3' else 20
+    ax.set_xticks(range(-5,end_ms+1))
+    ax.set(xlim=(-5,end_ms),xlabel='Time from request write completion (ms)',ylabel='Sensor voltage (mV)')
     ax.ticklabel_format(axis='y',style='plain',useOffset=False)
     label = source['label'] or Path(source['path']).name
     n = int(settings.get('trials',10))

@@ -46,6 +46,38 @@ class SignatureTest(unittest.TestCase):
 
 
 class GridTest(unittest.TestCase):
+    def test_calibrated_trace(self):
+        plot = grid['plot']
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder/'settings.txt').write_text(
+                'method=amd_trace_v3\ntrace_us=30000\nstrategy=trace-30ms-pilot\ntrials=2\n'
+                'tsc_ticks_per_ns=3\nlevels_khz=1500000,3000000\nstart_khz=1500000\ntarget_khz=3000000\n')
+            # D(f) = 40 + 3240000/f. Both checks are exactly at the 50 MHz limit.
+            calibration = folder/'trace-calibration.csv'
+            calibration.write_text('khz,center_ticks,check_ticks,usable,pmu_mhz,estimated_mhz,error_mhz\n'
+                                   '1500000,2200,2200,90,1550,1500,50\n3000000,1120,1120,99,2950,3000,50\n')
+            with (folder/'probe.csv').open('w') as stream:
+                w = csv.writer(stream)
+                w.writerow('trial block write_begin_ns write_done_ns begin_ns end_ns'.split()+
+                           [f'ticks_{i}' for i in range(100)])
+                for trial in range(2):
+                    zero = (trial+1)*10**9
+                    for block in range(-5,300):
+                        begin = zero+block*100000-(1000 if block<0 else 0)
+                        d = 2200 if block<0 else 1660 if block<280 else 1120
+                        w.writerow([trial,block,zero-1000,zero,begin,begin+100000]+[d]*90+[9999]*10)
+            rows = plot['read_trace'](folder)
+            self.assertEqual(len(rows),610)
+            self.assertAlmostEqual(rows[5]['estimated_mhz'],2000)
+            self.assertEqual(rows[-1]['valid'],1)
+            quality = plot['matched_quality'](rows[:305],1500,3000,30000,'estimated_mhz')
+            self.assertEqual((quality['quality_ok'],quality['tail_blocks'],quality['coverage_fraction']),(1,20,1))
+            plot['validate_trace'](folder)
+            calibration.write_text(calibration.read_text().replace('1550,1500,50','1551,1500,51'))
+            with self.assertRaisesRegex(ValueError,'cross-check failed'):
+                plot['validate_trace'](folder)
+
     def test_trace_quality_boundaries(self):
         quality=runpy.run_path(str(ROOT/'plot_results.py'))['matched_quality']
         # Exactly 90% coverage with a 250 us gap after each group of blocks.
@@ -117,14 +149,14 @@ class GridTest(unittest.TestCase):
         for count in (100,1000,10000):
             archive = list(sweep['plan']('latency-only',recorded_trials=count,pairs=sweep['PAIRS']))
             self.assertEqual(archive, [(b,x,y,count) for b,x,y,_ in tasks])
-        for mode in ('trace-20ms','trace-20ms-pilot','latency-only','latency-only-pilot'):
+        for mode in ('trace-30ms','trace-30ms-pilot','latency-only','latency-only-pilot'):
             with self.assertRaises(ValueError):
                 list(sweep['plan'](mode))
             pairs=((800000,2500000),(2500000,800000))
             actual=list(sweep['plan'](mode,pairs=pairs))
             self.assertEqual({(a,b) for _,a,b,_ in actual},set(pairs))
             self.assertEqual(len(actual),2)
-        self.assertEqual({n for *_,n in sweep['plan']('trace-20ms',pairs=pairs)},{10})
+        self.assertEqual({n for *_,n in sweep['plan']('trace-30ms',pairs=pairs)},{10})
         refs={k:dict(mean_center_ticks=17+4500000/(k/1000)) for k in (1500000,4200000)}
         model=grid['fit_ticks'](refs)
         self.assertAlmostEqual(grid['estimate_mhz'](17+4500000/2800,model),2800)

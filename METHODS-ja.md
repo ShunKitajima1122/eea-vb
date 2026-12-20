@@ -1,30 +1,30 @@
 # V-B：測定方法と実装
 
-実行コマンド、共有サーバーへの影響、復旧手順は[OPERATIONS-ja.md](OPERATIONS-ja.md)に集約した。この文書は測定方法と出力の定義を管理する。
+実行コマンド、共有サーバーへの影響、復旧手順は [OPERATIONS-ja.md](OPERATIONS-ja.md) に集約した。この文書は測定方法と出力の定義を管理する。
 
 ## AMDの周波数遷移実験
 
-[遷移遅延測定](EPYC-LATENCY-ja.md#4-実験プログラムが行う操作)と[20 ms観測](EPYC-20MS-ja.md#4-実験プログラムが行う操作)は、全AMD CPUで同じ `amd-acpi` の処理を使う。型番と署名は記録用。AMDベンダー、必要な命令と時計、論理CPUごとに独立したpolicy、SMT相方、許可CPU、Boost制御、MSR、PMUを確認する。全policyのACPI表と許可範囲からBoost候補を除いて共通の2点または3点を選ぶ。CPU2で計測し、SMT相方を含む非対象CPUには最低値を要求する。監督ヘルパーと電圧読み取りは測定コアの外で動かす。
+[遷移遅延測定](EPYC-LATENCY-ja.md#4-実験プログラムが行う操作) と [30 ms観測](EPYC-30MS-ja.md#4-実験プログラムが行う操作) は、全AMD CPUで同じ `amd-acpi` の処理を使う。型番と署名は記録用。AMDベンダー、必要な命令と時計、論理CPUごとに独立したpolicy、SMT相方、許可CPU、Boost制御、MSR、PMUを確認する。全policyのACPI表と許可範囲からBoost候補を除いて共通の2点または3点を選ぶ。CPU2で計測し、SMT相方を含む非対象CPUには最低値を要求する。監督ヘルパーと電圧読み取りは測定コアの外で動かす。
 
 TSC増加率は実測値を使う。遅延測定は各方向の低い側・高い側を順に要求してPMUで独立に照合し、各端点で100標本の有効なブロック平均の中央値を求める。ここから `D(f) = a + b/f` と到達範囲を決める。
 
 遷移遅延の予備は各方向10試行、本測定は各方向10,000試行を1バッチで実施する。棄却試行を補充しない。全入口の `latency_only_v2` は開始値への復帰を目標側と同じ方法で確認し、5 ms＋0～999 µs待機して再検査する。1標本ずつ更新する20標本の平均を用い、重ならない5窓が連続一致した組の先頭窓終了を到達とする。次の独立した5窓中4窓以上で採用する。要求書き込み完了からの候補・確認・検証終了を個別に記録する。校正だけは100標本ブロックを維持する。100 MHzは帯の境界計算に用いる参照幅。旧版の遅延とは別集計とする。
 
-20 ms観測は開始要求後の40 ms＋追加待機、100標本ごとのPMU・ΔTSC測定、別コアの電圧読み取りを維持する。
+30 ms観測も方向ごとに同じ2点校正を行う。両端点で新たに100ブロックずつ測り、推定値とPMU実効周波数との差が50 MHzと要求値の5%の小さい方以内であることを確認し、PMUのFDを閉じる。各試行は開始要求後40 ms＋0～999 µs待機し、要求前5ブロックと目標の書き込み完了後30 msを記録する。試行中は壁時計とΔTSCを使う。100標本ごとに外れ値を除いた平均 $D$ を求めて $b/(D-a)$ に換算する。電圧は別コアで並行して取得する。
 
 両実験とも予備測定と本測定で起動IDのハッシュ、ソースとヘルパー、選択した周波数、CPU構成と復元を照合する。ヘルパーのログでは非rootの実行を検査し、正のUIDを `nonroot` と表示する。復元に必要なPIDは保持する。過去の記録やエラーの出力は外部に共有する前に識別情報を確認する。
 
 ## 著者コードと移植範囲
 
-対象論文はR. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,” IEEE CLUSTER 2021（[IEEE Xplore](https://ieeexplore.ieee.org/document/9556102)、DOI 10.1109/Cluster48925.2021.00087）。著者コードの出典は[tud-zih-energy/2021-rome-ee のftalat](https://github.com/tud-zih-energy/2021-rome-ee/tree/ee736c39894fada887200103d84ded9c5883fae1/ftalat)、固定commit `ee736c39894fada887200103d84ded9c5883fae1`。未変更の20ファイルはupstream/、Git blob SHAはUPSTREAM.txt、移植版はpatched/、差分はCHANGES.patch。
+対象論文はR. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,” IEEE CLUSTER 2021（ [IEEE Xplore](https://ieeexplore.ieee.org/document/9556102) 、DOI 10.1109/Cluster48925.2021.00087）。著者コードの出典は [tud-zih-energy/2021-rome-ee のftalat](https://github.com/tud-zih-energy/2021-rome-ee/tree/ee736c39894fada887200103d84ded9c5883fae1/ftalat) 、固定commit `ee736c39894fada887200103d84ded9c5883fae1` 。未変更の20ファイルはupstream/、Git blob SHAはUPSTREAM.txt、移植版はpatched/、差分はCHANGES.patch。
 
 v6ではupstream/とpatched/の測定コードをv5.1から変更していない。変更対象は全policyの設定・復元、定常診断、実験入口、文書整理。旧独自ループのvb_transition.cは使わない。
 
-v6.1はpatched/main.cへ条件付きの試行診断を追加した。通常ビルドでは無効で、`--trial-diagnostics`を指定した診断ビルドだけ、各判定で既に求めた値を記録する。upstream原本、rootヘルパー、短命令列、校正・判定の式は変えていない。
+v6.1はpatched/main.cへ条件付きの試行診断を追加した。通常ビルドでは無効で、 `--trial-diagnostics` を指定した診断ビルドだけ、各判定で既に求めた値を記録する。upstream原本、rootヘルパー、短命令列、校正・判定の式は変えていない。
 
-v7/v8は`settling_probe.c`という別の診断実行ファイルを使う。v8では診断の校正をウォームアップ後の共通ブロック採取に変更し、起動直後の校正も比較用に残す。v6.1のupstream/・patched/・run_ftalat.sh・rootヘルパーは変更しない。通常V-Bの判定緩和や全コア同時遷移の実験は含めない。実行手順はOPERATIONSに集約する。
+v7/v8は `settling_probe.c` という別の診断実行ファイルを使う。v8では診断の校正をウォームアップ後の共通ブロック採取に変更し、起動直後の校正も比較用に残す。v6.1のupstream/・patched/・run_ftalat.sh・rootヘルパーは変更しない。通常V-Bの判定緩和や全コア同時遷移の実験は含めない。実行手順はOPERATIONSに集約する。
 
-v9は`adapted_ftalat.c`の別測定プログラムを追加する。v8の校正・採取・環境診断・出力を条件付きで再利用し、既存の著者版測定とv8診断の既定動作を保つ。新しい復帰処理と校正を採用するため、出力は`method=adapted_v9 paper_equivalent=0`と明示する。
+v9は `adapted_ftalat.c` の別測定プログラムを追加する。v8の校正・採取・環境診断・出力を条件付きで再利用し、既存の著者版測定とv8診断の既定動作を保つ。新しい復帰処理と校正を採用するため、出力は `method=adapted_v9 paper_equivalent=0` と明示する。
 
 著者の依存add命令列（loop.h）とCPUID/RDTSC/RDTSCP（rdtsc.h）は保持する。10,000回の校正、目標性能の四分位範囲への初回到達、100個の短命令列サンプル・95%信頼区間による検証を使う。原本に対する移植修正は次のとおり。
 
@@ -43,7 +43,7 @@ v9は`adapted_ftalat.c`の別測定プログラムを追加する。v8の校正�
 3. ヘルパーは対象周波数の書き込みFD3と、同じ子プロセスのhardware cycles FD4を用意して権限を落とし、Pythonを直接execする。外部timeout等によるforkを間に置かない。時間制限はPython自身のSIGALRM。
 4. 診断はCPU2に固定し、2800000→1500000→2800000kHzを要求する。各段階の約1秒のウォームアップ後、約300ms×10区間を計る。他policyのgovernor・要求・Boostとglobal Boostを各段階と各計測区間の後で読み、変更があれば停止する。
 5. cycles差分/スレッドCPU時間から負荷中の周波数を求める。CPU時間割合90～101%、要求値±5%、読み戻し一致を満たす区間が各段階9/10以上必要。進まないcyclesカウンターは無効データとして停止する。PMUの多重化補正はしていない。
-6. 独立モニターがCPU2のHWCR、P-state要求/状態、CPPC_ENABLE、APERF、MPERFを約100ms間隔で読む。`f_est=4200000×ΔAPERF/ΔMPERF`（kHz）。公称4.2GHzを参照したC0活動中の区間平均の推定であり、アイドル込みの平均や全瞬間の物理クロックを保証する値ではない。
+6. 独立モニターがCPU2のHWCR、P-state要求/状態、CPPC_ENABLE、APERF、MPERFを約100ms間隔で読む。 `f_est=4200000×ΔAPERF/ΔMPERF` （kHz）。公称4.2GHzを参照したC0活動中の区間平均の推定であり、アイドル込みの平均や全瞬間の物理クロックを保証する値ではない。
 7. MSR区間の両端がstatic.csvに記録した定常負荷時間内に入るものだけを照合する。ラベルが同じでも、復元後のアイドル区間を含めない。各段階15区間以上、その90%以上が要求値±5%、Boost禁止、期待するP-state要求/状態（2.8GHz=P1、1.5GHz=P2）、MPERFから推定した活動割合90～105%を満たす必要がある。
 
 他コアは要求値の読み戻しで確認する。その実周波数を連続して測定するものではない。MSR読み取りはCPU2を割り込ませるので、この確認実験を遷移レイテンシとして扱わない。
@@ -87,11 +87,11 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 
 既存v3ヘルパーが同じ全policy・Boost条件を作り、FD3/4を継承した一般ユーザーのCプログラムを直接execする。外部timeoutや測定用子プロセスは挟まない。ソース・boot・カーネル・ヘルパーが一致した定常確認を前提とし、開始/終了スナップショットと復元結果を保存する。環境は校正後、各対照段階後、各復帰診断後に、全policyのgovernor・要求・BoostとCPU2実行位置を読む。途中の外部操作を全瞬間検出する保証はない。
 
-最初に1.5GHz、続いて2.8GHzを要求し、既存のcycles/経過時間による±5%確認直後、それぞれ10,000回を連続採取する。これを`startup-reference`として比較用に保存する。続いて同じ順で各周波数を要求し、確認後に200msの能動ウォームアップを行い、100サンプル×100ブロックを採取する。ブロック間の能動待機は1ms、周波数の再要求はしない。全10,000個を集約した平均・SD・95%CI・IQRを新しい`reference`として検出と検証に使う。このCIが非正・逆転・重複なら停止する。
+最初に1.5GHz、続いて2.8GHzを要求し、既存のcycles/経過時間による±5%確認直後、それぞれ10,000回を連続採取する。これを `startup-reference` として比較用に保存する。続いて同じ順で各周波数を要求し、確認後に200msの能動ウォームアップを行い、100サンプル×100ブロックを採取する。ブロック間の能動待機は1ms、周波数の再要求はしない。全10,000個を集約した平均・SD・95%CI・IQRを新しい `reference` として検出と検証に使う。このCIが非正・逆転・重複なら停止する。
 
-校正ブロック・固定対照・baseline・復帰後検証は、`noinline,noclone`を指定した同じ`collect_samples()`を呼ぶ。著者のloop.h、rdtsc.h、既存のConfInterval.cは変更しない。起動直後の校正は従来型の連続採取なので、共有化の対象外として比較する。検出時の1個を含む検証だけは追加採取が99個で、それ以外のブロックは同じ100個を採取する。直前処理・コード配置・測定対象CPUの状態まで完全一致すると主張するものではない。
+校正ブロック・固定対照・baseline・復帰後検証は、 `noinline,noclone` を指定した同じ `collect_samples()` を呼ぶ。著者のloop.h、rdtsc.h、既存のConfInterval.cは変更しない。起動直後の校正は従来型の連続採取なので、共有化の対象外として比較する。検出時の1個を含む検証だけは追加採取が99個で、それ以外のブロックは同じ100個を採取する。直前処理・コード配置・測定対象CPUの状態まで完全一致すると主張するものではない。
 
-起動直後と新校正の全4組40,000個を、並べ替え・外れ値除外前の順でメモリーに保存する。`calibration-samples.csv`の列は`reference_kind,requested_khz,sample_index,block_index,ticks`。各組のsample_indexは0～9999、startupのblock_indexは-1、新校正は0～99。出力は測定後にまとめて行い、書込み失敗も実行失敗とする。
+起動直後と新校正の全4組40,000個を、並べ替え・外れ値除外前の順でメモリーに保存する。 `calibration-samples.csv` の列は `reference_kind,requested_khz,sample_index,block_index,ticks` 。各組のsample_indexは0～9999、startupのblock_indexは-1、新校正は0～99。出力は測定後にまとめて行い、書込み失敗も実行失敗とする。
 
 固定周波数対照は2.8GHz、1.5GHzの順。各段階の要求・cycles確認後、200msの能動ウォームアップを行い、100サンプル×30ブロックを1msの能動待機を挟んで比較する。ブロック間では周波数要求を出さない。各段階の最後に5msの独立cycles/スレッドCPU時間観測を追加する。
 
@@ -99,15 +99,15 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 
 復帰検出の1個＋99個の検証後、検出から100/500/1000/5000/10000µs以降で各100個を測る。待機はCLOCK_MONOTONIC_RAWによる能動待機。オフセットは「この時刻より前には開始しない」指定であり、前ブロック・OSの中断等で遅れた場合も実開始/終了nsを記録する。最後に5ms cycles観測を行う。集計行は上限512行、校正生データは40,000個をメモリーに保存する。通常終了時は出力を完了してからPROBE_COMPLETEを出す。通常のエラー終了では部分データを出力するが、SIGALRM等の強制中断では保証しない。完了マーカーと完全な生データがない結果は完成した診断とは扱わない。
 
-`probe.csv`の`mean_ticks`・`sd_ticks`・`ci_low/high`は命令列所要時間。`ref_low/high`は比較先の新校正CI、`ci_overlap`は重なり（1/0、対象外-1）。startup-reference/referenceは10000個、calibration-blockと検証ブロックは100個。新校正のreference行のstart/endは100ブロック全体の範囲で、間の1ms待機も含む。calibration-block行は各採取区間そのもの。`request_done_ns`は要求処理から戻った後、`detection_ns`は初回検出を記録した時刻、`block_start/end_ns`は実ブロック区間。checkpoint_us=0は検出した最初の1個を含み、残る99個の区間をblock_start/endで記録する。検出した1個はその区間より前なので、短いブロックのcycles窓と100個の検証窓は完全一致しない。
+`probe.csv` の `mean_ticks` ・ `sd_ticks` ・ `ci_low/high` は命令列所要時間。 `ref_low/high` は比較先の新校正CI、 `ci_overlap` は重なり（1/0、対象外-1）。startup-reference/referenceは10000個、calibration-blockと検証ブロックは100個。新校正のreference行のstart/endは100ブロック全体の範囲で、間の1ms待機も含む。calibration-block行は各採取区間そのもの。 `request_done_ns` は要求処理から戻った後、 `detection_ns` は初回検出を記録した時刻、 `block_start/end_ns` は実ブロック区間。checkpoint_us=0は検出した最初の1個を含み、残る99個の区間をblock_start/endで記録する。検出した1個はその区間より前なので、短いブロックのcycles窓と100個の検証窓は完全一致しない。
 
-`thread_cpu_khz = cycles × 1000000 / thread_cpu_ns`。短い検証ブロックにはカウンター/時計読み取りの相対誤差もあるため、独立周波数の判断は主に`control-frequency` / `return-frequency`の5ms観測を使う。cyclesは多重化補正なし。5ms観測はcycles進行とCPU時間割合90～105%を確認し、条件を満たさないデータから診断の完了を宣言しない。要求周波数との一致自体は原因調査の観測対象で、周波数不一致を隠して停止する判定にはしない。
+`thread_cpu_khz = cycles × 1000000 / thread_cpu_ns` 。短い検証ブロックにはカウンター/時計読み取りの相対誤差もあるため、独立周波数の判断は主に `control-frequency` / `return-frequency` の5ms観測を使う。cyclesは多重化補正なし。5ms観測はcycles進行とCPU時間割合90～105%を確認し、条件を満たさないデータから診断の完了を宣言しない。要求周波数との一致自体は原因調査の観測対象で、周波数不一致を隠して停止する判定にはしない。
 
-`diagnosis.txt`はブロック件数・各試行/オフセットの欠落・重複・早すぎる実行・不正なcycles等を検証する。v8は校正生データ4組×10000個の番号とブロック対応を検証し、全体および各100サンプルの平均・SD・CI・最初の値を独立に再計算して照合する。中央値・IQR・最大・Q3+1.5IQRを超える件数を補助表示するが、サンプルを除外しない。
+`diagnosis.txt` はブロック件数・各試行/オフセットの欠落・重複・早すぎる実行・不正なcycles等を検証する。v8は校正生データ4組×10000個の番号とブロック対応を検証し、全体および各100サンプルの平均・SD・CI・最初の値を独立に再計算して照合する。中央値・IQR・最大・Q3+1.5IQRを超える件数を補助表示するが、サンプルを除外しない。
 
 固定対照は新校正/起動直後の両CIと比較し、平均値の中央値や一致したブロックのSDも表示する。復帰後は新校正CIと各試行のbaseline CIの両方に対する一致数、平均値の中央値、実測オフセットを併記する。校正に一致しなくてもbaselineへ戻るケースを見落とさない。v7 CSVも再解析できるが、校正生データがないことや同じ集計条件でないことを区別する。どの版も、CI一致を物理的整定の証明や統計的同等性検定とは扱わない。
 
-集計行数は--runで356、--controlで266、--settlingで294。モード・行数・完全な生データ・両復元成功が揃えば、CI不一致でも`diagnostic_complete`とする。常に`latency_validated=0`で、通常の採用率やヒストグラムは生成しない。
+集計行数は--runで356、--controlで266、--settlingで294。モード・行数・完全な生データ・両復元成功が揃えば、CI不一致でも `diagnostic_complete` とする。常に `latency_validated=0` で、通常の採用率やヒストグラムは生成しない。
 
 この診断は別バイナリなので、同じloop.hでも命令配置・呼出元・直前の処理が元のrunTestと完全に同じではない。検証区間にも時計・cycles読み取りを追加している。v6.1の挙動を必ず再現する計測器とは主張せず、固定対照と復帰後推移をこの診断内で比較する。診断だけを根拠に通常測定のCIを広げたり、待機変更後の結果を著者版と同一視したりしない。
 
@@ -117,7 +117,7 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 
 各条件でv8と同じ起動直後校正、新校正（200msウォームアップ、100個×100ブロック、1ms間隔）、全40,000サンプルの保存を行う。新校正は両周波数で独立に取得し、正常で分離したCIを要求する。両周波数の30ブロック固定対照と独立5ms cycles/CPU時間を記録する。後者のカウンター進行、CPU時間割合90～105%、要求±5%を確認してから試行を始める。固定対照のCI一致率は記録し、任意の割合へ強制しない。
 
-最初の開始周波数を準備した後、各試行で100個のbaselineを観測する。baselineは追加の採否条件ではない。要求前TSC→目標周波数のfprintf/fflush→要求後TSC→目標IQRへの初回到達→終了TSCの順で計測する。`long_ticks`は要求前から、`short_ticks`は要求処理から戻った後から目標性能検出まで。目標側の検証は検出の1個＋追加99個の平均95%CIを新校正と比較する。著者版の開始前sync()と専用warmup_cpuid()呼出しはこの適応版では行わず、校正・固定対照で命令列を反復した後に計時する。
+最初の開始周波数を準備した後、各試行で100個のbaselineを観測する。baselineは追加の採否条件ではない。要求前TSC→目標周波数のfprintf/fflush→要求後TSC→目標IQRへの初回到達→終了TSCの順で計測する。 `long_ticks` は要求前から、 `short_ticks` は要求処理から戻った後から目標性能検出まで。目標側の検証は検出の1個＋追加99個の平均95%CIを新校正と比較する。著者版の開始前sync()と専用warmup_cpuid()呼出しはこの適応版では行わず、校正・固定対照で命令列を反復した後に計時する。
 
 その後、開始周波数へ戻す処理を次の2方式で比較する。
 
@@ -134,11 +134,11 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 
 各方式・方向は100試行。逆方向でもstart/targetを交換し、同じ復帰方式を使う。比較の実行順は固定で、校正も各条件で取り直すため、方式単独の因果効果を確定する比較ではない。方式間では初回検出条件も違う。結果は条件を明記したパイロットとして評価し、論文と同一条件の再現とは混ぜない。
 
-`raw.txt`は著者互換の3列で、無効なlong/shortを0にし、無効時刻は前の値を保持する。`trials.csv`は41列。無効化前の候補long/short・絶対TSC、最初に検出したticks、反復数、target/baseline/returnの平均/SD/CI、継続確認回数・最終連続数・CI/平均による拒否数、最後の3個の継続確認統計、復帰経過時間、最終検証開始までの時間、ランダム待機を残す。reason_maskは1=目標検出上限、2=目標CI、4=最終復帰CI、8=復帰上限。1/8は途中終了となる。各理由の和を使い、採用0をゼロレイテンシとは解釈しない。
+`raw.txt` は著者互換の3列で、無効なlong/shortを0にし、無効時刻は前の値を保持する。 `trials.csv` は41列。無効化前の候補long/short・絶対TSC、最初に検出したticks、反復数、target/baseline/returnの平均/SD/CI、継続確認回数・最終連続数・CI/平均による拒否数、最後の3個の継続確認統計、復帰経過時間、最終検証開始までの時間、ランダム待機を残す。reason_maskは1=目標検出上限、2=目標CI、4=最終復帰CI、8=復帰上限。1/8は途中終了となる。各理由の和を使い、採用0をゼロレイテンシとは解釈しない。
 
-`probe.csv`は校正・対照・各試行の検証を合わせて566行の補助診断。形式はv8と共通だが、v8専用の行数・段階構成ではないので`analyze_adapted.py`で解析する。`calibration-samples.csv`はv8と同じ40,000個で、全体/各ブロックの平均・SD・CIを再計算して照合する。通常のレイテンシ候補とは別の補助診断として扱う。
+`probe.csv` は校正・対照・各試行の検証を合わせて566行の補助診断。形式はv8と共通だが、v8専用の行数・段階構成ではないので `analyze_adapted.py` で解析する。 `calibration-samples.csv` はv8と同じ40,000個で、全体/各ブロックの平均・SD・CIを再計算して照合する。通常のレイテンシ候補とは別の補助診断として扱う。
 
-`analyze_adapted.py`は100試行・段階構成・raw/trace・各CI・検出範囲・継続条件・待機時間・生データを照合した上で、converted/summary/ヒストグラムを生成する。著者Notebook式と本文式の前後行除外を別々に集計する。summaryのレイテンシ統計とヒストグラムはtime-shortを用い、2000µs超も保存する。採用数が0の条件は`no_samples`、子や復元の異常・不正データは`failed`。完全な100試行と復元が揃うno_samplesだけは次の比較条件へ進めるが、全体の終了コードは非0（2）とする。
+`analyze_adapted.py` は100試行・段階構成・raw/trace・各CI・検出範囲・継続条件・待機時間・生データを照合した上で、converted/summary/ヒストグラムを生成する。著者Notebook式と本文式の前後行除外を別々に集計する。summaryのレイテンシ統計とヒストグラムはtime-shortを用い、2000µs超も保存する。採用数が0の条件は `no_samples` 、子や復元の異常・不正データは `failed` 。完全な100試行と復元が揃うno_samplesだけは次の比較条件へ進めるが、全体の終了コードは非0（2）とする。
 
 試行の測定値はメモリーへ保持し、測定後にまとめて書く。設定・校正等のログは計時区間外で出力する。通常のエラーでは部分データを残すが、alarm等の強制中断時は完全な書込みを保証しない。ADAPTED_COMPLETE、100行のtrial/raw、566行のprobe、40,000個の校正生データと復元成功が揃わない結果は、完成した測定ではない。
 
@@ -148,13 +148,13 @@ TSC校正は一般ユーザーでCPU2に固定し、CLOCK_MONOTONIC_RAWと約200
 
 今回の入口とMSRモニターはEPYC 9175F・CPU2・SMT無効の既知構成に限定する。UEFIで無効なCPUを有効化しない。ソフトウェアの模擬テスト通過と実機の到達性・採用率を区別する。既存の実機結果と新条件の未検証部分はCHANGELOG、テスト証跡はVALIDATIONを参照。
 
-参考：[Linux CPUFreq](https://www.kernel.org/doc/html/v6.11/admin-guide/pm/cpufreq.html)、[acpi-cpufreq Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/acpi-cpufreq.c#L89-L134)、[global/per-policy Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/cpufreq.c#L566-L624)。独自カーネルの追加変更が同一であるとは仮定せず、実機の読み戻し・MSR・性能を確認する。
+参考： [Linux CPUFreq](https://www.kernel.org/doc/html/v6.11/admin-guide/pm/cpufreq.html) 、 [acpi-cpufreq Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/acpi-cpufreq.c#L89-L134) 、 [global/per-policy Boost](https://github.com/torvalds/linux/blob/v6.11/drivers/cpufreq/cpufreq.c#L566-L624) 。独自カーネルの追加変更が同一であるとは仮定せず、実機の読み戻し・MSR・性能を確認する。
 
 ## 非対象コア要求への依存性比較（background_request_dependency_v1）
 
 v9の計測経路を維持し、非対象policy要求値だけを1.5／2.8GHzへ切り替える対照。入口・保存先はOPERATIONSを参照。ABBA/BAABの4ブロックで実行順の影響を観察するが、温度・履歴・校正の影響が消えたと仮定しない。
 
-experiment_background_low.shとexperiment_adapted.shの先頭に任意の`--background-khz`を追加した。省略時は従来の1500000。条件識別へ背景値を記録し、定常確認のPython負荷とv9の環境読み戻しも選択値を検証する。適応版バイナリは末尾の任意引数BACKGROUND_KHZを受け付ける。ヘルパーのCLI・権限・設定保存/復元は変更しない。著者原本・patched/・短命令列・TSCマクロ・判定式は変更しない。通常v8は既定の1.5GHz条件を保持する。
+experiment_background_low.shとexperiment_adapted.shの先頭に任意の `--background-khz` を追加した。省略時は従来の1500000。条件識別へ背景値を記録し、定常確認のPython負荷とv9の環境読み戻しも選択値を検証する。適応版バイナリは末尾の任意引数BACKGROUND_KHZを受け付ける。ヘルパーのCLI・権限・設定保存/復元は変更しない。著者原本・patched/・短命令列・TSCマクロ・判定式は変更しない。通常v8は既定の1.5GHz条件を保持する。
 
 同じバイナリを両背景で使い、校正・対照は条件ごとに取り直す。追加した背景確認は既存verify_environmentの位置で行い、計時ループ内へ処理を追加しない。バイナリの機械語配置が旧配布v9と完全一致するとは主張しない。過去の約13msとの比較に加え、必ず今回の1.5GHz対照と2.8GHzを比較する。
 
@@ -172,11 +172,11 @@ offline_probe.cはadapted_ftalat.cを取り込み、同じrun_pilotをオンラ�
 
 ## 実効周波数応答（frequency_response_v1、別実験）
 
-frequency_response.cは著者のloop/IQR/CIを使用しない。CPU2へ固定した一般ユーザーの取得子が、RDPRUのECX=0でMPERF、ECX=1でAPERFを逐次読み取る。前後にLFENCEとコンパイラのmemory clobberを置き、CLOCK_MONOTONIC_RAWの読取り前後時刻を保存する。2カウンターは同時読取りではなく、短い窓の誤差・更新粒度をゼロとは仮定しない。仕様は[AMD APM Volume 3のRDPRU](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24594.pdf)を参照。CPUID Fn8000_0008 EBX[4]とRDPRUの最大選択番号を確認し、一般ユーザーで命令実行・カウンター進行を試してからrootヘルパーへ進む。
+frequency_response.cは著者のloop/IQR/CIを使用しない。CPU2へ固定した一般ユーザーの取得子が、RDPRUのECX=0でMPERF、ECX=1でAPERFを逐次読み取る。前後にLFENCEとコンパイラのmemory clobberを置き、CLOCK_MONOTONIC_RAWの読取り前後時刻を保存する。2カウンターは同時読取りではなく、短い窓の誤差・更新粒度をゼロとは仮定しない。仕様は [AMD APM Volume 3のRDPRU](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24594.pdf) を参照。CPUID Fn8000_0008 EBX[4]とRDPRUの最大選択番号を確認し、一般ユーザーで命令実行・カウンター進行を試してからrootヘルパーへ進む。
 
 制御は既存の専用ヘルパーから渡されたFD3のpolicy2/scaling_setspeedに、lseek(0)とwriteで周波数値を送る。V-Bのfprintf/fflush計時経路とは別。FD4のperfカウンターはヘルパーの共通インターフェースとして渡されるが、この取得子は読まない。rootコード・MSR・IRQ・C-state設定は変更しない。FD3の実体、UID、CPU2 affinityと、取得区間外でglobal/active policyのBoost・governor・要求値・affected_cpus・オンライン構成を検証する。非対象のオフラインpolicy属性は読まない。
 
-各条件の固定校正は1.5GHz、2.8GHzの順。各200ms能動ウォームアップ後に1ms窓を30個記録し、両周波数それぞれ27窓以上が要求±5%かつ品質条件内でなければ試行前に停止する。nominal基準はCPPC nominal_freq=4200MHzを事前確認した4200000kHz。窓の実効周波数は`4200000 * delta_APERF / delta_MPERF`。これは非停止期間の平均実効周波数であり、瞬間クロックではない。[AMD uProfの定義](https://docs.amd.com/r/en-US/57368-uProf-user-guide/4.6.3.-Performance-Metrics-for-AMD-EPYC-Zen-4-and-later-Core-Architecture-Processors)に基づく。固定校正の帯域内・品質合格窓の中央値を各周波数の参照値にする。不合格窓も生データから削除しない。
+各条件の固定校正は1.5GHz、2.8GHzの順。各200ms能動ウォームアップ後に1ms窓を30個記録し、両周波数それぞれ27窓以上が要求±5%かつ品質条件内でなければ試行前に停止する。nominal基準はCPPC nominal_freq=4200MHzを事前確認した4200000kHz。窓の実効周波数は `4200000 * delta_APERF / delta_MPERF` 。これは非停止期間の平均実効周波数であり、瞬間クロックではない。 [AMD uProfの定義](https://docs.amd.com/r/en-US/57368-uProf-user-guide/4.6.3.-Performance-Metrics-for-AMD-EPYC-Zen-4-and-later-Core-Architecture-Processors) に基づく。固定校正の帯域内・品質合格窓の中央値を各周波数の参照値にする。不合格窓も生データから削除しない。
 
 各試行で開始要求→100ms能動ウォームアップ→5ms相当のbaseline窓→目標要求→post窓と進む。取得時の能動負荷はCLOCK_MONOTONIC_RAWをポーリングする同一のbusy loop。開始準備・校正・同一周波数対照でも同じ窓取得関数を使う。要求前後も同じclockで記録し、TSCのMHz換算は不要。要求終了後に改めて最初のカウンター対を取得するため、要求処理中の遷移は観測できない。その区間を到達遅延の下限と誤解しない。
 

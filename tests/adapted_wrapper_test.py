@@ -77,7 +77,7 @@ exec "$@"
     executable(base/'build/tsc_calibrate','#!/usr/bin/env bash\necho sample,elapsed_ns,tsc_ticks,ticks_per_us\necho tsc_ticks_per_us=${TEST_RATE:-4200} >&2\n')
     executable(base/'build/adapted_ftalat','''#!/usr/bin/env bash
 [[ ${TEST_CHILD_FAIL:-0} == 0 ]] || exit 1
-if [[ $1 == trace-20ms* ]];then
+if [[ $1 == trace-30ms* ]];then
  export ADAPTED_TEST_CASE=${TEST_TRACE_CASE:-17}
  exec "$TEST_BASE/../pilot" "$@"
 fi
@@ -106,9 +106,9 @@ if [[ -n ${9:-} ]];then cp "$source_dir/post.csv" "$9";fi
 echo "ADAPTED_MODE version=9 strategy=$1 start_khz=$2 target_khz=$3 trials=100 paper_equivalent=0" >&2
 echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566" >&2
 ''')
-    for name in ('amd_step.sh','amd_acpi.h','adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
+    for name in ('amd_step.sh','amd_acpi.h','amd_calibration.h','adapted_ftalat.c','settling_probe.c','METHODS-ja.md','analyze_adapted.py','summarize_settling.py','analyze_median_comparison.py','analyze_post.py','plot_results.sh','plot_results.py','grid_latency.py','EPYC9175F-GRID-ja.md','grid_sweep.py','EPYC9175F-SWEEP-ja.md','latency_only.c','EPYC-LATENCY-ja.md'):
         (base/name).write_bytes((root/name).read_bytes())
-    (base/'EPYC-20MS-ja.md').write_bytes((root/'EPYC-20MS-ja.md').read_bytes())
+    (base/'EPYC-30MS-ja.md').write_bytes((root/'EPYC-30MS-ja.md').read_bytes())
     (base/'voltage_trace.py').write_text((root/'voltage_trace.py').read_text().replace('/sys/class/hwmon',str(base/'hwmon')))
     (base/'SHA256SUMS').write_text(hashlib.sha256((base/'adapted_ftalat.c').read_bytes()).hexdigest()+'  adapted_ftalat.c\n')
     text=(root/'experiment_adapted.sh').read_text().replace('/sys/devices/system/cpu',str(sysroot)).replace('/proc/cpuinfo',str(base/'cpuinfo'))
@@ -137,7 +137,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         (checkdir/sub).mkdir()
         (checkdir/sub/'cpufreq.txt').touch()
     (checkdir/'after/cpufreq.txt').write_text('unrestored')
-    p=run('reject-check','--trace-20ms')
+    p=run('reject-check','--trace-30ms')
     assert p.returncode and not (base/'called').exists()
     (checkdir/'after/cpufreq.txt').write_text('')
     def check_amd(*args):
@@ -149,15 +149,15 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     static=base/'static'
     table=policy/'scaling_available_frequencies'
     table.write_text('2800000 1500000')
-    assert 'directions=2' in check_amd('--trace-20ms-check').stdout
-    blocked=check_amd('--trace-20ms-pilot',static)
+    assert 'directions=2' in check_amd('--trace-30ms-check').stdout
+    blocked=check_amd('--trace-30ms-pilot',static)
     assert blocked.returncode and not static.exists()
     assert 'Step 2 (pilot) FAILED' in blocked.stderr and 'Next action:' in blocked.stderr
-    assert check_amd('--trace-20ms',checkdir,base/'forbidden').returncode
+    assert check_amd('--trace-30ms',checkdir,base/'forbidden').returncode
     table.write_text('4200000 1500000')
-    assert 'directions=2' in check_amd('--trace-20ms-check').stdout
+    assert 'directions=2' in check_amd('--trace-30ms-check').stdout
     table.write_text('4200000 2800000 1500000')
-    p=check_amd('--trace-20ms-check')
+    p=check_amd('--trace-30ms-check')
     assert p.returncode==0 and not (base/'called').exists(),(p.stdout,p.stderr)
     assert p.stderr.rstrip().endswith('Step 1 (preparation) PASSED')
     assert run('bad-clock','--grid-latency',TEST_RATE='4000').returncode
@@ -203,25 +203,27 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (base/'cpuinfo').write_text(cpuinfo)
     def test_trace(run_trace,levels,tag,count):
         pilot=base/(tag+'-trace-pilot')
-        for mode,n,dest,prior in [('trace-20ms-pilot',2,pilot,[]),('trace-20ms',10,base/(tag+'-trace-main'),[pilot])]:
+        for mode,n,dest,prior in [('trace-30ms-pilot',2,pilot,[]),('trace-30ms',10,base/(tag+'-trace-main'),[pilot])]:
             result=run_trace('--'+mode,*prior,dest)
             assert result.returncode==0,(result.stdout,result.stderr)
-            assert (dest/'EPYC-20MS-ja.md').exists()
+            assert (dest/'EPYC-30MS-ja.md').exists()
             settings=(dest/'settings.txt').read_text().splitlines()
-            assert {'method=epyc_trace_v2','warmup_us=40000','scope=all','boost=off',
+            assert {'method=amd_trace_v3','warmup_us=40000','scope=all','boost=off',
                     f'online_cpus=0-{count-1}','smt=on' if count in (32,48) else 'smt=off'} <= set(settings)
             assert {p.name for p in (dest/mode).iterdir()}=={f'{a}-to-{b}' for a in levels for b in levels if a!=b}
             for d in (dest/mode).iterdir():
                 start,target=map(int,d.name.split('-to-'))
                 log=(d/'helper.log').read_text()
                 assert 'uid=nonroot euid=nonroot' in log and 'uid=1000' not in log
-                assert log.count('GRID_WAIT trial=')==n and f'TEST_REQUESTS={2*n}' in log
+                assert log.count('GRID_WAIT trial=')==n and f'TEST_REQUESTS={2*n+4}' in log
+                assert log.count('TRACE_CHECK khz=')==2 and (d/'tick-model.csv').is_file()
+                assert (d/'trace-30ms.png').is_file()
                 assert (d/'trace-latency-ticks.png').stat().st_size>0
                 assert 'unavailable' in (d/'voltage-status.json').read_text()
                 with (d/'trace-trials.csv').open() as f:
                     rows=list(csv.DictReader(f))
                 assert len(rows)==n and all(r['quality_ok']=='1' for r in rows)
-                assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=20000 for r in rows)
+                assert all(0<=float(r['first_us'])<5 and float(r['last_us'])>=30000 for r in rows)
                 with (d/'trace-blocks.csv').open() as f:
                     blocks=list(csv.DictReader(f))
                 assert not {'ticks_gcd','ticks_1638','ticks_1680'} & blocks[0].keys()
@@ -231,25 +233,26 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
                 assert blocks[-1]['valid']=='0'
                 with (d/'trace-100us.csv').open() as f:
                     bins=list(csv.DictReader(f))
-                assert len(bins)==200 and abs(float(bins[0]['cycles_per_thread_us'])/target-1)<.05
+                assert len(bins)==300 and abs(float(bins[0]['estimated_mhz'])/target-1)<.05
                 title=''.join(ET.parse(d/'trace-frequency.svg').getroot().itertext())
+                assert 'Estimated frequency (MHz)' in title and 'Time from request write completion (ms)' in title
                 assert f'{start} → {target} MHz' in title and f'n = {n}' in title
                 assert (d/'trace-frequency.png').stat().st_size>0
-        print('PASS: shared EPYC 20 ms pilot and main',tag)
+        print('PASS: shared EPYC 30 ms pilot and main',tag)
         return pilot
     # Policy 15 removes all three old defaults. CPU2 alone has more choices.
     for i in range(16):
         table=sysroot/f'cpufreq/policy{i}/scaling_available_frequencies'
         table.write_text('4201000 4100000 2700000 2200000 1600000' +
                          (' 4200000 2800000 1500000' if i!=15 else ''))
-    for mode in ('--trace-20ms-check','--latency-only-check'):
+    for mode in ('--trace-30ms-check','--latency-only-check'):
         result=check_amd(mode)
         assert result.returncode==0 and 'levels_khz=1600000,2700000,4100000 background_khz=1600000' in result.stdout
     common=table.read_text()
     table.write_text('4100000 1600000')
-    assert all('directions=2' in check_amd(mode).stdout for mode in ('--trace-20ms-check','--latency-only-check'))
+    assert all('directions=2' in check_amd(mode).stdout for mode in ('--trace-30ms-check','--latency-only-check'))
     table.write_text('1600000')
-    assert check_amd('--trace-20ms-check').returncode and check_amd('--latency-only-check').returncode
+    assert check_amd('--trace-30ms-check').returncode and check_amd('--latency-only-check').returncode
     table.write_text(common)
     def run9175(*args):
         return subprocess.run(['bash',str(wrapper),'--allow-global',*map(str,args)],
@@ -258,8 +261,8 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert 'tsc_ticks_per_ns=3.900000000' in (pilot9175/'settings.txt').read_text()
     for table in sysroot.glob('cpufreq/policy*/scaling_available_frequencies'):
         table.write_text('4200000 2800000 1500000')
-    assert run9175('--trace-20ms',pilot9175,base/'changed-table').returncode
-    p=subprocess.run(['bash',str(wrapper),'--rt-priority','99','--trace-20ms',str(checkdir),str(base/'bad-rt')],
+    assert run9175('--trace-30ms',pilot9175,base/'changed-table').returncode
+    p=subprocess.run(['bash',str(wrapper),'--rt-priority','99','--trace-30ms',str(checkdir),str(base/'bad-rt')],
                      env=env,capture_output=True,text=True)
     assert p.returncode and not (base/'bad-rt').exists()
     for rt in ('0','99'):
@@ -331,10 +334,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         for path in folder.glob('*-to-*/grid-histogram.svg'):
             assert 'accepted' in ''.join(ET.parse(path).getroot().itertext())
     for old in ('--epyc9175f','--epyc7373x','--epyc7443p','--epyc9124','--amd-acpi'):
-        for mode in ('--latency-only-check','--trace-20ms-check'):
+        for mode in ('--latency-only-check','--trace-30ms-check'):
             p=latency(old,mode)
             assert p.returncode and 'CPU selection is automatic' in p.stderr
-    for mode in ('--latency-only','--trace-20ms'):
+    for mode in ('--latency-only','--trace-30ms'):
         for command in [(mode+'-pilot',short),(mode,short,base/'blocked')]:
             p=latency(*command)
             assert p.returncode and '--allow-global' in p.stderr
@@ -389,7 +392,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     def latency7373(*args,**flags):
         return milan('--allow-global',*args,**flags)
     # Neither the CPU brand nor the signature may influence either plan.
-    for mode in ('--latency-only-check','--trace-20ms-check'):
+    for mode in ('--latency-only-check','--trace-30ms-check'):
         (base/'cpuinfo').write_text(cpuinfo)
         expected=latency(mode)
         assert expected.returncode==0,expected.stderr
@@ -427,49 +430,49 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert latency7373('--latency-only-pilot',base/'bad-rate',TEST_RATE='10001').returncode
     assert latency7373('--latency-only',short,base/'foreign',TEST_RATE='3050').returncode
     assert (base/'called').read_text()==called
-    assert 'background_khz=1600000 scope=all' in milan('--trace-20ms-check').stdout
-    assert 'amd-acpi: levels_khz=' in latency('--trace-20ms-check').stdout
-    assert milan('--trace-20ms-pilot',base/'forbidden').returncode
-    assert milan('--match-latency','--trace-20ms-check').returncode
+    assert 'background_khz=1600000 scope=all' in milan('--trace-30ms-check').stdout
+    assert 'amd-acpi: levels_khz=' in latency('--trace-30ms-check').stdout
+    assert milan('--trace-30ms-pilot',base/'forbidden').returncode
+    assert milan('--match-latency','--trace-30ms-check').returncode
     for attr, bad in [('related_cpus','2 3'), ('scaling_max_freq','1700000'),
                       ('scaling_available_frequencies','1600000')]:
         path=policy/attr
         original=path.read_text()
         path.write_text(bad)
-        assert milan('--trace-20ms-check').returncode
+        assert milan('--trace-30ms-check').returncode
         path.write_text(original)
     def matched(*args,**flags):
         return latency7373(*args,TEST_RATE='3049.8',**flags)
-    assert latency7373('--trace-20ms-pilot',base/'trace-bad-clock',TEST_RATE='10001').returncode
-    assert matched('--trace-20ms',base/'no-pilot').returncode
-    assert matched('--trace-20ms',pilot9175,base/'wrong-pilot').returncode
+    assert latency7373('--trace-30ms-pilot',base/'trace-bad-clock',TEST_RATE='10001').returncode
+    assert matched('--trace-30ms',base/'no-pilot').returncode
+    assert matched('--trace-30ms',pilot9175,base/'wrong-pilot').returncode
     assert (base/'called').read_text()==called
     for failure in ('TEST_POLICY_FAIL','TEST_RESTORE_FAIL'):
         calls=(base/'called').read_text()
-        bad=matched('--trace-20ms-pilot',base/failure,**{failure:'1'})
+        bad=matched('--trace-30ms-pilot',base/failure,**{failure:'1'})
         assert bad.returncode and (base/'called').read_text()==calls+'called\n',(bad.stdout,bad.stderr)
     check=test_trace(matched,(1600,2450,3050),'7373',16)
-    # Remove PMU coverage in just one trial. One lost block is tolerated;
+    # Corrupt 11 samples per block in just one trial. One lost block is tolerated;
     # losses spanning more than the unobserved-time limit fail the pilot.
     plots=runpy.run_path(str(root/'plot_results.py'))
-    folder=check/'trace-20ms-pilot/1600-to-2450'
+    folder=check/'trace-30ms-pilot/1600-to-2450'
     probe=folder/'probe.csv'
     with probe.open() as f:
         rows=list(csv.reader(f))
     lost=[r for r in rows[1:] if r[0]=='1' and int(r[1])>=1]
-    lost[0][7]='0'
+    lost[0][6:17]=['999999']*11
     with probe.open('w') as f:
         csv.writer(f).writerows(rows)
     plots['validate_trace'](folder)
     for r in lost:
-        r[7]='0'
+        r[6:17]=['999999']*11
         if (int(r[5])-int(lost[0][4]))/1000>plots['MAX_UNOBSERVED_US']:break
     else:
         raise AssertionError('fake trace too short to exceed the unobserved-time limit')
     with probe.open('w') as f:
         csv.writer(f).writerows(rows)
     calls=(base/'called').read_text()
-    result=matched('--trace-20ms',check,base/'bad-gap')
+    result=matched('--trace-30ms',check,base/'bad-gap')
     assert result.returncode and 'failed matched pilot' in result.stderr and (base/'called').read_text()==calls
     assert 'gap>250us' in result.stderr and 'unobserved_begin_us' in result.stderr
     print('PASS: matched 7373X pilot and main, all six traces, restoration and pilot isolation')
@@ -506,7 +509,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert 'amd-acpi: levels_khz=' in latency('--latency-only-check').stdout
     p=genoa('--latency-only-check')
     assert p.returncode==0 and 'levels_khz=1500000,2200000,3000000' in p.stdout,(p.stdout,p.stderr)
-    assert 'background_khz=1500000 scope=all' in genoa('--trace-20ms-check').stdout
+    assert 'background_khz=1500000 scope=all' in genoa('--trace-30ms-check').stdout
     called=(base/'called').read_text()
     assert genoa('--latency-only-pilot',base/'genoa-bad-rate',TEST_RATE='10001').returncode
     assert (base/'called').read_text()==called
@@ -523,10 +526,10 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     with (full/'difference-summary.csv').open() as stream:
         rows=list(csv.DictReader(stream))
     assert len(rows)==6 and all(r['attempted']==r['accepted']=='10000' for r in rows)
-    assert latency('--trace-20ms-pilot',base/'no-global').returncode
+    assert latency('--trace-30ms-pilot',base/'no-global').returncode
     trace=test_trace(genoa,(1500,2200,3000),'9124',16)
     called=(base/'called').read_text()
-    for dest,mode,settings in [(trace,'--trace-20ms','trace-20ms-pilot/1500-to-2200/settings.txt'),
+    for dest,mode,settings in [(trace,'--trace-30ms','trace-30ms-pilot/1500-to-2200/settings.txt'),
                                (pilot,'--latency-only','1500-to-2200/batch-0/settings.txt')]:
         path=dest/settings
         path.write_text(path.read_text().replace('amd-acpi','unrelated'))
@@ -542,7 +545,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         return latency(*args,**dict(dict(TEST_RATE='2849.9',CASE='milan24',
                        TEST_BACKGROUND='1500000',TEST_TRACE_CASE='19'),**flags))
     (base/'cpuinfo').write_text((base/'cpuinfo').read_text().replace('7373X 16','7443P 24'))
-    assert p24('--trace-20ms-check').returncode==0
+    assert p24('--trace-30ms-check').returncode==0
     assert cpu_tag()=='epyc7443p'
     (sysroot/'online').write_text('0-23')
     import shutil
@@ -567,7 +570,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     sibling=sysroot/'cpu26/online'
     sibling.write_text('1\n')
     assert p24('--latency-only-check').returncode
-    assert p24('--trace-20ms-check').returncode
+    assert p24('--trace-30ms-check').returncode
     sibling.write_text('0\n')
     (sysroot/'cpu24/online').write_text('1\n')
     assert p24('--latency-only-check').returncode
@@ -576,12 +579,12 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     (p/'related_cpus').write_text('22 23')
     assert p24('--latency-only-check').returncode
     (p/'related_cpus').write_text('23')
-    assert '1500000,2200000,2850000' in p24('--trace-20ms-check').stdout
-    assert p24('--trace-20ms-check',EPYC_VOLTAGE='required').returncode
-    assert p24('--trace-20ms-pilot',base/'unexpected').returncode
+    assert '1500000,2200000,2850000' in p24('--trace-30ms-check').stdout
+    assert p24('--trace-30ms-check',EPYC_VOLTAGE='required').returncode
+    assert p24('--trace-30ms-pilot',base/'unexpected').returncode
     calls=(base/'called').read_text()
     assert p24('--allow-global','--latency-only',pilot,base/'foreign24').returncode
-    assert p24('--allow-global','--trace-20ms-pilot',base/'wrong-rate24',TEST_RATE='10001').returncode
+    assert p24('--allow-global','--trace-30ms-pilot',base/'wrong-rate24',TEST_RATE='10001').returncode
     assert calls==(base/'called').read_text()
     def run7443(*args):
         return p24('--allow-global',*args)
@@ -617,11 +620,11 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     assert smt.returncode==0,(smt.stdout,smt.stderr)
     assert 'SMT=on online=0-47 policies=48 CPU2_sibling=CPU26 sibling_request_khz=1500000' in smt.stdout
     assert 'Requires all 48 policies' in smt.stdout and '1500000,2200000,2850000' in smt.stdout
-    trace=p24('--trace-20ms-check')
+    trace=p24('--trace-30ms-check')
     assert trace.returncode==0 and 'SMT=on' in trace.stdout,(trace.stdout,trace.stderr)
     calls=(base/'called').read_text()
-    assert p24('--trace-20ms-pilot',base/'smt-trace').returncode
-    assert run7443('--trace-20ms',trace24,base/'wrong-smt').returncode
+    assert p24('--trace-30ms-pilot',base/'smt-trace').returncode
+    assert run7443('--trace-30ms',trace24,base/'wrong-smt').returncode
     # A pilot recorded with nosmt cannot be continued with SMT on.
     assert p24('--allow-global','--latency-only',pilot,base/'smt-from-nosmt').returncode
     assert calls==(base/'called').read_text()
@@ -632,7 +635,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         original=path.read_text()
         path.write_text(bad)
         assert p24('--allow-global','--latency-only-check').returncode,path
-        assert p24('--trace-20ms-check').returncode,path
+        assert p24('--trace-30ms-check').returncode,path
         path.write_text(original)
     test_trace(run7443,(1500,2200,2850),'7443-smt',48)
     pilot48=base/'pilot48'
@@ -650,7 +653,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     child=(base/'child-args').read_text().splitlines()[args_before:]
     assert len(child)==12 and all(line.endswith(' amd-acpi 1500000,2200000,2850000 2849.9 0-47') for line in child),child
     assert all('smt=off' in (folder/'identity.txt').read_text() for folder in (pilot,base/'full24'))
-    print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, six 20 ms traces, no nosmt pilot reuse')
+    print('PASS: EPYC 7443P with SMT on: 48 policies, CPU26 sibling at background, six 30 ms traces, no nosmt pilot reuse')
 
     # Unlisted AMD, shared socket-independent table, SMT not numbered +24.
     info='processor : 2\nvendor_id : AuthenticAMD\ncpu family : 23\nmodel : 49\nmodel name : AMD EPYC 7502 32-Core Processor\nflags : lm constant_tsc nonstop_tsc rdtscp msr\n'
@@ -687,9 +690,9 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         path.write_text(original)
     (policy/'scaling_available_frequencies').write_text('2501000 2500000 1500000')
     assert 'directions=2' in check_generic().stdout
-    assert not latency('--trace-20ms-check').returncode
+    assert not latency('--trace-30ms-check').returncode
     assert latency('--latency-only-pilot',base/'blocked').returncode
-    assert latency('--trace-20ms-pilot',base/'blocked').returncode
+    assert latency('--trace-30ms-pilot',base/'blocked').returncode
     test_trace(generic,[1500,2500],'amd',48)
     pilot=base/'generic-pilot'
     for dest,cmd in [(pilot,['--latency-only-pilot']), (base/'generic-full',['--latency-only',pilot])]:
@@ -735,7 +738,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
             (p/'scaling_max_freq').write_text(str(high*1000))
             (p/'scaling_available_frequencies').write_text(f'{high*1000} 2200000 1500000')
         assert cpu_tag()=='epyc'+model.lower()
-        for mode in ('--latency-only-check','--trace-20ms-check'):
+        for mode in ('--latency-only-check','--trace-30ms-check'):
             result=latency(mode)
             assert 'amd-acpi: levels_khz=' in result.stdout,result.stderr
             sibling=18 if model=='7373X' else 3
@@ -750,7 +753,7 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
         attr=sysroot/path
         good=attr.read_text()
         attr.write_text(bad)
-        assert genoa('--trace-20ms-check').returncode
+        assert genoa('--trace-30ms-check').returncode
         attr.write_text(good)
     pilot=base/'genoa-smt'
     result=genoa('--latency-only-pilot',pilot)
@@ -762,6 +765,6 @@ echo "ADAPTED_COMPLETE trials=100 strategy=$1 paper_equivalent=0 probe_rows=566"
     layout(False)
     calls=(base/'called').read_text()
     assert genoa('--latency-only',pilot,base/'changed-siblings').returncode
-    assert genoa('--trace-20ms',trace,base/'changed-trace-siblings').returncode
+    assert genoa('--trace-30ms',trace,base/'changed-trace-siblings').returncode
     assert calls==(base/'called').read_text()
     print('PASS: 32-policy EPYC profiles, sibling numbering, affinity, domain and mismatched pilot checks')

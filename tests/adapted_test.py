@@ -18,9 +18,16 @@ a=core.index('static uint64_t now_ns(');b=core.index('static void active_until('
 counter=core[core.index('static uint64_t cycles_read('):b].replace('read(4,','fake_read(4,')
 core=core[:a]+r'''
 static uint64_t fake_ns,last_request;
+static int pmu_closed;
 static unsigned fake_khz,requests,calls,test_case;
-static uint64_t now_ns(clockid_t id){(void)id;fake_ns+=1000;return fake_ns;}
+static uint64_t now_ns(clockid_t id){assert(!trace30 || requests<=4 || id==CLOCK_MONOTONIC_RAW);fake_ns+=1000;return fake_ns;}
+static int fake_close(int fd){
+ assert(fd==4 && trace30 && requests==4 && !pmu_closed);
+ pmu_closed=1;
+ return 0;
+}
 static ssize_t fake_read(int fd,void *out,size_t size){
+ assert(!pmu_closed && (!trace30 || requests<=4));
  assert(fd==4 && size==(FTALAT_TIMED_CYCLES?3:1)*sizeof(uint64_t));
  uint64_t sample[]={test_case==9?0:fake_ns*(fake_khz?fake_khz:2800000)/1000000,
                     fake_ns,test_case==18?fake_ns/2:fake_ns};
@@ -44,7 +51,12 @@ static unsigned long loop(void){
     if(requests>2 && !(requests%2) && fake_ns-last_request<12000000)low=!low;
     return (low?3024:1638)+(calls%4==0?42:0);
  }
- if(test_case==14 && !(requests%2) && fake_ns-last_request<12000000)return 300-base;
+ if(test_case==14){
+    unsigned khz=(requests>4 && !(requests%2) && fake_ns-last_request<12000000)?
+                 (fake_khz==1500000?2800000:1500000):fake_khz;
+    return 4536000000UL/khz;
+ }
+ if(test_case==22)return (requests>2?3600000000UL:3240000000UL)/fake_khz;
  if(requests>=8){
   int target_phase=!((requests-8)%2);
   if(test_case==13 && target_phase && calls>1 && calls<=400)return base+20;
@@ -61,8 +73,8 @@ static unsigned long loop(void){
  }
  return base;
 }
-void setFreq(unsigned c,unsigned khz){assert(c==2);fake_khz=khz;requests++;calls=0;fake_ns+=2000;last_request=fake_ns;}
-void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz && !trace20);}
+void setFreq(unsigned c,unsigned khz){assert(c==2 && (!trace30 || requests<4 || pmu_closed));fake_khz=khz;requests++;calls=0;fake_ns+=2000;last_request=fake_ns;}
+void waitCurFreq(unsigned c,unsigned khz){assert(c==2 && khz==fake_khz && !trace30);}
 void ftalat_port_init(unsigned c){
  assert(c==2);test_case=(unsigned)atoi(getenv("ADAPTED_TEST_CASE"));
  if(test_case==7){struct rlimit limit={1024,1024};assert(!setrlimit(RLIMIT_FSIZE,&limit));signal(SIGXFSZ,SIG_IGN);}
@@ -76,6 +88,7 @@ void ftalat_abort(const char *p){fprintf(stderr,"TEST_ABORT=%s\n",p);exit(1);}
 a=core.index('static int read_word(');b=core.index('static void finish_reference(',a)
 core=core[:a]+'static void verify_environment(void){assert(requested==fake_khz || !requests);assert(FTALAT_BACKGROUND_REQUEST==(unsigned)atoi(getenv("TEST_BACKGROUND")));}\n'+core[b:]
 adapted=(root/'adapted_ftalat.c').read_text().replace('#include "settling_probe.c"',core)
+adapted=adapted.replace('if(close(4))','if(fake_close(4))')
 # Fake loop needs strategy declared before the shared core (definition below
 # is a compatible tentative definition).
 adapted='#include <assert.h>\n#include <sys/resource.h>\n#include <signal.h>\nstatic const char *strategy;\n'+adapted
@@ -90,17 +103,20 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['gcc','-std=gnu11','-fgnu89-inline','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-I'+str(root),str(src),str(root/'patched/ConfInterval.c'),'-o',str(binary),'-lm'],check=True)
     ids=itertools.count()
-    bad_pmu=subprocess.run([str(binary),'trace-20ms','3050000','1500000','amd-acpi','1500000,2400000,3050000','0-15'],
+    bad_pmu=subprocess.run([str(binary),'trace-30ms','3050000','1500000','amd-acpi','1500000,2400000,3050000','0-15','4200',str(base/f'check-{next(ids)}.csv')],
                            env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     assert bad_pmu.returncode==1 and 'incomplete PMU coverage' in bad_pmu.stderr
-    for high,case in [('4200000','20'),('3050000','17'),('3000000','21')]:
-        result=subprocess.run([str(binary),'trace-20ms-pilot','1500000',high,'amd-acpi',
-                               '1500000,2200000,'+high,'0-31'],
+    for high,case in [('4200000','20'),('3050000','17'),('3000000','21'),('3000000','22')]:
+        result=subprocess.run([str(binary),'trace-30ms-pilot','1500000',high,'amd-acpi',
+                               '1500000,2200000,'+high,'0-31','4200',str(base/f'check-{next(ids)}.csv')],
                               env=dict(os.environ,ADAPTED_TEST_CASE=case,TEST_BACKGROUND='1500000'),
                               stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=5)
-        assert result.returncode==0,result.stderr
+        if case=='22':
+            assert result.returncode==1 and 'trace frequency cross-check failed' in result.stderr
+        else:
+            assert result.returncode==0,result.stderr
     def genoa_trace(levels,target):
-        return subprocess.run([str(binary),'trace-20ms',target,'1500000','amd-acpi',levels,'0-15'],
+        return subprocess.run([str(binary),'trace-30ms',target,'1500000','amd-acpi',levels,'0-15','4200',str(base/f'check-{next(ids)}.csv')],
                               env=dict(os.environ,ADAPTED_TEST_CASE='18',TEST_BACKGROUND='1500000'),capture_output=True,text=True,timeout=5)
     genoa_pmu=genoa_trace('1500000,2200000,3000000','3000000')
     assert genoa_pmu.returncode==1 and 'incomplete PMU coverage' in genoa_pmu.stderr
@@ -211,20 +227,34 @@ with tempfile.TemporaryDirectory(prefix='adapted-v9-') as td:
     subprocess.run(['bash',str(root/'plot_results.sh'),str(no_samples.directory)],check=True,timeout=60)
     assert 'No accepted trials' in (no_samples.directory/'latency.svg').read_text()
     for start,target,direction in [('2800000','1500000','forward'),('1500000','2800000','reverse')]:
-        directory=fixture_dir/('trace-20ms-'+direction)
+        directory=fixture_dir/('trace-30ms-'+direction)
         directory.mkdir()
-        proc=subprocess.run([str(binary),'trace-20ms',start,target,'amd-acpi','1500000,2800000,4200000','0-15'],
+        proc=subprocess.run([str(binary),'trace-30ms',start,target,'amd-acpi','1500000,2800000,4200000','0-15','4200',str(directory/'trace-calibration.csv')],
             env=dict(os.environ,ADAPTED_TEST_CASE='14',TEST_BACKGROUND='1500000'),
             capture_output=True,text=True,timeout=10,check=True)
-        assert 'TEST_REQUESTS=20' in proc.stderr and 'TRACE_COMPLETE trials=10' in proc.stderr
+        assert 'TEST_REQUESTS=24' in proc.stderr and 'TRACE_COMPLETE trials=10' in proc.stderr
         raw=directory/'probe.csv'
         raw.write_text(proc.stdout)
+        assert 'thread_ns' not in proc.stdout and 'cycles' not in proc.stdout
+        (directory/'settings.txt').write_text('method=amd_trace_v3\nstrategy=trace-30ms\ntrials=10\n'
+            'levels_khz=1500000,2800000,4200000\ntrace_us=30000\ntsc_ticks_per_ns=4.2\n'
+            f'start_khz={start}\ntarget_khz={target}\n')
         blocks=plot['read_trace'](directory)
+        assert abs(blocks[5]['estimated_mhz']-int(start)/1000)<.001
+        calibration=directory/'trace-calibration.csv'
+        original=calibration.read_text()
+        rows=list(csv.reader(original.splitlines()))
+        rows[1][4]='nan'
+        with calibration.open('w') as stream:csv.writer(stream).writerows(rows)
+        try:plot['read_trace'](directory)
+        except ValueError:pass
+        else:raise AssertionError('invalid PMU reference accepted')
+        calibration.write_text(original)
         for trial in range(10):
             run=[r for r in blocks if r['trial']==trial]
             assert run[0]['block']==-5 and run[4]['end_us']<=-2
             assert run[5]['write_us']==3 and 0<=run[5]['begin_us']<5
-            assert run[-2]['end_us']<20000<=run[-1]['end_us']
+            assert run[-2]['end_us']<30000<=run[-1]['end_us']
             assert run[0]['median_ticks']==run[5]['median_ticks']!=run[-1]['median_ticks']
         for bad in ('\n'.join(proc.stdout.splitlines()[:-1]),proc.stdout.replace('\n0,0,','\n0,1,',1)):
             raw.write_text(bad)

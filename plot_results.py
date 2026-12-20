@@ -68,6 +68,9 @@ def save_figure(fig, folder, stem, plt):
     for ax in fig.axes:
         if not ax.axison:
             continue
+        if not ax.get_xlabel() or not ax.get_ylabel():
+            raise ValueError(f'{stem}: both axis titles are required')
+        ax.set_ylabel(ax.get_ylabel(), rotation=0, ha='right', va='center', labelpad=10)
         if ax.yaxis.isDefault_minloc:
             ax.yaxis.set_minor_locator(AutoMinorLocator(2))
         ax.xaxis.set_minor_locator(AutoMinorLocator(4))
@@ -83,7 +86,6 @@ def save_figure(fig, folder, stem, plt):
 
 
 def message(ax, text):
-    ax.set_axis_off()
     ax.text(.5, .5, text, ha='center', va='center', color=GREY,
             transform=ax.transAxes, fontsize=13)
 
@@ -118,7 +120,7 @@ def latency(folder):
                 raise ValueError(f'{folder}: inconsistent {key}')
     groups = [delays[[r[key] == '1' for r in rows]] for _, key, _ in series]
     fig, hist = plt.subplots(figsize=(11, 5.5))
-    fig.subplots_adjust(left=.10, right=.965, top=.75, bottom=.095, hspace=.76)
+    fig.subplots_adjust(left=.22, right=.965, top=.75, bottom=.095, hspace=.76)
     fig.text(.055, .933, 'Transition latency    |    ' + title, size=17, weight='bold')
     for i, ((name, _, color), group) in enumerate(zip(series, groups)):
         desc = f'{name}   {group.size:,} / {len(rows):,} accepted'
@@ -128,6 +130,7 @@ def latency(folder):
         fig.text(.055, .879 - i*.036, desc, size=11, color=color)
 
     values = np.concatenate(groups)
+    hist.set(xlabel='Detection delay (µs)', ylabel='Trials (count)')
     if values.size:
         width = 25 * max(1, math.ceil(np.ptp(values) / (25 * 80)))
         left = int(values.min() // width)
@@ -139,7 +142,7 @@ def latency(folder):
             counts, _ = np.histogram(group, bins=edges)
             hist.bar(edges[:-1] + .08*width + k*bar, counts, width=bar, align='edge', color=color)
         hist.set_title(f'Accepted trials   ·   shift(−1) filter   ·   {width:,} µs bins')
-        hist.set(xlabel='Detection delay (µs)', ylabel='Trials', xlim=(edges[0], edges[-1]))
+        hist.set(xlim=(edges[0], edges[-1]))
         hist.set_xticks(edges[::math.ceil(n/9)])
         hist.xaxis.set_major_formatter(StrMethodFormatter('{x:,.0f}'))
         hist.yaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
@@ -151,9 +154,9 @@ def latency(folder):
     fig.suptitle(title, weight='bold')
     positive = np.flatnonzero(delays > 0)
     scatter.set_title('Recorded positive delays   ·   includes excluded trials where available')
+    scatter.set(xlabel='Trial index', ylabel='Delay (µs)', xlim=(-.5, len(rows)-.5))
     if positive.size:
         scatter.scatter(positive, delays[positive], s=13, color=GREY, linewidths=0)
-        scatter.set(xlabel='Trial index', ylabel='Delay (µs)', xlim=(-.5, len(rows)-.5))
         scatter.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
         scatter.yaxis.set_major_locator(MaxNLocator(nbins=6))
     else:
@@ -162,18 +165,54 @@ def latency(folder):
 
 
 TRACE_V2 = 'epyc_trace_v2'
-MATCHED_TRACES = (TRACE_V2, 'epyc7373x_matched_trace_v1')
+TRACE_V3 = 'amd_trace_v3'
+MATCHED_TRACES = (TRACE_V3, TRACE_V2, 'epyc7373x_matched_trace_v1')
 # These are file format identifiers for archived traces.
 PROFILE_TRACES = (*MATCHED_TRACES, 'epyc7373x_trace_v1', 'epyc7443p_trace_v1')
 
 
-def read_trace(folder):
+def trace_parameters(s):
+    if s.get('method') == TRACE_V3:
+        if s.get('trace_us') != '30000':
+            raise ValueError('expected a 30 ms observation window')
+        return 30000, 'estimated_mhz'
+    return 20000, 'cycles_per_thread_us'
+
+
+def trace_model(folder, low, high):
+    """Recompute the model and verify the separate PMU comparison on replay."""
+    with (folder/'trace-calibration.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    if [int(r['khz']) for r in rows] != [low, high]:
+        raise ValueError('unexpected trace calibration endpoints')
+    dl, dh = (float(r['center_ticks']) for r in rows)
+    if not 0 < dh < dl or not math.isfinite(dl) or abs(dl*low/(dh*high)-1) > .05:
+        raise ValueError('inconsistent trace controls')
+    grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))
+    fit = grid['fit_ticks']({low: dict(mean_center_ticks=dl), high: dict(mean_center_ticks=dh)})
+    for r in rows:
+        mhz = int(r['khz'])/1000
+        check, pmu, estimate, error = (float(r[k]) for k in
+                                       ('check_ticks','pmu_mhz','estimated_mhz','error_mhz'))
+        expected = grid['estimate_mhz'](check, fit)
+        if (not 90 <= int(r['usable']) <= 100 or not expected or
+                not all(math.isfinite(x) and x > 0 for x in (check, pmu, estimate)) or
+                not math.isclose(estimate, expected, abs_tol=1e-8) or
+                not math.isclose(error, abs(expected-pmu), abs_tol=1e-8) or
+                max(abs(pmu-mhz), abs(expected-pmu)) > min(50, mhz*.05)):
+            raise ValueError('trace frequency cross-check failed')
+    return fit
+
+
+def read_trace(folder, *, model_out=None):
     s = settings(folder)
     if s.get('method') not in PROFILE_TRACES:
         return list(iter_trace(folder, grid_stats=True))
     rate = float(s['tsc_ticks_per_ns'])
     trials = int(s['trials'])
-    expected = {'trace-20ms': 10, 'trace-20ms-pilot': 2}
+    duration, _ = trace_parameters(s)
+    mode = f'trace-{duration//1000}ms'
+    expected = {mode: 10, mode+'-pilot': 2}
     low, high = sorted(int(s[key]) for key in ('start_khz','target_khz'))
     if s['method'] in MATCHED_TRACES:
         sweep = runpy.run_path(str(Path(__file__).with_name('grid_sweep.py')))
@@ -183,8 +222,11 @@ def read_trace(folder):
     if (trials != expected.get(s['strategy']) or not .1 <= rate <= 10
             or not 800000 <= low < high < 10000000 or low%1000 or high%1000):
         raise ValueError('invalid AMD trace settings')
-    blocks = list(iter_trace(folder, trials=trials, ticks_per_ns=rate,
-                             capacity=1024 if s['method'] == TRACE_V2 else 768))
+    fit = trace_model(folder, low, high) if s['method'] == TRACE_V3 else None
+    capacity = {TRACE_V2: 1024, TRACE_V3: 4096}.get(s['method'], 768)
+    blocks = list(iter_trace(folder, trials, duration, capacity, rate, fit=fit))
+    if fit and model_out:
+        write_csv(model_out / 'tick-model.csv', [fit])
     if not any(r['valid'] and r['block'] >= 0 for r in blocks):
         raise ValueError('no valid post-request frequency measurements')
     return blocks
@@ -195,18 +237,18 @@ def read_trace(folder):
 MAX_UNOBSERVED_US = 250
 
 
-def matched_quality(run, start, target):
+def matched_quality(run, start, target, duration_us=20000, frequency='cycles_per_thread_us'):
     """Include invalid blocks and both edges when measuring unobserved time."""
     good = [r for r in run if r['valid']]
     post = [r for r in good if r['block'] >= 0]
     # Use the clock's native ns for exact 250 us and 90% boundary checks.
     ends = [0] + [round(r['end_us']*1000) for r in post]
-    begins = [round(r['begin_us']*1000) for r in post] + [20000000]
+    begins = [round(r['begin_us']*1000) for r in post] + [duration_us*1000]
     left,right = max(zip(ends,begins),key=lambda p:p[1]-p[0])
     gap = (right-left)/1000
-    coverage = sum(e-b for b,e in zip(begins,ends[1:]))/20000000
-    hits = sum(r['block'] < 0 and abs(r['cycles_per_thread_us']-start)<=start*.05 for r in good)
-    tail = [r['cycles_per_thread_us'] for r in post if r['begin_us'] >= 18000]
+    coverage = sum(e-b for b,e in zip(begins,ends[1:]))/(duration_us*1000)
+    hits = sum(r['block'] < 0 and abs(r[frequency]-start)<=start*.05 for r in good)
+    tail = [r[frequency] for r in post if r['begin_us'] >= duration_us-2000]
     failures = []
     if hits < 4:
         failures.append('start_hits<4')
@@ -227,17 +269,19 @@ def matched_quality(run, start, target):
 def validate_trace(folder):
     blocks = read_trace(folder)
     s = settings(folder)
-    if s.get('method') in MATCHED_TRACES and s['strategy'] == 'trace-20ms-pilot':
+    if s.get('method') in MATCHED_TRACES and s['strategy'].endswith('-pilot'):
         for t in range(int(s['trials'])):
             report = matched_quality([r for r in blocks if r['trial']==t],
-                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000)
+                                     int(s['start_khz'])/1000, int(s['target_khz'])/1000, *trace_parameters(s))
             if not report['quality_ok']:
                 raise ValueError(f'{folder.name}: trial {t} failed matched pilot: {report}')
 
 
-def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS, *, grid_stats=False):
+def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=TSC_TICKS_PER_NS, *, grid_stats=False, fit=None):
     """Validate ordering, true elapsed coverage and all raw sample positions."""
-    header = 'trial block write_begin_ns write_done_ns begin_ns end_ns thread_ns cycles'.split()
+    header = 'trial block write_begin_ns write_done_ns begin_ns end_ns'.split()
+    if fit is None:
+        header += ['thread_ns', 'cycles']
     header += [f'ticks_{i}' for i in range(100)]
     trial, block, last_end = 0, -5, 0
     with (folder / 'probe.csv').open() as f:
@@ -245,10 +289,12 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=
         if next(reader, None) != header:
             raise ValueError('unexpected request trace header')
         for row in reader:
-            t, b, before, done, start, end, cpu, cycles, *ticks = map(int, row)
+            t, b, before, done, start, end, *ticks = map(int, row)
+            if fit is None:
+                cpu, cycles, *ticks = ticks
             if (trial >= trials or (t,b) != (trial,block) or b >= capacity-5 or len(ticks) != 100 or
                     min(ticks) <= 0 or not 0 < before <= done or not last_end <= start < end or
-                    min(cpu, cycles) < 0 or (end > before if b < 0 else start < done)):
+                    (fit is None and min(cpu, cycles) < 0) or (end > before if b < 0 else start < done)):
                 raise ValueError(f'invalid request trace at row {reader.line_num}')
             if b == -5:
                 request = before, done
@@ -256,17 +302,25 @@ def iter_trace(folder, trials=10, duration_us=20000, capacity=768, ticks_per_ns=
                 raise ValueError('request timestamp changed during trial')
             begin_us, end_us = (start-done)/1000, (end-done)/1000
             gap = (start-done if b == 0 else start-last_end) / 1000 if b != -5 else 0
-            fraction = cpu/(end-start)
-            valid = .90 <= fraction <= 1.05 and cycles > 0 and end-start <= 200000 and end_us <= duration_us
+            valid = end-start <= 200000 and end_us <= duration_us
             center = median(ticks)
             mean = sum(ticks)/100
             trimmed, outliers = trimmed_mean(ticks)
             result = dict(trial=t, block=b, write_us=(done-before)/1000,
-                          begin_us=begin_us, end_us=end_us, gap_us=gap,
-                          thread_fraction=fraction, valid=int(valid),
-                          execution_ns=mean/ticks_per_ns,
-                          median_execution_ns=center/ticks_per_ns,
-                          cycles_per_thread_us=cycles*1000/cpu if cpu else 0)
+                          begin_us=begin_us, end_us=end_us, gap_us=gap)
+            if fit is None:
+                fraction = cpu/(end-start)
+                valid = valid and .90 <= fraction <= 1.05 and cycles > 0
+                result['thread_fraction'] = fraction
+            else:
+                delta = trimmed-fit['a_ticks']
+                valid = valid and outliers <= 10 and delta > 0
+            result.update(valid=int(valid), execution_ns=mean/ticks_per_ns,
+                          median_execution_ns=center/ticks_per_ns)
+            if fit is None:
+                result['cycles_per_thread_us'] = cycles*1000/cpu if cpu else 0
+            else:
+                result['estimated_mhz'] = fit['b_tick_mhz']/delta if valid else ''
             # Preserve the CSV column order used by the grid experiments and legacy replay.
             if grid_stats:
                 result['ticks_gcd'] = math.gcd(*ticks)
@@ -289,7 +343,8 @@ def trace(folder, dest=None):
     s = settings(folder)
     start, target = (int(s[key])/1000 for key in ('start_khz','target_khz'))
     plt, np = plot_modules()
-    blocks = read_trace(folder)
+    duration_us, frequency = trace_parameters(s)
+    blocks = read_trace(folder, model_out=dest)
     profile_trace = s.get('method') in PROFILE_TRACES
     trials = int(s['trials']) if profile_trace else 10
     rate = float(s['tsc_ticks_per_ns']) if profile_trace else TSC_TICKS_PER_NS
@@ -309,6 +364,8 @@ def trace(folder, dest=None):
     metrics = [('execution_ns',f'Mean execution time per 1024 ADD (ns)   ·   ΔTSC / {rate:g}'),
                ('cycles_per_thread_us','Core cycles / thread µs (approx. MHz)'),
                ('median_ticks','Median ΔTSC per 1024 ADD (ticks)')]
+    if s.get('method') == TRACE_V3:
+        metrics[1] = ('estimated_mhz', 'Estimated frequency (MHz)   ·   trimmed ΔTSC = a + b/f')
     if calibrated:
         metrics.append(('estimated_mhz', 'Estimated frequency (MHz)   ·   ΔTSC = a + b/f'))
     if s.get('method') in MATCHED_TRACES:
@@ -323,31 +380,31 @@ def trace(folder, dest=None):
             mid = (r['begin_us']+r['end_us'])/2
             if mid >= 0:
                 bins[int(mid//100)][t].append(r)
-        baseline = [r['cycles_per_thread_us'] for r in good if r['block'] < 0]
-        tail = [r['cycles_per_thread_us'] for r in good if r['begin_us'] >= 18000]
+        baseline = [r[frequency] for r in good if r['block'] < 0]
+        tail = [r[frequency] for r in good if r['begin_us'] >= duration_us-2000]
         coverage = sum(r['end_us']-r['begin_us'] for r in good if r['block'] >= 0)
         summaries.append(dict(trial=t, write_us=post[0]['write_us'], first_us=post[0]['begin_us'],
                               last_us=post[-1]['end_us'], max_gap_us=max(r['gap_us'] for r in post),
-                              valid_coverage=coverage/20000, baseline_n=len(baseline), tail_n=len(tail),
+                              valid_coverage=coverage/duration_us, baseline_n=len(baseline), tail_n=len(tail),
                               baseline_mhz=median(baseline) if baseline else '',
                               tail_mhz=median(tail) if tail else '',
                               start_ok=int(len(baseline)>=3 and abs(median(baseline)-start)<=start*.05),
                               tail_ok=int(len(tail)>=10 and abs(median(tail)-target)<=target*.05)))
         if s.get('method') in MATCHED_TRACES:
-            summaries[-1].update(matched_quality(run,start,target))
+            summaries[-1].update(matched_quality(run,start,target,duration_us,frequency))
     write_csv(dest / 'trace-trials.csv', summaries)
     aggregate = []
-    for b in range(200):
+    for b in range(duration_us//100):
         groups = bins[b]
         point = dict(begin_us=b*100, end_us=(b+1)*100, trials=len(groups))
         for key, _ in metrics:
             per_trial = [median(v) for g in groups.values() if (v := [r[key] for r in g if r[key] != ''])]
             if key in ('estimated_mhz','latency_ticks'):
-                point['estimated_mhz_n'] = len(per_trial)
+                point[key+'_n'] = len(per_trial)
             point[key] = float(np.median(per_trial)) if per_trial else ''
         aggregate.append(point)
     write_csv(dest / 'trace-100us.csv', aggregate)
-    stems = ['trace-20ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
+    stems = [f'trace-{duration_us//1000}ms', 'trace-cycles', 'trace-ticks', 'trace-frequency']
     if profile_trace:
         stems[1] = 'trace-frequency'
     if s.get('method') in MATCHED_TRACES:
@@ -375,6 +432,11 @@ def trace(folder, dest=None):
         else:
             ax.yaxis.set_major_locator(MaxNLocator(nbins=8))
         ax.set_title(label)
+        ax.set_ylabel({'execution_ns': 'Execution time (ns)',
+                       'cycles_per_thread_us': 'Effective frequency (MHz)',
+                       'estimated_mhz': 'Estimated frequency (MHz)',
+                       'median_ticks': 'Median ΔTSC (ticks)',
+                       'latency_ticks': 'Trimmed mean ΔTSC (ticks)'}[key])
         ax.axvspan(-.5, 0, color='#f1f4f8')
         ax.axvline(0, color=GREY, lw=1)
         if key in ('cycles_per_thread_us', 'estimated_mhz'):
@@ -393,8 +455,8 @@ def trace(folder, dest=None):
                     transform=ax.transAxes, color=ORANGE)
         ax.grid(axis='x', color='#ecf0f4', linewidth=.6)
         ax.margins(y=.12)
-        ax.set_xticks(np.arange(0, 21, 1))
-        ax.set(xlim=(-.5, 20), xlabel='Time from request write completion (ms)')
+        ax.set_xticks(np.arange(0, duration_us//1000+1, 1))
+        ax.set(xlim=(-.5, duration_us/1000), xlabel='Time from request write completion (ms)')
         ax.legend(loc='upper center', bbox_to_anchor=(.5, -.15), ncols=3, markerscale=1.6)
         save_figure(fig, dest, stem, plt)
     if (folder/'voltage-source.json').is_file():
@@ -423,8 +485,8 @@ def grid_plot(folder, dest=None, trials=None):
         group = [r for r in trials if r[key] != '' and (key == 'tick_only_end_us' or r['accepted'])]
         ax.scatter([r['trial'] for r in group], [r[key]/1000 for r in group],
                    color=color, marker=symbol, label=label, s=36)
-    ax.set(ylabel='Time after request (ms)', xticks=range(10), xlim=(-.5,9.5))
-    ax.legend(loc='upper center', bbox_to_anchor=(.5, -.08), ncols=3)
+    ax.set(xlabel='Trial index', ylabel='Time after request (ms)', xticks=range(10), xlim=(-.5,9.5))
+    ax.legend(loc='upper center', bbox_to_anchor=(.5, -.15), ncols=3)
     stem = 'replay-latency' if replay else 'grid-latency'
     save_figure(fig, dest or folder, stem, plt)
     fig, lag = plt.subplots(figsize=(11, 5), layout='constrained')
@@ -487,7 +549,7 @@ def main():
                 grid_plot(folder)
             count += 1
     if not count:
-        parser.error(f'no latency or 20 ms data under {root}')
+        parser.error(f'no latency or request trace data under {root}')
 
 
 if __name__ == '__main__':

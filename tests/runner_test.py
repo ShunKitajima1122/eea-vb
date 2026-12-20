@@ -116,7 +116,7 @@ sudo(){
 print("PASS: helper match, missing, update with backup, recovery, verification and symlink gates")
 
 # Exercise the two runbooks' naming snippets, without running their measurements.
-for mode in ('latency','20ms'):
+for mode in ('latency','30ms'):
     doc=(root/f'EPYC-{mode.upper()}-ja.md').read_text()
     # Check inline Markdown only. Code fences and display math have their own syntax.
     inline = re.compile(r'\[[^]\n]+\]\((?:[^()\n]|\([^()\n]*\))+\)|\*\*[^*\n]+\*\*|`[^`\n]+`|\$(?!\$)[^$\n]+\$')
@@ -137,7 +137,7 @@ for mode in ('latency','20ms'):
     if mode=='latency':
         assert 'EPYC_VOLTAGE' not in doc and 'voltage_trace.py' not in doc
     assert 'runner=' not in doc and 'runner[' not in doc
-    action='latency-only' if mode=='latency' else 'trace-20ms'
+    action='latency-only' if mode=='latency' else 'trace-30ms'
     commands=[s.strip() for s in doc.splitlines() if s.strip().startswith('bash experiment_adapted.sh ')]
     assert len(commands)==3 and commands[0]==f'bash experiment_adapted.sh --{action}-check'
     for command,suffix in zip(commands[1:],('-pilot','')):
@@ -159,7 +159,7 @@ for mode in ('latency','20ms'):
 print("PASS: CPU-specific result directories for both EPYC runbooks")
 
 # These checks use the exact step blocks, with no real driver, helper or git operation.
-for mode in ('LATENCY','20MS'):
+for mode in ('LATENCY','30MS'):
     doc=(root/f'EPYC-{mode}-ja.md').read_text()
     blocks=re.findall(r'^`{3}bash\n(.*?)^`{3}',doc,re.M|re.S)
     assert len(blocks)==4

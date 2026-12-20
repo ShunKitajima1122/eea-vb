@@ -92,6 +92,10 @@ with tempfile.TemporaryDirectory() as tmp:
         for row in csv.DictReader(f):
             assert row['post_reads']==row['distinct_mv']=='2'
             assert float(row['first_us'])==201 and float(row['last_us'])==19901
+    (folder/'settings.txt').write_text('method=amd_trace_v3\ntrace_us=30000\n')
+    with raw.open('a') as v:
+        csv.writer(v).writerows([[zero+29998000,zero+30000000,975,''],[zero+30001000,zero+30002000,976,'']])
+    assert [r['millivolts'] for r in analyze(folder,write=False)]==[800,900,950,990,990]*2+[975]
     raw.write_text(','.join(api['RAW'])+'\n1000000100,1000000300,,OSError\n')
     with raises(ValueError):
         analyze(folder)

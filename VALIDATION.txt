@@ -1,3 +1,8 @@
+AMD 30 ms request traces and horizontal axis titles / WSL Ubuntu x86-64
+Both adapted builds and bash run_ftalat.sh --self-test passed. Simulated requests covered the pilot, main run, restoration and SMT cases. Tests reject partial PMU coverage, a mismatched independent check and a damaged calibration. Mocked reads enforce PMU release before the first trial and no PMU or thread CPU clock reads during trials.
+The expanded grid tests passed separately, including a nonzero intercept, a 2,000 MHz intermediate estimate, the 50 MHz error boundary, the final 28-30 ms window and a block ending exactly at 30 ms. Checked old 20 ms plotting and the 30 ms voltage boundary. Verified all five time-series SVG files with simulated voltage data and inspected the frequency and latency histogram PNGs. Rechecked runbook commands, inline Markdown spacing and local links.
+No privileged installation or physical CPU measurements. A new pilot is required.
+
 AMD preparation, step results and latency figures / WSL Ubuntu x86-64
 Both builds and bash run_ftalat.sh --self-test passed with the updated experiment driver. The AMD-only tool build produced the guardian and TSC tool without the unrelated benchmarks. Full and CPUFreq-only snapshots had identical cpufreq.txt on the test host.
 Separately ran the updated runner and plotting tests. Checked step failures, helper matching and replacement with mocks, output directory capture, and zero origins in PNG/SVG rendering. Fixed 25 us bins retained exact boundary values and a 40 ms outlier. Checked all 38 Bash blocks and 477 inline Markdown spans across the two AMD runbooks and OPERATIONS-ja.md. Ran both runbooks with simulated measurements and verified one result per step.

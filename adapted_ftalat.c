@@ -6,9 +6,9 @@
 #define FTALAT_COMPANION_CAPACITY 768U
 #define FTALAT_COMPANION_TAG "# version=9; supporting diagnostics for adapted latency; not the author runTest"
 static unsigned background_requested=1500000;
-static int trace20;
+static int trace30;
 static const char *trace_online;
-#define FTALAT_TIMED_CYCLES trace20
+#define FTALAT_TIMED_CYCLES trace30
 /* offline_probe.c supplies its own online CPU set, including reduced runs. */
 #ifndef FTALAT_ONLINE_EXPECTED
 #define FTALAT_ONLINE_EXPECTED trace_online
@@ -16,6 +16,7 @@ static const char *trace_online;
 #define FTALAT_BACKGROUND_REQUEST background_requested
 #include "settling_probe.c"
 #include "amd_acpi.h"
+#include "amd_calibration.h"
 #include <sys/resource.h>
 
 #ifndef FTALAT_TARGET_REQUEST
@@ -251,10 +252,48 @@ struct request_trace {
     struct trace_block *blocks;
 };
 
+/* Verify the fit against fresh blocks at both endpoints before any trial.
+ * Only calibration reads the pinned PMU event and thread CPU clock. */
+static const char *trace_calibration_path;
+static void calibrate_trace(const unsigned *freq) {
+    struct band bands[2];
+    double b=calibrate_pair(freq[0],freq[1],&bands[0],&bands[1]);
+    double a=bands[0].center-b*1000./freq[0];
+    FILE *out=fopen(trace_calibration_path,"wx");
+    if(!out)ftalat_abort("cannot create trace calibration");
+    fputs("khz,center_ticks,check_ticks,usable,pmu_mhz,estimated_mhz,error_mhz\n",out);
+    for(unsigned i=0;i<2;i++) {
+        unsigned khz=freq[i];
+        request_frequency(khz);
+        active_us(200000);
+        verify_environment();
+        struct fixed check={0};
+        uint64_t w0=now_ns(CLOCK_MONOTONIC_RAW),c0=cycles_read(),t0=now_ns(CLOCK_THREAD_CPUTIME_ID);
+        double d=fixed_median(&check);
+        uint64_t dt=now_ns(CLOCK_THREAD_CPUTIME_ID)-t0,dc=cycles_read()-c0;
+        uint64_t wall=now_ns(CLOCK_MONOTONIC_RAW)-w0;
+        verify_environment();
+        double pmu=dt?1000.*dc/dt:0,estimate=d>a?b/(d-a):0;
+        double error=fabs(estimate-pmu),limit=fmin(50.,khz*.00005);
+        fprintf(stderr,"TRACE_CHECK khz=%u pmu_mhz=%.6f estimated_mhz=%.6f error_mhz=%.6f limit_mhz=%.6f\n",
+                khz,pmu,estimate,error,limit);
+        if(!dt || dt<.9*wall || dt>wall || !isfinite(estimate) ||
+           fabs(pmu-khz/1000.)>limit || error>limit)
+            ftalat_abort("trace frequency cross-check failed");
+        fprintf(out,"%u,%.17g,%.17g,%u,%.17g,%.17g,%.17g\n",
+                khz,bands[i].center,d,check.count,pmu,estimate,error);
+    }
+    if(ferror(out) || fclose(out))ftalat_abort("trace calibration output failed");
+}
+
 static void trace_next(struct request_trace *t) {
     if(t->count==t->capacity)ftalat_abort("trace capacity exceeded");
     struct trace_block *b=&t->blocks[t->count++];
     b->window=(struct row){0};
+    if(trace30) {
+        record_ticks(b->ticks,&b->window.start_ns,&b->window.end_ns);
+        return;
+    }
     collect_samples(&b->window,BLOCK_N,0,0);
     memcpy(b->ticks,samples,sizeof(b->ticks));
 }
@@ -283,8 +322,8 @@ static void write_controls(FILE *f,const struct request_trace *controls,const un
 static int trace_requests(unsigned start,unsigned target,const char *control_path,
                           unsigned n,int sweep) {
     const unsigned freq[]={start<target?start:target,start<target?target:start};
-    const unsigned duration_us=sweep?40000U:20000U;
-    const int cap=sweep?SWEEP_CAP:TRACE_CAP;
+    const unsigned duration_us=sweep?40000U:trace30?30000U:20000U;
+    const int cap=sweep?SWEEP_CAP:trace30?4096:TRACE_CAP;
     if(sched_getscheduler(0)!=SCHED_OTHER || openFreqSetterFiles())
         ftalat_abort("request trace requires normal scheduling and frequency descriptor");
     FILE *fixed=control_path?fopen(control_path,"wx"):NULL;
@@ -299,6 +338,10 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
         data[i].capacity=cap;
         data[i].blocks=storage+i*cap;
     }
+    if(trace30) {
+        calibrate_trace(freq);
+        if(close(4))ftalat_abort("cannot release calibration PMU event");
+    }
     if(fixed)for(unsigned bank=0;bank<2;bank++) {
         unsigned khz=freq[bank];
         struct request_trace *t=&data[n+bank];
@@ -312,10 +355,10 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
         struct request_trace *t=&data[i];
         t->count=0;
         request_frequency(start);
-        /* The 20 ms pilot checks the baseline after recording all trials. */
-        if(!trace20)waitCurFreq(cpu,start);
-        if(trace20)t->extra_wait_us=random_wait()%1000U;
-        active_us(trace20?40000U+t->extra_wait_us:(sweep?40000U:30000U));
+        /* The 30 ms pilot checks the baseline after recording all trials. */
+        if(!trace30)waitCurFreq(cpu,start);
+        if(trace30)t->extra_wait_us=random_wait()%1000U;
+        active_us(trace30?40000U+t->extra_wait_us:(sweep?40000U:30000U));
         if(fixed) {
             t->extra_wait_us=random_wait()%1000U;
             active_us(t->extra_wait_us);
@@ -330,19 +373,20 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
         verify_environment();
     }
     closeFreqSetterFiles();
-    printf("trial,block,write_begin_ns,write_done_ns,begin_ns,end_ns,thread_ns,cycles");
+    printf("trial,block,write_begin_ns,write_done_ns,begin_ns,end_ns");
+    if(!trace30)printf(",thread_ns,cycles");
     for(unsigned k=0;k<BLOCK_N;k++)printf(",ticks_%u",k);
     putchar('\n');
     for(unsigned i=0;i<n;i++) {
         const struct request_trace *t=&data[i];
-        if(fixed || trace20)fprintf(stderr,"GRID_WAIT trial=%u extra_us=%u\n",i,t->extra_wait_us);
+        if(fixed || trace30)fprintf(stderr,"GRID_WAIT trial=%u extra_us=%u\n",i,t->extra_wait_us);
         for(int j=0;j<t->count;j++) {
             const struct trace_block *b=&t->blocks[j];
             const struct row *r=&b->window;
-            printf("%u,%d,%llu,%llu,%llu,%llu,%llu,%llu",i,j-TRACE_PRE,
+            printf("%u,%d,%llu,%llu,%llu,%llu",i,j-TRACE_PRE,
                    (unsigned long long)t->before,(unsigned long long)t->done,
-                   (unsigned long long)r->start_ns,(unsigned long long)r->end_ns,
-                   (unsigned long long)r->cpu_ns,(unsigned long long)r->cycles);
+                   (unsigned long long)r->start_ns,(unsigned long long)r->end_ns);
+            if(!trace30)printf(",%llu,%llu",(unsigned long long)r->cpu_ns,(unsigned long long)r->cycles);
             for(unsigned k=0;k<BLOCK_N;k++)printf(",%lu",b->ticks[k]);
             putchar('\n');
         }
@@ -364,7 +408,7 @@ static unsigned sweep_khz(const char *arg) {
 }
 
 int main(int argc,char **argv) {
-    if(argc==7 && (!strcmp(argv[1],"trace-20ms") || !strcmp(argv[1],"trace-20ms-pilot"))) {
+    if(argc==9 && (!strcmp(argv[1],"trace-30ms") || !strcmp(argv[1],"trace-30ms-pilot"))) {
         unsigned levels[3]={0}, f[2];
         if(strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[6],levels))return 2;
         for(int i=0;i<2;i++) {
@@ -374,11 +418,15 @@ int main(int argc,char **argv) {
             if(f[i]!=levels[0] && f[i]!=levels[1] && f[i]!=levels[2])return 2;
         }
         if(f[0]==f[1])return 2;
+        char *end;
+        tsc_mhz=strtod(argv[7],&end);
+        if(*end || !isfinite(tsc_mhz) || tsc_mhz<100 || tsc_mhz>10000)return 2;
+        trace_calibration_path=argv[8];
         trace_online=argv[6];
         background_requested=levels[0];
-        trace20=1;
+        trace30=1;
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
-        return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-20ms")?TRIALS:2U,0);
+        return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-30ms")?TRIALS:2U,0);
     }
     if(argc==6 && (!strcmp(argv[1],"grid-sweep") || !strcmp(argv[1],"grid-sweep-pilot"))) {
         unsigned start=sweep_khz(argv[2]),target=sweep_khz(argv[3]);

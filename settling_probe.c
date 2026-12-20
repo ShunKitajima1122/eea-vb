@@ -141,22 +141,86 @@ static int read_word(const char *path,char *value,size_t n) {
     value[strcspn(value,"\r\n")]=0;return 0;
 }
 #ifdef FTALAT_INTEL_TRANSITIONS
-/* Intel passive mode has no AMD Boost interface. The governor can report
- * a rounded P-state, so the independent PMU check determines tracking. */
-static void verify_environment(void) {
-    char value[16384];
-    const char *base="/sys/devices/system/cpu/cpu2/cpufreq/";
-    const char *attrs[]={"scaling_driver","scaling_governor","affected_cpus","related_cpus"};
-    const char *expected[]={"intel_cpufreq","userspace","2","2"};
-    if(cpu!=2 || sched_getcpu()!=2 || !FTALAT_ONLINE_EXPECTED ||
-       read_word("/sys/devices/system/cpu/online",value,sizeof(value)) ||
-       strcmp(value,FTALAT_ONLINE_EXPECTED))ftalat_abort("Intel CPU or topology changed");
-    for(unsigned i=0;i<4;i++){
-        char path[256];
-        snprintf(path,sizeof(path),"%s%s",base,attrs[i]);
-        if(read_word(path,value,sizeof(value)) || strcmp(value,expected[i]))
-            ftalat_abort("Intel target driver, governor or policy changed");
+/* policy IDs need not be the same as the logical CPU IDs.  The caller
+ * supplies the preflight plan in the same lexical order as glob(). */
+struct intel_policy { unsigned id,member,minimum; };
+static struct intel_policy *intel_policies;
+static size_t intel_count;
+static void intel_plan(const char *plan) {
+    size_t count=1;
+    for(const char *p=plan;*p;p++)if(*p==',')count++;
+    intel_policies=calloc(count,sizeof(*intel_policies));
+    if(!intel_policies)ftalat_abort("cannot allocate policy checks");
+    unsigned targets=0;
+    while(intel_count<count) {
+        struct intel_policy *p=&intel_policies[intel_count++];
+        int used=0;
+        if(sscanf(plan,"%u:%u:%u%n",&p->id,&p->member,&p->minimum,&used)!=3 ||
+           !p->minimum || plan[used]!=(intel_count<count?',':'\0'))
+            ftalat_abort("invalid Intel policy plan");
+        if(p->member==2)targets++;
+        plan+=used+(intel_count<count);
     }
+    if(targets!=1)ftalat_abort("missing or duplicate target policy");
+}
+static void intel_request_check(unsigned observed) {
+    /* userspace reports policy->cur, which can be a rounded P-state. Use
+     * the PMU-checked calibration readback for each endpoint thereafter.
+     * Discovery itself must be able to reject non-tracking candidates. */
+#ifndef FTALAT_INTEL_SCAN
+    static unsigned khz[2],readback[2];
+    for(unsigned i=0;i<2;i++) {
+        if(!khz[i]){khz[i]=requested;readback[i]=observed;return;}
+        if(khz[i]==requested) {
+            if(readback[i]!=observed)ftalat_abort("Intel target request changed");
+            return;
+        }
+    }
+    ftalat_abort("unexpected Intel endpoint");
+#else
+    (void)observed;
+#endif
+}
+static void verify_environment(void) {
+    char value[16384],path[PATH_MAX];
+    if(cpu!=2 || sched_getcpu()!=2 || !FTALAT_ONLINE_EXPECTED ||
+       read_word("/sys/devices/system/cpu/intel_pstate/no_turbo",value,sizeof(value)) || strcmp(value,"1") ||
+       read_word("/sys/devices/system/cpu/online",value,sizeof(value)) ||
+       strcmp(value,FTALAT_ONLINE_EXPECTED))ftalat_abort("Intel Turbo, CPU or topology changed");
+    glob_t paths={0};
+    if(glob("/sys/devices/system/cpu/cpufreq/policy*",0,NULL,&paths) || !intel_count)
+        ftalat_abort("Intel policies unavailable");
+    size_t active=0;
+    for(size_t i=0;i<paths.gl_pathc;i++) {
+        const char *dir=paths.gl_pathv[i];
+        unsigned id,member;
+        snprintf(path,sizeof(path),"%s/affected_cpus",dir);
+        if(read_word(path,value,sizeof(value)))ftalat_abort("cannot read Intel policy membership");
+        if(!*value)continue;
+        char extra;
+        if(active>=intel_count || sscanf(strrchr(dir,'/'),"/policy%u%c",&id,&extra)!=1 ||
+           sscanf(value,"%u%c",&member,&extra)!=1)ftalat_abort("unexpected Intel policy");
+        const struct intel_policy *p=&intel_policies[active++];
+        if(p->id!=id || p->member!=member)ftalat_abort("Intel policy membership changed");
+        if(member==2) {
+            snprintf(path,sizeof(path),"%s/related_cpus",dir);
+            if(read_word(path,value,sizeof(value)) || strcmp(value,"2"))
+                ftalat_abort("Intel target policy sharing changed");
+        }
+        const char *attrs[]={"scaling_driver","scaling_governor","scaling_setspeed"};
+        const char *expected[]={"intel_cpufreq","userspace"};
+        for(unsigned j=0;j<3;j++) {
+            snprintf(path,sizeof(path),"%s/%s",dir,attrs[j]);
+            if(read_word(path,value,sizeof(value)) || (j<2 && strcmp(value,expected[j])))
+                ftalat_abort("Intel policy driver or governor changed");
+        }
+        unsigned observed;
+        if(sscanf(value,"%u%c",&observed,&extra)!=1 || !observed)ftalat_abort("invalid Intel request");
+        if(member==2 && requested)intel_request_check(observed);
+        else if(observed!=p->minimum)ftalat_abort("Intel policy minimum request changed");
+    }
+    globfree(&paths);
+    if(active!=intel_count || sched_getcpu()!=2)ftalat_abort("Intel policy or affinity changed");
 }
 #else
 static void verify_environment(void) {

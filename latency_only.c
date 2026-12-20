@@ -120,7 +120,8 @@ static unsigned endpoint(const char *arg) {
 
 int main(int argc,char **argv) {
 #ifdef FTALAT_INTEL_TRANSITIONS
-    if(argc!=8 || strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
+    if(argc!=9 || strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
+    intel_plan(argv[8]);
 #else
     if(argc!=8 || strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[7],levels))return 2;
 #endif

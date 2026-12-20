@@ -2,6 +2,7 @@
  * Unprivileged stationary controls. The guardian owns policy changes and
  * delegates CPU2 scaling_setspeed (3) and a pinned cycles event (4). */
 #define FTALAT_COMPANION_NO_MAIN
+#define FTALAT_INTEL_SCAN
 #define FTALAT_TIMED_CYCLES 1
 static const char *scan_online;
 #define FTALAT_ONLINE_EXPECTED scan_online
@@ -9,7 +10,8 @@ static const char *scan_online;
 #include "amd_calibration.h"
 
 int main(int argc,char **argv) {
-    if(argc!=3)return 2;
+    if(argc!=4)return 2;
+    intel_plan(argv[3]);
     scan_online=argv[1];
     cpu=2;
     ftalat_port_init(cpu);

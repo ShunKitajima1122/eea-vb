@@ -273,3 +273,78 @@ done
 [[ $(cat "$fixture/sys/cpufreq/boost") == 0 && -z $(find "$fixture/state" -name '*.state' -print -quit) ]]
 ! grep -q '^BOOST_GLOBAL_WRITE value=1$' "$fixture/all-off-recovery.log"
 printf 'PASS: guardian SIGKILL recovery restores all-policy requests and initially-off Boost together\n'
+
+# Intel uses only the fake intel_pstate controls. Every policy keeps its own minimum.
+mkdir "$fixture/sys/intel_pstate"
+turbo=$fixture/sys/intel_pstate/no_turbo
+pct=$fixture/sys/intel_pstate/min_perf_pct
+printf 0 > "$turbo"
+printf 80 > "$pct"
+for p in "$pa" "$pb" "$pc";do printf intel_cpufreq > "$p/scaling_driver";done
+printf 1200000 > "$pc/scaling_min_freq"
+printf '1200000 2000000\n' > "$pc/scaling_available_frequencies"
+intel=("$fixture/helper" --test-sysfs "$fixture/sys" --test-state "$fixture/state" --cpu 0
+       --from-khz 1000000 --to-khz 2000000 --intel-turbo-off-all --watch-pid "$watcher")
+intel_restored(){
+    [[ $(cat "$turbo") == "$1" && $(cat "$pct") == 80 ]]
+    for p in "$pa" "$pb" "$pc";do
+        [[ $(cat "$p/scaling_governor") == userspace && $(cat "$p/scaling_setspeed") == 1500000 ]]
+    done
+    [[ -z $(find "$fixture/state" -name '*.state' -print -quit) ]]
+}
+rc=0
+SUDO_UID=65534 "${intel[@]}" --scope policy -- /bin/true > "$fixture/narrow.log" 2>&1 || rc=$?
+[[ $rc != 0 ]]
+intel_restored 0
+printf acpi-cpufreq > "$pc/scaling_driver"
+rc=0
+SUDO_UID=65534 "${intel[@]}" --scope all -- /bin/true > "$fixture/wrong-driver.log" 2>&1 || rc=$?
+[[ $rc != 0 ]]
+intel_restored 0
+printf intel_cpufreq > "$pc/scaling_driver"
+for initial in 0 1;do
+    printf '%s' "$initial" > "$turbo"
+    for mode in success failure kill-self;do
+        rc=0
+        SUDO_UID=65534 "${intel[@]}" --scope all -- "$fixture/child" "$fixture/results/intel-$initial-$mode" \
+            "$fixture/sys" "$mode" > "$fixture/intel.log" 2>&1 || rc=$?
+        case $mode in success) [[ $rc == 0 ]];; failure) [[ $rc == 42 ]];; kill-self) [[ $rc == 137 ]];; esac
+        grep -qx 'TURBO_DURING no_turbo=1' "$fixture/intel.log"
+        grep -qx "TURBO_RESTORATION errors=0 no_turbo=$initial" "$fixture/intel.log"
+        intel_restored "$initial"
+    done
+done
+printf 0 > "$turbo"
+for signal in TERM KILL;do
+    SUDO_UID=65534 "${intel[@]}" --scope all -- "$fixture/child" "$fixture/results/intel-$signal" \
+        "$fixture/sys" hold > "$fixture/$signal.log" 2>&1 & guardian=$!
+    wait_report "intel-$signal"
+    [[ $(cat "$turbo") == 1 && $(cat "$pb/scaling_setspeed") == 1000000 && $(cat "$pc/scaling_setspeed") == 1200000 ]]
+    old_guardian=$guardian
+    grep -q '^VBSTATE5 ' "$fixture/state/vb-cpufreq-$old_guardian.state"
+    kill -s "$signal" "$guardian"
+    wait "$guardian" 2>/dev/null || :
+    guardian=''
+    if [[ $signal == KILL ]];then
+        # Simulate kernel clamping while Turbo is disabled.
+        printf 60 > "$pct"
+        "$fixture/helper" --test-sysfs "$fixture/sys" --test-state "$fixture/state" --recover "$old_guardian"
+    fi
+    intel_restored 0
+done
+# Losing the global control must never yield a successful restoration log.
+SUDO_UID=65534 "${intel[@]}" --scope all -- "$fixture/child" "$fixture/results/intel-incomplete" \
+    "$fixture/sys" hold > "$fixture/incomplete.log" 2>&1 & guardian=$!
+wait_report intel-incomplete
+old_guardian=$guardian
+printf invalid > "$turbo"
+kill -TERM "$guardian"
+rc=0;wait "$guardian" || rc=$?
+guardian=''
+[[ $rc != 0 && -f "$fixture/state/vb-cpufreq-$old_guardian.state" ]]
+grep -q '^TURBO_RESTORATION errors=1' "$fixture/incomplete.log"
+grep -q 'Recovery needed:' "$fixture/incomplete.log"
+printf 1 > "$turbo"
+"$fixture/helper" --test-sysfs "$fixture/sys" --test-state "$fixture/state" --recover "$old_guardian"
+intel_restored 0
+printf 'PASS: Intel Turbo, distinct per-policy minima, initial on/off, failures, signals and recovery\n'

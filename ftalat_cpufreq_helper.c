@@ -39,6 +39,13 @@ static const char *state_root = "/run";
 static volatile sig_atomic_t stop_signal, force_kill;
 static unsigned rt_priority;
 static unsigned long background_khz;
+static struct {
+    bool enabled, touched;
+    unsigned long original, min_pct, applied_min_pct;
+    bool have_applied_min;
+    char online[65536];
+} turbo;
+#define NO_PERF_PCT 101UL
 struct boost_policy { unsigned id; unsigned long value; };
 static struct {
     bool enabled, touched;
@@ -125,31 +132,101 @@ static int write_number(unsigned id,const char *name,unsigned long n) {
 }
 
 /* Boost scope is global even when the governor/request scope is only one core. */
-static int global_boost(unsigned long *value, bool write_value) {
+static int global_control(const char *attr,unsigned long *value,bool write_value,unsigned long max) {
     char path[PATH_MAX],text[32];
-    snprintf(path,sizeof(path),"%s/cpufreq/boost",sys_root);
+    snprintf(path,sizeof(path),"%s/%s",sys_root,attr);
     if(write_value) {
-        fprintf(stderr,"BOOST_GLOBAL_WRITE value=%lu\n",*value);
+        if(*value>max){errno=EINVAL;return -1;}
         int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return -1;
         struct stat st;
         if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode&0022)){close(fd);errno=EPERM;return -1;}
 #ifdef VB_HELPER_TESTING
         if(ftruncate(fd,0)){close(fd);return -1;}
 #endif
-        char c=(char)('0'+*value);ssize_t done=write(fd,&c,1);close(fd);
-        if(done!=1){errno=EIO;return -1;}
+        int len=snprintf(text,sizeof(text),"%lu",*value);
+        ssize_t done=write(fd,text,(size_t)len);close(fd);
+        if(done!=len){errno=EIO;return -1;}
 #ifdef VB_HELPER_TESTING
         /* Emulate the kernel's global -> every active policy update. */
-        for(size_t i=0;i<boost.count;i++)if(write_number(boost.policies[i].id,"boost",*value))return -1;
+        if(!strcmp(attr,"cpufreq/boost"))
+            for(size_t i=0;i<boost.count;i++)if(write_number(boost.policies[i].id,"boost",*value))return -1;
 #endif
     }
     unsigned long observed;
-    if(read_text(path,text,sizeof(text)) || !numeric(text,&observed) || observed>1){errno=EINVAL;return -1;}
+    if(read_text(path,text,sizeof(text)))return -1;
+    if(!numeric(text,&observed) || observed>max){errno=EINVAL;return -1;}
     if(write_value && observed!=*value){errno=EIO;return -1;}
     *value=observed;return 0;
 }
+static int global_boost(unsigned long *value,bool write_value) {
+    if(write_value)fprintf(stderr,"BOOST_GLOBAL_WRITE value=%lu\n",*value);
+    return global_control("cpufreq/boost",value,write_value,1);
+}
 static int boost_online(char *out,size_t size) {
     char path[PATH_MAX];snprintf(path,sizeof(path),"%s/online",sys_root);return read_text(path,out,size);
+}
+#define NO_TURBO "intel_pstate/no_turbo"
+#define MIN_PCT "intel_pstate/min_perf_pct"
+static int intel_policies(const struct policy *p,size_t count) {
+    for(size_t i=0;i<count;i++) {
+        char driver[64],affected[64],related[64];
+        unsigned long member;
+        if(read_attr(p[i].id,"scaling_driver",driver,sizeof(driver)) || strcmp(driver,"intel_cpufreq") ||
+           read_attr(p[i].id,"affected_cpus",affected,sizeof(affected)) || !numeric(affected,&member) ||
+           read_attr(p[i].id,"related_cpus",related,sizeof(related)) || strcmp(affected,related) ||
+           member>1048575 || !contains_cpu(turbo.online,(unsigned)member)) {
+            errno=ENOTSUP;return -1;
+        }
+    }
+    return 0;
+}
+static int turbo_snapshot(const struct policy *p,size_t count) {
+    if(!turbo.enabled)return 0;
+    if(boost_online(turbo.online,sizeof(turbo.online)) || intel_policies(p,count) ||
+       global_control(NO_TURBO,&turbo.original,false,1))return -1;
+    /* With per-CPU limits, the global percentage attribute may be absent. */
+    if(global_control(MIN_PCT,&turbo.min_pct,false,100)) {
+        if(errno!=ENOENT)return -1;
+        turbo.min_pct=NO_PERF_PCT;
+    }
+    fprintf(stderr,"TURBO_BEFORE no_turbo=%lu\n",turbo.original);
+    return 0;
+}
+static int turbo_disable(struct policy *p,size_t n) {
+    if(!turbo.enabled)return 0;
+    unsigned long value=1;
+    turbo.touched=true;
+    /* Changing no_turbo may constrain limits and existing userspace requests. */
+    for(size_t i=0;i<n;i++) {
+        if(!strcmp(p[i].governor,"userspace"))p[i].touched=true;
+    }
+    if(global_control(NO_TURBO,&value,!turbo.original,1) || value!=1)return -1;
+    if(turbo.min_pct!=NO_PERF_PCT) {
+        if(global_control(MIN_PCT,&turbo.applied_min_pct,false,100))return -1;
+        turbo.have_applied_min=true;
+    }
+    fputs("TURBO_DURING no_turbo=1\n",stderr);
+    return 0;
+}
+static int turbo_restore(const struct policy *p,size_t n) {
+    if(!turbo.touched)return 0;
+    char online[65536];
+    unsigned long value;
+    if(boost_online(online,sizeof(online)) || strcmp(online,turbo.online) || intel_policies(p,n) ||
+       global_control(NO_TURBO,&value,false,1))goto failed;
+    if(value!=turbo.original && global_control(NO_TURBO,&turbo.original,true,1))goto failed;
+    /* Disabling Turbo can reduce min_perf_pct. Re-enabling it need not undo that. */
+    if(!turbo.original && turbo.min_pct!=NO_PERF_PCT) {
+        if(global_control(MIN_PCT,&value,false,100))goto failed;
+        if(value!=turbo.min_pct && (value>turbo.min_pct ||
+           (turbo.have_applied_min && value!=turbo.applied_min_pct) ||
+           global_control(MIN_PCT,&turbo.min_pct,true,100)))goto failed;
+    }
+    fprintf(stderr,"TURBO_RESTORATION errors=0 no_turbo=%lu\n",turbo.original);
+    return 0;
+failed:
+    fputs("TURBO_RESTORATION errors=1 check no_turbo, min_perf_pct and online policies\n",stderr);
+    return 1;
 }
 static int boost_hwcr(const char *phase,bool require_disabled) {
 #ifndef VB_HELPER_TESTING
@@ -300,7 +377,8 @@ static int snapshot(struct policy *p,unsigned id) {
 #include "idle_background.h"
 #endif
 static int restore(struct policy *p,size_t n) {
-    int errors=0;
+    /* Restore Intel limits before comparing bounds or replaying saved requests. */
+    int errors=turbo_restore(p,n);
     for(size_t i=0;i<n;i++) {
         if(!p[i].touched)continue;
         char governor[32];unsigned long minimum,maximum;
@@ -350,10 +428,11 @@ static int save_state(const char *path,const struct policy *p,size_t n,uid_t uid
 #ifdef FTALAT_HOTPLUG
     fprintf(f,"%s %s %ld %lu %zu\n",idle_mode?"VBSTATE4":hotplug_enabled?"VBSTATE3":"VBSTATE2",boot,(long)getpid(),(unsigned long)uid,n);
 #else
-    fprintf(f,"VBSTATE2 %s %ld %lu %zu\n",boot,(long)getpid(),(unsigned long)uid,n);
+    fprintf(f,"%s %s %ld %lu %zu\n",turbo.enabled?"VBSTATE5":"VBSTATE2",boot,(long)getpid(),(unsigned long)uid,n);
 #endif
     for(size_t i=0;i<n;i++)fprintf(f,"%u %s %lu %lu %lu %lu\n",p[i].id,p[i].governor,p[i].minimum,p[i].maximum,p[i].request,p[i].baseline);
-    fprintf(f,"BOOST %lu %zu %s\n",boost.original,boost.count,boost.enabled?boost.online:"-");
+    if(turbo.enabled)fprintf(f,"INTEL_TURBO %lu %lu %s\n",turbo.original,turbo.min_pct,turbo.online);
+    else fprintf(f,"BOOST %lu %zu %s\n",boost.original,boost.count,boost.enabled?boost.online:"-");
     for(size_t i=0;i<boost.count;i++)fprintf(f,"%u %lu\n",boost.policies[i].id,boost.policies[i].value);
 #ifdef FTALAT_HOTPLUG
     if(hotplug_enabled)fprintf(f,"HOTPLUG 0-15\n");
@@ -377,6 +456,8 @@ static int recover(unsigned long pid) {
     if(fscanf(f,"%15s %63s %lu %lu %zu",magic,boot,&recorded_pid,&uid,&n)!=5 || (strcmp(magic,"VBSTATE1") && strcmp(magic,"VBSTATE2")
 #ifdef FTALAT_HOTPLUG
         && strcmp(magic,"VBSTATE3") && strcmp(magic,"VBSTATE4")
+#else
+        && strcmp(magic,"VBSTATE5")
 #endif
         ) ||
        recorded_pid!=pid || !n || n>MAX_POLICIES || boot_id(current_boot,sizeof(current_boot)) || strcmp(boot,current_boot)) {
@@ -390,6 +471,12 @@ static int recover(unsigned long pid) {
            p->id>1048575 || !safe_word(p->governor) || !p->minimum || p->minimum>p->maximum ||
            (!strcmp(p->governor,"userspace") && (!p->request || p->request>1000000000))) {valid=false;break;}
         p->touched=true;
+    }
+    if(valid && !strcmp(magic,"VBSTATE5")) {
+        char tag[16];
+        valid=fscanf(f,"%15s %lu %lu %65535s",tag,&turbo.original,&turbo.min_pct,turbo.online)==4 &&
+              !strcmp(tag,"INTEL_TURBO") && turbo.original<=1 && turbo.min_pct<=NO_PERF_PCT;
+        turbo.enabled=turbo.touched=valid;
     }
     if(valid && (!strcmp(magic,"VBSTATE2")
 #ifdef FTALAT_HOTPLUG
@@ -500,7 +587,9 @@ static void usage(void) {
          "Recovery: sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID\n"
          "Only the helper is root. Program runs as SUDO_UID with target frequency FD 3 and task cycles FD 4 unless --no-cycles is set.\n"
          "No CPUFreq bounds are expanded during measurements. No shell commands are executed as root.");
-#ifdef FTALAT_HOTPLUG
+#ifndef FTALAT_HOTPLUG
+    puts("--intel-turbo-off-all requires --scope all, intel_cpufreq and per-policy minima.");
+#else
     puts("--offline-background keeps CPUs 0 and 2 only. VBSTATE3 recovery requires this helper; re-online resets are restored to saved limits.");
     puts("--idle-c2 / --idle-shallow restrict background CPUIdle states. VBSTATE4 recovery requires this helper.");
 #endif
@@ -525,6 +614,9 @@ int main(int argc,char **argv) {
             idle_mode=!strcmp(argv[i],"--idle-c2")?"c2":"shallow";
             continue;
         }
+#endif
+#ifndef FTALAT_HOTPLUG
+        if(!strcmp(argv[i],"--intel-turbo-off-all")){turbo.enabled=true;continue;}
 #endif
         if(!strcmp(argv[i],"--boost-off-all")){boost.enabled=true;continue;}
         if(!strcmp(argv[i],"--cycles-times")){if(no_cycles)return 1;cycles_times=true;continue;}
@@ -557,6 +649,9 @@ int main(int argc,char **argv) {
     struct stat state_directory;
     if(lstat(state_root,&state_directory) || !S_ISDIR(state_directory.st_mode) || state_directory.st_uid!=0 || (state_directory.st_mode&0022)) {
         fputs("Recovery directory must be a root-owned directory without group/other write access.\n",stderr);return 1;
+    }
+    if(turbo.enabled && (!all || background_khz || boost.enabled || recovery)){
+        fputs("Intel Turbo control requires scope all and per-policy minima\n",stderr);return 1;
     }
     if(background_khz && policy_only){fputs("--background-khz requires --scope core or all\n",stderr);return 1;}
     int lock=lock_global();if(lock<0)return 1;
@@ -636,6 +731,7 @@ int main(int argc,char **argv) {
         fputs("Hotplug requires CPU2, scope all, background 1500000, Boost off, RT0, all 16 single-CPU policies online; no settings changed\n",stderr);free(saved);close(lock);return 1;
     }
 #endif
+    if(turbo_snapshot(saved,count)){perror("Intel Turbo preflight (no settings changed)");free(saved);close(lock);return 1;}
     if(boost_snapshot()){perror("global Boost preflight (no settings changed)");free(saved);free(boost.policies);close(lock);return 1;}
     if(reserve_controller_cpu(siblings)){perror("need an allowed CPU outside the measured physical core for the guardian");free(saved);close(watch_fd);close(lock);return 1;}
     if(!no_cycles){
@@ -651,6 +747,7 @@ int main(int argc,char **argv) {
     struct sigaction action={0};action.sa_handler=interrupted;sigemptyset(&action.sa_mask);
     if(sigaction(SIGINT,&action,NULL) || sigaction(SIGTERM,&action,NULL) || sigaction(SIGHUP,&action,NULL) || sigaction(SIGALRM,&action,NULL))valid=false;
     int rc=1;
+    if(valid && !stop_signal && turbo_disable(saved,count)){perror("disable Intel Turbo");valid=false;}
     if(valid && !stop_signal && boost_disable()){perror("disable global Boost");valid=false;}
     for(size_t i=0;i<count && valid && !stop_signal;i++) {
         saved[i].touched=true;

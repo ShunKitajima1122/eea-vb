@@ -25,7 +25,7 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 
 ## 測定対象の確認
 
-Intel の [周波数要求遅延測定と 30 ms 測定](INTEL-TRANSITIONS-ja.md) は `python3 -I -B experiment_intel_transitions.py --check` で読み取り専用の確認を行います。CPU2 の `base_frequency` を探索上限とし、取得できない場合は `--fallback-max-khz` で上限を指定します。現在の policy の許可範囲内で実効周波数を確認し、最小・中点付近・最大の要求値を選びます。機種の指定は不要です。
+Intel の [周波数要求遅延測定と 30 ms 測定](INTEL-TRANSITIONS-ja.md) は `python3 -I -B experiment_intel_transitions.py --check` で読み取り専用の確認を行います。CPU2 の `base_frequency` を探索上限とし、取得できない場合は `--fallback-max-khz` で上限を指定します。探索・予備・本測定では `--allow-all-policies` が必須です。全オンライン policy を制御し、非対象 CPU には各最低値を要求し、Turbo を一時的に無効化します。現在の policy の許可範囲内で実効周波数を確認し、最小・中点付近・最大の要求値を選びます。機種の指定は不要です。
 
 AMDの遷移遅延測定と30 ms観測では、全CPUで共通の検査を行い、全policyの共通ACPI表から2点または3点を選びます。CPU2のSMT相方は実機から取得し、TSC増加率は実測します。SMT設定は変更しません。読み取り専用の事前確認は全機種で共通です。
 

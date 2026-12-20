@@ -9,10 +9,11 @@
 
 ## 1. 対象と変更範囲の確認
 
-対象は Linux x86-64 の Intel CPU で、 `scaling_driver` が **intel_cpufreq** の場合に限る。これは [Linux の Intel P-state ドライバーの passive モード](https://docs.kernel.org/admin-guide/pm/intel_pstate.html#passive-mode) である。 `intel_pstate` や `acpi-cpufreq` と表示された場合は停止する。ドライバーの切り替え、Turbo、周波数上下限、SMT、CPU のオンライン状態は変更しない。
+対象は Linux x86-64 の Intel CPU で、 `scaling_driver` が **intel_cpufreq** の場合に限る。これは [Linux の Intel P-state ドライバーの passive モード](https://docs.kernel.org/admin-guide/pm/intel_pstate.html#passive-mode) である。 `intel_pstate` や `acpi-cpufreq` と表示された場合は停止する。ドライバー、SMT、CPU のオンライン状態は変更しない。
 
 - 許可されたホストで、CPU2 とその SMT 相方の使用状況を確認する。CPU2 は単独の CPUFreq policy を持ち、 `userspace` が利用できること。CPU2 と、同じ物理コアに属さない制御用 CPU が affinity で許可されていること。通常優先度で実行する。
-- 既定の変更対象は CPU2 の policy だけ。相方の負荷や要求値が結果に影響し得る。 **全 policy への変更が許可された専用時間帯に限り** 、下の `scope=()` を `scope=(--allow-all-policies)` に置き換えられる。この場合は全オンライン CPU に独立した policy が必要で、非対象 CPU には各 policy の最低値を要求する。条件は探索から本測定まで統一する。
+- **全ソケットの全オンライン policy と Turbo の変更が許可された専用時間帯に限り実施する。** 探索・予備測定・本測定のすべてで全 policy を `userspace` に切り替え、Turbo を一時的に無効化する。制御 CPU と CPU2 の SMT 相方を含む全非対象 CPU に、各 policy の許可範囲内の最低値を要求する。他の処理も遅くなり得る。相方で動く処理の影響は残る。
+- 各オンライン CPU に独立した `intel_cpufreq` の policy と `userspace` が必要。 `intel_pstate/no_turbo` の状態を確認できない場合、または無効化できない場合は停止する。測定を伴う操作では `--allow-all-policies` が必須で、以下の共通コマンドで指定済み。省略しても CPU2 単独で実行することはできない。読み取り専用の `--check` はこの指定がなくても使える。
 - GCC、Bash、Python 3、Git、GNU coreutils、uv、利用可能な PMU サイクルカウンタが必要。初回の描画環境構築にはネットワークが必要。保存先に 512 MiB 以上の空きを確保する。開始後は他の CPUFreq 操作を避ける。
 
 [取得・更新手順](GIT-SERVER-ja.md) に従い、最新の `main` のリポジトリ直下で、同じ Bash を使う。実行入口全体に `sudo` を付けない。まず読み取り専用で型番、ドライバー、CPU 範囲、SMT、制御 CPU、候補範囲を確認する。ここではまだ周波数を要求しない。
@@ -21,9 +22,8 @@
 
 ```bash
 export LC_ALL=C
-scope=()
 fallback_max_khz=''
-runner=(python3 -I -B experiment_intel_transitions.py "${scope[@]}")
+runner=(python3 -I -B experiment_intel_transitions.py --allow-all-policies)
 if [[ -n $fallback_max_khz ]]; then
   runner+=(--fallback-max-khz "$fallback_max_khz")
 fi
@@ -66,7 +66,7 @@ OUT=$(
 
 ## 3. 共通の 3 点を実測する
 
-ここから CPU2 に負荷をかけ、対象 policy を一時変更する。出力の子ディレクトリはプログラムが作成する。既存のディレクトリは上書きしない。
+ここから CPU2 に負荷をかけ、全オンライン policy と Turbo を一時制御する。旧版の探索結果や予備測定は流用できない。出力の子ディレクトリはプログラムが作成する。既存のディレクトリは上書きしない。
 
 ```bash
 "${runner[@]}" --discover "${OUT:?}/levels"
@@ -116,6 +116,13 @@ trace=("${runner[@]}" --mode 30ms --voltage "$voltage" --levels "${OUT:?}/levels
 
 ## 6. 実験プログラムが行う操作
 
+### 全 CPU の設定と確認
+
+1. 探索の各段階と予備・本測定の各方向で、ヘルパーが元の `no_turbo` 、存在する場合の `min_perf_pct` 、全オンライン policy の governor、上下限、元が `userspace` の場合の要求値を保存する。
+2. `no_turbo=1` を確認してから全 policy を `userspace` にし、各 policy に最低値を要求する。最低値は `scaling_min_freq` 、周波数表がある場合は現在の許可範囲に含まれる表の最小値。CPU2 だけがこの後に探索・校正・試行の要求を上書きする。既に Turbo が無効ならそのまま維持する。周波数の上下限には直接書き込まないが、 [Turbo 無効化に伴いカーネルが上下限を一時的に制限する場合がある](https://docs.kernel.org/admin-guide/pm/intel_pstate.html#interpretation-of-policy-attributes) 。
+3. 探索・校正時に加えて、両実験とも開始側の待機後と各試行の終了時に、CPU2 への固定、オンライン CPU 一覧、 `no_turbo=1` 、全オンライン policy の所属 CPU、ドライバー、governor と `scaling_setspeed` を確認する。非対象 CPU は各最低値との一致が必要。CPU2 は [ドライバーが反映した値が読み戻される](https://codebrowser.dev/linux/linux/drivers/cpufreq/cpufreq_userspace.c.html#50) ため、各要求値の校正時に確認した読み戻し値との一致を求める。探索中は実効 MHz の追従判定で候補を選ぶ。条件が変化した場合は測定を停止して復元に進む。
+4. 確認処理は AMD 版と同じく、目標の書き込み完了から到達判定・検証終了まで、または 30 ms の観測中には行わない。全 policy の確認にかかる時間は、開始側の待機終了から目標要求までの間隔に含まれる。
+
 ### 要求値の探索
 
 [CPUFreq の userspace governor](https://docs.kernel.org/admin-guide/pm/cpufreq.html#userspace) で要求した値と実際の動作周波数には差が生じ得る。そこで、周波数の読み戻しだけで合否を決めず、CPU2 が実行したサイクル数から確認する。
@@ -138,7 +145,7 @@ CPU2 の base_frequency が取得できるか
 1. 上図の下限以上、上限以下に限定する。 `base_frequency` が存在しない、読み取りに失敗する、または正の整数でない場合に限り `--fallback-max-khz` を使う。 `scaling_available_frequencies` があれば範囲内の表の値を使う。表がない場合は両端の正確な値と 1 MHz の整数倍を候補とする。実装上の範囲は 100 MHz 超、10 GHz 未満、最大 10,000 候補。
 2. 各候補を `scaling_setspeed` に書き、40 ms 能動待機する。続く 5 ms の能動実行を 3 回測る。各窓で `実効 MHz = 1000 × サイクル数の差 / スレッド CPU 時間の差（ns）` を計算し、 **3 回とも要求値との差が 75 MHz と要求値の 5% の小さい方以下** なら合格。PMU の稼働が不完全、またはスレッド CPU 時間が経過時間の 90～100% から外れた場合は探索を中止する。
 3. 中央値は実測で選んだ両端の算術中点とする。表がなければ 1 kHz 未満を切り捨てた中点も試す。中点に追従しない場合は近い候補を順に試し、同距離では低い方を先にする。到達範囲を分離するため隣接する要求値の差はそれぞれ 100 MHz 超とし、3 点揃わなければ停止する。
-4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に `search_limit` （上限の取得元・指定値・適用値）、採用した 3 点の kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での Turbo 持続を保証しない。
+4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に `search_limit` （上限の取得元・指定値・適用値）、採用した 3 点の kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での動作を保証しない。
 
 ### 各方向の校正
 
@@ -174,8 +181,8 @@ CPU2 の base_frequency が取得できるか
 
 ## 7. 結果と復元
 
-- 探索の各段階と各測定方向で、ヘルパーが元の governor と必要な要求値を退避し、対象を `userspace` にする。一般ユーザーの CPU2 測定プロセスに要求用 FD 3 と校正用 FD 4 を渡す。 `sudo` は認証とヘルパー起動に使い、試行中は呼ばない。探索は各段階 660 秒、遅延は各方向で予備 210 秒・本測定 2,100 秒、30 ms は各方向 120 秒が測定プロセスの上限。外側の監視にはさらに 30 秒の余裕がある。
-- 正常終了、異常終了、割り込み、タイムアウト時にヘルパーが復元を試みる。各 `helper.log` の `HELPER_RESTORATION errors=0 child_status=0` と `before.json` ・ `after.json` の一致を検査する。異常時は後続を停止する。 `Recovery needed` があれば当該ヘルパーの終了と保存状態を確認し、表示された PID で `sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID` を実行する。該当する `before.json` を指定して `"${runner[@]}" --check --compare-before /path/to/before.json` で照合し、元の設定との相違や復元漏れがあれば管理者に連絡する。
+- ヘルパーは一般ユーザーの CPU2 測定プロセスに要求用 FD 3 と校正用 FD 4 を渡す。 `sudo` は認証とヘルパー起動に使い、試行中は呼ばない。探索は各段階 660 秒、遅延は各方向で予備 210 秒・本測定 2,100 秒、30 ms は各方向 120 秒が測定プロセスの上限。外側の監視にはさらに 30 秒の余裕がある。
+- 正常終了、異常終了、割り込み、タイムアウト時にヘルパーが復元を試みる。先に `no_turbo` を元に戻し、無効化で下がった `min_perf_pct` があれば復元してから、各 policy の上下限を照合し、元の governor と必要な要求値を復元する。各 `helper.log` の `TURBO_DURING no_turbo=1` 、 `TURBO_RESTORATION errors=0` と元の `no_turbo` 値、 `HELPER_RESTORATION errors=0 child_status=0` および `before.json` ・ `after.json` の一致を検査する。異常時は後続を停止する。 `Recovery needed` があれば当該ヘルパーの終了と保存状態を確認し、表示された PID で `sudo /usr/local/libexec/ftalat-cpufreq-helper --recover PID` を実行する。該当する `before.json` を指定して `"${runner[@]}" --check --compare-before /path/to/before.json` で照合し、元の設定との相違や復元漏れがあれば管理者に連絡する。
 - 予備・本測定の `status.json` の `complete` は復元検査と作図まで成功すると `true` になる。本測定前に同じモードの予備結果、入力ファイル、バイナリ、ヘルパー、起動環境、policy、SMT、affinity、探索結果を再照合する。変更があれば新しい保存先で探索からやり直す。
 
 | 保存場所 | 主な内容 |

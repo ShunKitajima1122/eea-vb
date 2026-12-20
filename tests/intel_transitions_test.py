@@ -44,7 +44,25 @@ void ftalat_port_init(unsigned c){
     fprintf(stderr,"MEASUREMENT uid=1000 euid=1000 cpu=%u scheduler=0 priority=0 fd_frequency=3 fd_cycles=4\n",c);
 }
 void pinCPU(int c){if(c!=2)abort();}
-void setFreq(unsigned c,unsigned khz){if(c!=2)abort();current=khz;ns+=2000;}
+void setFreq(unsigned c,unsigned khz){
+    if(c!=2)abort();
+    current=khz;ns+=2000;
+    static FILE *control;
+    if(!control)control=fopen("/sys/devices/system/cpu/cpufreq/policy2/scaling_setspeed","w");
+    rewind(control);
+    /* Simulate rounded readback. Inject failures only after calibration. */
+    unsigned observed=khz/1000*1000;
+    const char *fault=getenv("TEST_INTEL_FAULT");
+    if(released && fault) {
+        if(!strcmp(fault,"target"))observed+=100000;
+        else {
+            const char *path=!strcmp(fault,"turbo")?"/sys/devices/system/cpu/intel_pstate/no_turbo":
+                "/sys/devices/system/cpu/cpufreq/policy3/scaling_setspeed";
+            FILE *f=fopen(path,"w");fputs(!strcmp(fault,"turbo")?"0":"1500000",f);fclose(f);
+        }
+    }
+    fprintf(control,"%07u",observed);fflush(control);
+}
 void waitCurFreq(unsigned c,unsigned khz){(void)c;(void)khz;abort();}
 char openFreqSetterFiles(void){return 0;}
 void closeFreqSetterFiles(void){}
@@ -70,6 +88,8 @@ def fixture(base):
     sysroot = base/'sys'
     sysroot.mkdir()
     (sysroot/'online').write_text('0-3')
+    (sysroot/'intel_pstate').mkdir()
+    (sysroot/'intel_pstate/no_turbo').write_text('0')
     for i in range(4):
         p = sysroot/f'cpufreq/policy{i}'
         p.mkdir(parents=True)
@@ -78,6 +98,8 @@ def fixture(base):
                         cpuinfo_min_freq=398000,scaling_min_freq=399000,
                         scaling_max_freq=2804500).items():
             (p/k).write_text(str(v))
+    (sysroot/'cpufreq/policy3/scaling_min_freq').write_text('800000')
+    (sysroot/'cpufreq/policy0/scaling_available_frequencies').write_text('600000 1200000')
     for i in (2,3):
         (sysroot/f'cpu{i}/topology').mkdir(parents=True)
         (sysroot/f'cpu{i}/topology/thread_siblings_list').write_text('2,3')
@@ -105,21 +127,31 @@ with tempfile.TemporaryDirectory() as temp:
             return real_run(cmd,**kw)
         child = cmd[cmd.index('--',cmd.index('--watch-pid'))+1:]
         assert Path(child[0]).parent==base and '--cycles-times' in cmd and '--boost-off-all' not in cmd
-        assert cmd[cmd.index('--scope')+1]=='policy'
+        assert cmd[cmd.index('--scope')+1]=='all' and '--intel-turbo-off-all' in cmd
+        assert child[-1]=='0:0:600000,1:1:399000,2:2:399000,3:3:800000'
         invoked.append(child[0])
         log = kw['stderr']
-        log.write(b'CONTROLLER cpu=0\nSCHEDULING requested_rt_priority=0\nPOLICY id=2 baseline=399000\n')
+        log.write(b'CONTROLLER cpu=0\nSCHEDULING requested_rt_priority=0\n')
+        log.write(b'TURBO_BEFORE no_turbo=0\nTURBO_DURING no_turbo=1\n')
+        turbo.write_text('1')
+        for i,minimum in enumerate([600000,399000,399000,800000]):
+            p=root/f'cpufreq/policy{i}'
+            log.write(f'POLICY id={i} original_governor=schedutil baseline={minimum}\n'.encode())
+            (p/'scaling_governor').write_text('userspace')
+            (p/'scaling_setspeed').write_text(str(minimum))
         log.flush()
-        (policy/'scaling_governor').write_text('userspace')
-        result = real_run(child,timeout=15,**kw)
-        (policy/'scaling_governor').write_text('schedutil')
+        result = real_run(child,timeout=55,**kw)
+        for i in range(4):
+            (root/f'cpufreq/policy{i}/scaling_governor').write_text('schedutil')
+        turbo.write_text('0')
+        log.write(b'TURBO_RESTORATION errors=0 no_turbo=0\n')
         log.write(f'HELPER_RESTORATION errors={restoration_error} child_status={result.returncode}\n'.encode())
         if result.returncode:
             raise AssertionError(Path(log.name).read_text())
         return result
 
     def run(*args):
-        with patch.object(sys,'argv',['intel',*map(str,args)]):
+        with patch.object(sys,'argv',['intel','--allow-all-policies',*map(str,args)]):
             api['main']()
 
     identity = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify']
@@ -140,7 +172,16 @@ with tempfile.TemporaryDirectory() as temp:
     with patch.object(runpy,'run_path',scripts),patch.object(subprocess,'run',command), \
             patch.object(os,'sched_getaffinity',return_value={0,2,3}),patch.object(os,'geteuid',return_value=1000):
         run('--check')
-        run('--check','--allow-all-policies')
+        with patch.object(sys,'argv',['intel','--check']):api['main']()
+        with patch.object(sys,'argv',['intel','--discover',str(scan)]),raises(ValueError):api['main']()
+        turbo=root/'intel_pstate/no_turbo'
+        turbo.unlink()
+        with raises(ValueError):run('--check')
+        turbo.write_text('0')
+        sibling=root/'cpufreq/policy3/scaling_driver'
+        sibling.write_text('acpi-cpufreq')
+        with raises(ValueError):run('--check')
+        sibling.write_text('intel_cpufreq')
         for wrong in ('intel_pstate','acpi-cpufreq'):
             (policy/'scaling_driver').write_text(wrong)
             with raises(ValueError):run('--discover',scan)
@@ -148,15 +189,15 @@ with tempfile.TemporaryDirectory() as temp:
         with patch.object(os,'sched_getaffinity',return_value={2,3}),raises(ValueError):run('--check')
         table = policy/'scaling_available_frequencies'
         table.write_text('2803000 2801000 1600500 400000 398000')
-        cfg = api['snapshot']('policy')['policies']['policy2']
+        cfg = api['snapshot']()['policies']['policy2']
         cap = api['search_limit'](cfg,'1900000')
         assert cap==dict(source='base_frequency',khz=2802000,effective_khz=2802000)
         assert api['candidates'](cfg,cap)==[400000,1600500,2801000]
         freq.write_text('3000000')
-        cfg = api['snapshot']('policy')['policies']['policy2']
+        cfg = api['snapshot']()['policies']['policy2']
         assert api['search_limit'](cfg,None)['effective_khz']==2804500
         freq.unlink()
-        cfg = api['snapshot']('policy')['policies']['policy2']
+        cfg = api['snapshot']()['policies']['policy2']
         assert api['candidates'](cfg,api['search_limit'](cfg,'2801200'))==[400000,1600500,2801000]
         assert api['search_limit'](cfg,'3000000')['effective_khz']==2804500
         table.unlink()
@@ -205,6 +246,12 @@ with tempfile.TemporaryDirectory() as temp:
         for mode in ('latency','30ms'):
             pilot,main = base/(mode+'pilot'),base/(mode+'main')
             args = ['--mode',mode,'--levels',scan]
+            for fault in ('turbo','sibling','target'):
+                with patch.dict(os.environ,TEST_INTEL_FAULT=fault),raises(AssertionError) as caught:
+                    run(*args,'--pilot',base/(mode+fault))
+                assert {'turbo':'Turbo, CPU','sibling':'minimum request changed',
+                        'target':'target request changed'}[fault] in str(caught.exception)
+                invoked.pop()
             run(*args,'--pilot',pilot)
             run(*args,'--run',pilot,main)
             assert api['load'](main/'status.json')['complete']
@@ -225,4 +272,4 @@ with tempfile.TemporaryDirectory() as temp:
         restoration_error = 1
         with raises(ValueError):run('--discover',base/'not-restored')
         assert len(invoked)==28 and not (base/'not-restored/high').exists()
-print('PASS: Intel driver, base and fallback ceilings, empirical limits, midpoint fallback, six directions, plots and pilot checks')
+print('PASS: Intel Turbo and all-policy monitoring, base and fallback ceilings, empirical limits, midpoint fallback, six directions, plots and pilot checks')

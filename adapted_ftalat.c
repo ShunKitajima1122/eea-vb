@@ -412,6 +412,10 @@ static unsigned sweep_khz(const char *arg) {
 }
 
 int main(int argc,char **argv) {
+#ifdef FTALAT_INTEL_TRANSITIONS
+    if(argc!=10)return 2;
+    intel_plan(argv[--argc]);
+#endif
     if(argc==9 && (!strcmp(argv[1],"trace-30ms") || !strcmp(argv[1],"trace-30ms-pilot"))) {
         unsigned levels[3]={0}, f[2];
 #ifdef FTALAT_INTEL_TRANSITIONS

@@ -60,6 +60,10 @@ def policy_config(path):
         cfg['scaling_setspeed'] = int((path/'scaling_setspeed').read_text())
     table = path/'scaling_available_frequencies'
     cfg['table'] = sorted(set(map(int,table.read_text().split()))) if table.exists() else []
+    low,high = int(cfg['scaling_min_freq']),int(cfg['scaling_max_freq'])
+    available = [f for f in cfg['table'] if low<=f<=high]
+    require(0<low<=high and (not cfg['table'] or available), f'{path.name} lacks a usable minimum')
+    cfg['baseline_khz'] = min(available) if available else low
     return cfg
 
 
@@ -73,7 +77,7 @@ def read_base_frequency(policy):
     return int(value) or None
 
 
-def snapshot(scope):
+def snapshot():
     info = runpy.run_path(str(ROOT/'cpu_identity.py'))['identify'](2,'intel-transition')
     siblings = common['cpu_list']((SYS/'cpu2/topology/thread_siblings_list').read_text().strip())
     allowed = os.sched_getaffinity(0)
@@ -88,7 +92,7 @@ def snapshot(scope):
     require(target.parent==SYS/'cpufreq' and re.fullmatch('policy[0-9]+',target.name), 'invalid CPU2 policy')
     policies = {}
     covered = set()
-    for p in sorted((SYS/'cpufreq').glob('policy*')) if scope=='all' else [target]:
+    for p in sorted((SYS/'cpufreq').glob('policy*')):
         if not (p/'affected_cpus').read_text().strip():
             continue
         cfg = policy_config(p)
@@ -98,12 +102,13 @@ def snapshot(scope):
         covered.update(members)
         policies[p.name] = cfg
     require(target.name in policies and policies[target.name]['affected_cpus']=='2' and
-            (scope=='policy' or covered==active), 'invalid online policy coverage')
+            covered==active, 'invalid online policy coverage')
     policies[target.name]['base_frequency'] = read_base_frequency(target)
     limits = {name:(SYS/'intel_pstate'/name).read_text().strip()
               for name in ('no_turbo','min_perf_pct','max_perf_pct')
               if (SYS/'intel_pstate'/name).is_file()}
-    return dict(cpu=2, identity=info, target=target.name, policies=policies, scope=scope,
+    require(limits.get('no_turbo') in ('0','1'), 'Intel intel_pstate/no_turbo is required')
+    return dict(cpu=2, identity=info, target=target.name, policies=policies, scope='all',
                 intel_limits=limits,
                 online=online, siblings=sorted(siblings), affinity=sorted(allowed),
                 controller=min((active & allowed)-siblings), kernel=os.uname().release,
@@ -167,9 +172,14 @@ def scan_result(folder, ordered):
 
 def verify_log(folder, env):
     lines = (folder/'helper.log').read_text().splitlines()
-    expected = {int(name[6:]) for name in env['policies']}
-    applied = {int(l.split()[1][3:]) for l in lines if l.startswith('POLICY id=')}
+    expected = {int(name[6:]):cfg['baseline_khz'] for name,cfg in env['policies'].items()}
+    applied = {int(m[1]):int(m[2]) for line in lines
+               if (m:=re.fullmatch(r'POLICY id=(\d+) .*baseline=(\d+)',line))}
+    original = env['intel_limits']['no_turbo']
     require(applied==expected and f"CONTROLLER cpu={env['controller']}" in lines
+            and f'TURBO_BEFORE no_turbo={original}' in lines
+            and 'TURBO_DURING no_turbo=1' in lines
+            and f'TURBO_RESTORATION errors=0 no_turbo={original}' in lines
             and 'SCHEDULING requested_rt_priority=0' in lines
             and any('cpu=2 scheduler=0 priority=0 fd_frequency=3 fd_cycles=4' in l for l in lines)
             and 'HELPER_RESTORATION errors=0 child_status=0' in lines,
@@ -180,12 +190,15 @@ def verify_log(folder, env):
 def guarded(folder, env, child, bounds, output, timeout, monitor=False):
     # Refresh authentication outside the measured child. Never use sudo in a trial.
     subprocess.run(['sudo','-v'],check=True)
-    require(snapshot(env['scope'])==env, 'system changed before measurement')
+    require(snapshot()==env, 'system changed before measurement')
     save(folder/'before.json',env)
+    # The unprivileged worker compares each live policy with the preflight plan.
+    policy_plan = ','.join(f"{name[6:]}:{cfg['affected_cpus']}:{cfg['baseline_khz']}"
+                           for name,cfg in sorted(env['policies'].items()))
     cmd = ['timeout','--foreground','--signal=TERM',f'{timeout}s','sudo','-n','--',str(HELPER),
            '--cpu','2','--from-khz',str(bounds[0]),'--to-khz',str(bounds[-1]),
-           '--scope',env['scope'],'--cycles-times','--rt-priority','0','--watch-pid',str(os.getpid()),
-           '--',*map(str,child)]
+           '--scope','all','--intel-turbo-off-all','--cycles-times','--rt-priority','0','--watch-pid',str(os.getpid()),
+           '--',*map(str,child),policy_plan]
     if monitor:
         cmd = [sys.executable,'-I','-B',str(ROOT/'voltage_trace.py'),'capture',str(folder),*cmd]
     log = folder/'helper.log'
@@ -199,7 +212,7 @@ def guarded(folder, env, child, bounds, output, timeout, monitor=False):
             for line in text.splitlines():
                 if 'Recovery needed' in line or 'ERROR' in line or 'RESTORATION' in line:
                     print(line,file=sys.stderr)
-        after = snapshot(env['scope'])
+        after = snapshot()
         save(folder/'after.json',after)
         require(env==after, f'{folder}: restoration mismatch, compare before.json and after.json')
     require(rc==0, f'measurement failed, see {log}')
@@ -347,7 +360,7 @@ def main():
     ap.add_argument('--compare-before',type=Path,metavar='BEFORE_JSON',
                     help='check restored settings against a saved snapshot (read-only)')
     ap.add_argument('--allow-all-policies',action='store_true',
-                    help='use all policies, requesting each non-target policy minimum')
+                    help='required for measurements: change all online policies and temporarily disable Turbo')
     ap.add_argument('--voltage',default='auto',help='auto, required or a verified hwmon path (30ms only)')
     args = ap.parse_args()
     require(sys.platform=='linux' and os.geteuid()!=0,'run on Linux as a regular user')
@@ -355,7 +368,9 @@ def main():
     require(args.check or not args.compare_before,'--compare-before requires --check')
     require(not args.discover or not (args.mode or args.levels),'discovery is shared by both modes')
     subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=ROOT,check=True)
-    env = snapshot('all' if args.allow_all_policies else 'policy')
+    require(args.check or args.allow_all_policies,
+            'All online policies and global Turbo are controlled. Use --allow-all-policies in an approved time slot.')
+    env = snapshot()
     cfg = env['policies'][env['target']]
     limit = search_limit(cfg,args.fallback_max_khz)
     values = candidates(cfg,limit)
@@ -364,8 +379,8 @@ def main():
     print(f"cpuinfo_min_khz={cfg['cpuinfo_min_freq']} upper_source={limit['source']} "
           f"upper_khz={limit['khz']} effective_upper_khz={limit['effective_khz']} "
           f"candidates_khz={values[0]}..{values[-1]} count={len(values)} intel_limits={env['intel_limits']}")
-    if args.allow_all_policies:
-        print(f"All {len(env['policies'])} policies: non-target CPUs will use their policy minima.")
+    print(f"All {len(env['policies'])} online policies: non-target CPUs will use their policy minima. "
+          "Turbo will be disabled during discovery and measurements.")
     if args.check:
         if args.compare_before:
             before = load(args.compare_before)

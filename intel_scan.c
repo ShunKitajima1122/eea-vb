@@ -8,6 +8,7 @@ static const char *scan_online;
 #define FTALAT_ONLINE_EXPECTED scan_online
 #include "settling_probe.c"
 #include "amd_calibration.h"
+#include "intel_levels.h"
 
 int main(int argc,char **argv) {
     if(argc!=4)return 2;
@@ -24,7 +25,8 @@ int main(int argc,char **argv) {
     puts("khz,window,cycles,thread_ns,wall_ns,pmu_mhz,limit_mhz,match");
     unsigned khz,n=0;
     while(fscanf(fp,"%u",&khz)==1) {
-        if(++n>10002 || khz<=100000 || khz>=10000000)ftalat_abort("invalid scan candidate");
+        if(++n>10000000/INTEL_STEP_KHZ-2 || khz<=INTEL_STEP_KHZ || khz>=10000000 || khz%INTEL_STEP_KHZ)
+            ftalat_abort("invalid scan candidate");
         request_frequency(khz);
         active_us(40000);
         verify_environment();

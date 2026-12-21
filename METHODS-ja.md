@@ -4,7 +4,7 @@
 
 ## Intel の周波数遷移実験
 
-[周波数の探索・校正・到達判定・30 ms 観測](INTEL-TRANSITIONS-ja.md#6-実験プログラムが行う操作) は `intel_cpufreq` 専用。CPU2 の `base_frequency` を優先し、取得できない場合だけ `--fallback-max-khz` で指定した上限を使う。下限は `cpuinfo_min_freq` と `scaling_min_freq` の大きい方、上限は採用した値と `scaling_max_freq` の小さい方とする。この範囲の候補を試し、連続 3 回の 5 ms 実効周波数がすべて要求値の ±5% かつ ±75 MHz 以内に入る最小・最大と、中点に最も近い合格値を選ぶ。探索・予備測定・本測定では全オンライン policy を `userspace` にし、CPU2 以外には SMT 相方を含め各 policy の最低値を要求する。Turbo を一時無効化し、開始側の待機後と試行終了時に全 policy と `no_turbo` を確認する。 `intel_latency_v1` と `intel_trace_v1` で 6 方向を共用し、方向ごとに ΔTSC と要求 MHz の関係を校正する。
+[周波数の探索・校正・到達判定・30 ms 観測](INTEL-TRANSITIONS-ja.md#6-実験プログラムが行う操作) は `intel_cpufreq` 専用。CPU2 の `base_frequency` を優先し、取得できない場合だけ `--fallback-max-khz` で指定した上限を使う。下限は `cpuinfo_min_freq` と `scaling_min_freq` の大きい方、上限は採用した値と `scaling_max_freq` の小さい方とする。この範囲で 100 MHz の整数倍を試し、連続 3 回の 5 ms 実効周波数がすべて要求値の ±5% かつ ±75 MHz 以内に入る最小・最大の要求値を選ぶ。両端の中点を 100 MHz 単位に四捨五入し、同じ基準に合格した場合だけ中央の要求値に採用する。探索・予備測定・本測定では全オンライン policy を `userspace` にし、CPU2 以外には SMT 相方を含め各 policy の最低値を要求する。Turbo を一時無効化し、開始側の待機後と試行終了時に全 policy と `no_turbo` を確認する。 `intel_latency_v1` と `intel_trace_v1` で 6 方向を共用し、方向ごとに ΔTSC と要求 MHz の関係を校正する。
 
 ## AMDの周波数遷移実験
 

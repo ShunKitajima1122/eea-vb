@@ -28,7 +28,7 @@ static uint64_t now_ns(clockid_t clock) {
 static uint64_t cycles_read(void) {
     if(released)abort();
     unsigned effective=current;
-    if(current<400000 || current>2801000 || current==1600500)effective+=150000;
+    if(current<500000 || current>2700000 || current==1400000)effective+=150000;
     return ns*effective/1000000;
 }
 static int release_counter(int fd){if(fd!=4 || released)abort();released=1;return 0;}
@@ -188,17 +188,17 @@ with tempfile.TemporaryDirectory() as temp:
         (policy/'scaling_driver').write_text('intel_cpufreq')
         with patch.object(os,'sched_getaffinity',return_value={2,3}),raises(ValueError):run('--check')
         table = policy/'scaling_available_frequencies'
-        table.write_text('2803000 2801000 1600500 400000 398000')
+        table.write_text('2803000 2801000 2800000 1600500 1600000 400000 398000')
         cfg = api['snapshot']()['policies']['policy2']
         cap = api['search_limit'](cfg,'1900000')
         assert cap==dict(source='base_frequency',khz=2802000,effective_khz=2802000)
-        assert api['candidates'](cfg,cap)==[400000,1600500,2801000]
+        assert api['candidates'](cfg,cap)==[400000,1600000,2800000]
         freq.write_text('3000000')
         cfg = api['snapshot']()['policies']['policy2']
         assert api['search_limit'](cfg,None)['effective_khz']==2804500
         freq.unlink()
         cfg = api['snapshot']()['policies']['policy2']
-        assert api['candidates'](cfg,api['search_limit'](cfg,'2801200'))==[400000,1600500,2801000]
+        assert api['candidates'](cfg,api['search_limit'](cfg,'2801200'))==[400000,1600000,2800000]
         assert api['search_limit'](cfg,'3000000')['effective_khz']==2804500
         table.unlink()
         with raises(ValueError):run('--check','--mode','30ms','--voltage','required')
@@ -216,9 +216,12 @@ with tempfile.TemporaryDirectory() as temp:
         run('--discover',manual,*fallback)
         result = api['load'](manual/'levels.json')
         assert result['search_limit']==dict(source='manual',khz=2400123,effective_khz=2400123)
-        assert result['levels_khz']==[400000,1400061,2400123]
+        assert result['levels_khz']==[500000,1500000,2400000]  # 1450 MHz rounds up
         for part in ('low','middle','high'):
-            assert max(map(int,(manual/part/'candidates.txt').read_text().split()))<=2400123
+            requests = list(map(int,(manual/part/'candidates.txt').read_text().split()))
+            assert all(399000<=f<=2400123 and f%100000==0 for f in requests)
+            if part=='middle':
+                assert requests==[1500000]
         run('--check','--levels',manual,*fallback)
         for mode in ('latency','30ms'):
             with raises(ValueError):
@@ -227,16 +230,33 @@ with tempfile.TemporaryDirectory() as temp:
         with raises(ValueError):run('--check','--levels',manual,*fallback)
         assert len(invoked)==3
         invoked.clear()
+        freq.unlink()
+        # Both adjacent grid points would pass, but the required 1400 MHz fails.
+        failed = base/'failed-middle'
+        with raises(AssertionError) as caught:
+            run('--discover',failed,'--fallback-max-khz','2300000')
+        assert 'no matching frequency in scan' in str(caught.exception)
+        assert (failed/'middle/candidates.txt').read_text().split()==['1400000']
+        assert not (failed/'levels.json').exists()
+        invoked.clear()
         freq.write_text('2802000')
-        assert api['middle']([800000,1500000,1600000,2300000],800000,2300000,True)==[1500000,1600000]
-        with raises(ValueError):api['middle']([800000,2300000],800000,2300000,True)
+        cfg = dict(cfg,table=[],cpuinfo_min_freq='800000')
+        values = api['candidates'](cfg,dict(effective_khz=3300000))
+        assert values==list(range(800000,3300001,100000))
+        assert api['middle'](values,800000,3300000)==2100000
+        assert api['middle'](values,1100000,3300000)==2200000
+        with raises(ValueError):api['middle']([800000,2000000,3300000],800000,3300000)
+        with raises(ValueError):api['middle'](values,800000,1100000)
+        with raises(ValueError):api['candidates'](cfg,dict(effective_khz=1199999))
         run('--discover',scan,'--fallback-max-khz','2200000')
         assert api['load'](scan/'levels.json')['search_limit']==cap
-        assert max(map(int,(scan/'high/candidates.txt').read_text().split()))==2802000
+        for label,expected in [('low',[400000,500000]),('high',[2800000,2700000]),('middle',[1600000])]:
+            with (scan/label/'scan.csv').open() as f:
+                assert [int(r['khz']) for r in csv.DictReader(f)]==[v for v in expected for _ in range(3)]
         freq.write_text('2802100')
         with raises(ValueError):run('--check','--levels',scan)
         freq.write_text('2802000')
-        assert api['load'](scan/'levels.json')['levels_khz']==[400000,1600000,2801000]
+        assert api['load'](scan/'levels.json')['levels_khz']==[500000,1600000,2700000]
         run('--check','--compare-before',scan/'low/before.json','--levels',scan)
         (policy/'scaling_max_freq').write_text('2801000')
         with raises(ValueError):run('--check','--compare-before',scan/'low/before.json')
@@ -272,4 +292,4 @@ with tempfile.TemporaryDirectory() as temp:
         restoration_error = 1
         with raises(ValueError):run('--discover',base/'not-restored')
         assert len(invoked)==28 and not (base/'not-restored/high').exists()
-print('PASS: Intel Turbo and all-policy monitoring, base and fallback ceilings, empirical limits, midpoint fallback, six directions, plots and pilot checks')
+print('PASS: Intel Turbo and all-policy monitoring, base and fallback ceilings, empirical limits, 100 MHz steps and half-up midpoint, six directions, plots and pilot checks')

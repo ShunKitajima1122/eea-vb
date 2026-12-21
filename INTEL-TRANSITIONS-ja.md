@@ -30,7 +30,7 @@ fi
 "${runner[@]}" --check
 ```
 
-`upper_source` は `base_frequency` または `manual` 、 `upper_khz` はその値、 `effective_upper_khz` は現在の policy 上限も適用した探索上限を表す。 `candidates_khz` で実際に試せる候補の範囲を確認する。上限が未指定で停止した場合は、手動値を入力して上のブロック全体を再実行する。探索後に採用された上限の値や取得元が変わった場合は、新しい保存先で探索からやり直す。
+`upper_source` は `base_frequency` または `manual` 、 `upper_khz` はその値、 `effective_upper_khz` は現在の policy 上限も適用した探索上限を表す。 `candidates_khz` で実際に試せる候補の範囲を確認する。 `step_khz=100000` は両実験に共通の探索間隔を表す。上限が未指定で停止した場合は、手動値を入力して上のブロック全体を再実行する。探索後に採用された上限の値や取得元が変わった場合は、新しい保存先で探索からやり直す。
 
 各手順で `Step PASSED` を確認してから進む。 `FAILED` の場合は `Next action` と末尾の復旧手順を確認する。
 
@@ -83,7 +83,7 @@ bash plot_results.sh --check && bash plot_results.sh --offline --check
 "${runner[@]}" --discover "${OUT:?}/levels"
 ```
 
-`Measured levels (kHz)` は低・中・高の順。 `range midpoint (kHz)` と中点の採用値に差がある場合は、 `levels/middle/scan.csv` で候補ごとの判定を確認する。次の読み取り専用コマンドで探索データと現環境の整合性を再確認できる。
+`Measured levels (kHz)` は低・中・高の順。 `range midpoint (kHz)` は丸める前の算術中点を示す。例えば最小が 800 MHz、最大が 3,300 MHz なら、中点の 2,050 MHz を四捨五入して 2,100 MHz を試す。中央の実測結果は `levels/middle/scan.csv` に保存する。次の読み取り専用コマンドで探索データと現環境の整合性を再確認できる。
 
 ```bash
 "${runner[@]}" --check --levels "${OUT:?}/levels"
@@ -145,17 +145,20 @@ CPU2 の base_frequency が取得できるか
              ↓
 下限 = max(cpuinfo_min_freq, scaling_min_freq)
 上限 = min(基準値, scaling_max_freq)
+             ↓
+範囲内の 100 MHz の整数倍に限定（周波数表があれば表との共通部分）
   ├── 低い順に要求 → 最初に合格した L
   └── 高い順に要求 → 最初に合格した H
              ↓
-       (L + H) / 2 に近い順に要求 → 最初に合格した M
+       (L + H) / 2 を 100 MHz 単位に四捨五入 → M
+       M を要求して合格を確認（不合格なら停止）
              ↓
        L ↔ M     L ↔ H     M ↔ H
 ```
 
-1. 上図の下限以上、上限以下に限定する。 `base_frequency` が存在しない、読み取りに失敗する、または正の整数でない場合に限り `--fallback-max-khz` を使う。 `scaling_available_frequencies` があれば範囲内の表の値を使う。表がない場合は両端の正確な値と 1 MHz の整数倍を候補とする。実装上の範囲は 100 MHz 超、10 GHz 未満、最大 10,000 候補。
+1. `base_frequency` が存在しない、読み取りに失敗する、または正の整数でない場合に限り `--fallback-max-khz` を使う。 下限を 100 MHz 単位で切り上げ、上限を同じ単位で切り下げて、その間を両端も含めて 100 MHz 刻みで探索する。 `scaling_available_frequencies` があれば表にも載っている候補だけを使う。実装上の範囲は 100 MHz 超、10 GHz 未満。
 2. 各候補を `scaling_setspeed` に書き、40 ms 能動待機する。続く 5 ms の能動実行を 3 回測る。各窓で `実効 MHz = 1000 × サイクル数の差 / スレッド CPU 時間の差（ns）` を計算し、 **3 回とも要求値との差が 75 MHz と要求値の 5% の小さい方以下** なら合格。PMU の稼働が不完全、またはスレッド CPU 時間が経過時間の 90～100% から外れた場合は探索を中止する。
-3. 中央値は実測で選んだ両端の算術中点とする。表がなければ 1 kHz 未満を切り捨てた中点も試す。中点に追従しない場合は近い候補を順に試し、同距離では低い方を先にする。到達範囲を分離するため隣接する要求値の差はそれぞれ 100 MHz 超とし、3 点揃わなければ停止する。
+3. 合格した最小・最大の要求値の算術中点を 100 MHz 単位に四捨五入する。端数がちょうど 50 MHz なら高い方を選ぶ。到達範囲を分離するため、中央と両端の差はそれぞれ 200 MHz 以上必要。間隔が足りない場合、中央が候補に含まれない場合、または中央が上記の実効周波数の判定に通らない場合は、別の候補に置き換えず停止する。
 4. `levels/low` 、 `levels/high` 、 `levels/middle` の各 `scan.csv` に候補順・生カウンタ・時間・実効 MHz・許容差・合否を保存する。 `levels/levels.json` に `search_limit` （上限の取得元・指定値・適用値）、採用した 3 点の kHz、設定、照合用ハッシュを記録する。これは探索時の負荷と候補集合で確認した要求値であり、全中間値の追従や別の負荷での動作を保証しない。
 
 ### 各方向の校正

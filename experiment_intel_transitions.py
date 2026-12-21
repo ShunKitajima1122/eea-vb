@@ -24,6 +24,7 @@ plot = grid['plot']
 voltage = runpy.run_path(str(ROOT/'voltage_trace.py'))
 HELPER = common['HELPER']
 DRIVER = 'intel_cpufreq'
+STEP_KHZ = 100000
 METHODS = {'latency': 'intel_latency_v1', '30ms': 'intel_trace_v1'}
 BINARIES = ('intel_scan','intel_latency','intel_trace30','tsc_calibrate')
 
@@ -131,20 +132,20 @@ def candidates(cfg, limit):
     lo = max(int(cfg[k]) for k in ('cpuinfo_min_freq','scaling_min_freq'))
     hi = limit['effective_khz']
     require(100000 < lo < hi < 10000000, 'invalid or unsupported CPU2 frequency limits')
-    values = ([f for f in cfg['table'] if lo<=f<=hi] if cfg['table'] else
-              sorted({lo,hi,*range((lo+999)//1000*1000,hi+1,1000)}))
-    require(3<=len(values)<=10000 and values[-1]-values[0]>200000,
-            'insufficient span for three separate frequency bands')
+    first = ((lo+STEP_KHZ-1)//STEP_KHZ)*STEP_KHZ
+    values = [f for f in range(first,hi+1,STEP_KHZ) if not cfg['table'] or f in cfg['table']]
+    require(len(values)>=3 and values[-1]-values[0]>=4*STEP_KHZ,
+            'insufficient 100 MHz candidates for three separate frequency bands')
     return values
 
 
-def middle(values, low, high, table):
-    choices = {x for x in values if low+100000 < x < high-100000}
-    mid = (low+high)//2
-    if not table and low+100000 < mid < high-100000:
-        choices.add(mid)
-    require(choices, 'no middle request with separate bands between measured endpoints')
-    return sorted(choices,key=lambda x:(abs(2*x-low-high),x))
+def middle(values, low, high):
+    # Round half up, including midpoints such as 2050 MHz (not ties to even).
+    mid = ((low+high+STEP_KHZ)//(2*STEP_KHZ))*STEP_KHZ
+    require(low+STEP_KHZ < mid < high-STEP_KHZ,
+            'measured endpoints too close for three separate frequency bands')
+    require(mid in values, f'rounded midpoint {mid} kHz unavailable in the frequency table')
+    return mid
 
 
 def scan_result(folder, ordered):
@@ -242,7 +243,7 @@ def discovery(path, env, limit, read_only=False):
         return selected
     low = scan('low',values)
     high = scan('high',values[::-1])
-    mid = scan('middle',middle(values,low,high,cfg['table']))
+    mid = scan('middle',[middle(values,low,high)])
     levels = [low,mid,high]
     evidence = {k:digest(path/k/'scan.csv') for k in ('low','middle','high')}
     result = dict(levels_khz=levels,search_limit=limit,evidence=evidence,environment=env,
@@ -378,7 +379,7 @@ def main():
           f"siblings={env['siblings']} controller={env['controller']} affinity={env['affinity']}")
     print(f"cpuinfo_min_khz={cfg['cpuinfo_min_freq']} upper_source={limit['source']} "
           f"upper_khz={limit['khz']} effective_upper_khz={limit['effective_khz']} "
-          f"candidates_khz={values[0]}..{values[-1]} count={len(values)} intel_limits={env['intel_limits']}")
+          f"candidates_khz={values[0]}..{values[-1]} step_khz={STEP_KHZ} count={len(values)} intel_limits={env['intel_limits']}")
     print(f"All {len(env['policies'])} online policies: non-target CPUs will use their policy minima. "
           "Turbo will be disabled during discovery and measurements.")
     if args.check:

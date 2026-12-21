@@ -64,6 +64,17 @@ OUT=$(
 )
 ```
 
+### 作図環境の確認で止まる場合
+
+`Step PASSED` の後に `Plot check OK` が出ず、 `uv` が `autofs_wait` で待機している場合、親ディレクトリの `pyproject.toml` の探索が自動マウント待ちを引き起こしている可能性がある。 `Ctrl+C` で中断し、プロンプトが戻ったら次の設定で `uv` の作業場所だけを `/` に変更する。
+
+```bash
+export UV_WORKING_DIR=/ UV_NO_CONFIG=1
+bash plot_results.sh --check && bash plot_results.sh --offline --check
+```
+
+両方で `Plot check OK` が出たら、同じ端末で手順 2 を最初からやり直し、実験終了まで設定を維持する。
+
 ## 3. 共通の 3 点を実測する
 
 ここから CPU2 に負荷をかけ、全オンライン policy と Turbo を一時制御する。旧版の探索結果や予備測定は流用できない。出力の子ディレクトリはプログラムが作成する。既存のディレクトリは上書きしない。

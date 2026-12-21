@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later; v9 adapted 100-trial comparison.
 set -Eeuo pipefail
-export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }
@@ -317,10 +316,16 @@ ticks=$(awk -F= '$1=="tsc_ticks_per_us"{print $2}' "$OUT/tsc.txt");[[ -n $ticks 
 duration=20000;warmup=30000;total=10;window_key=trace_us
 if ((TRACE));then
  if ((latency || trace30));then
-  rate_ns=$(awk -v t="$ticks" 'BEGIN{if(!(t>=100 && t<=10000))exit 1;printf "%.9f",t/1000}') || die 'Invalid measured AMD TSC rate'
+  rate_ns=$(python3 -I -B -c '
+import sys
+rate = float(sys.argv[1])
+if not 100 <= rate <= 10000:
+    sys.exit(1)
+print(f"{rate/1000:.9f}")
+' "$ticks") || die 'Invalid measured AMD TSC rate'
  else
   rate_ns=4.2
-  awk -v t="$ticks" 'BEGIN{exit !(t>=4179 && t<=4221)}' || die 'Expected TSC rate 4200 ticks/us within 0.5%'
+  python3 -I -B -c 'import sys; sys.exit(not 4179 <= float(sys.argv[1]) <= 4221)' "$ticks" || die 'Expected TSC rate 4200 ticks/us within 0.5%'
  fi
  if ((SWEEP));then
   duration=40000;warmup=40000

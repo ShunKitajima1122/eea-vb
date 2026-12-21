@@ -23,6 +23,9 @@ grep -qx '0,1.000000000,0.000000000,1.000000000,1,0,1' "$tmp/converted.csv"
 grep -qx '2,2.000000000,4.000000000,2.000000000,1,1,0' "$tmp/converted.csv"
 grep -qx '3,3.000000000,8.000000000,3.000000000,1,0,1' "$tmp/converted.csv"
 grep -qx 'author_shift_minus_1,4,1,2.000000000,2.000000000,2.000000000' "$tmp/summary.csv"
+bash "$ROOT/analyze_ftalat.sh" "$tmp/raw.txt" 2500.5 "$tmp"
+grep -Fxq '0,0.999800040,0.000000000,0.999800040,1,0,1' "$tmp/converted.csv"
+grep -Fxq 'author_shift_minus_1,4,1,1.999600080,1.999600080,1.999600080' "$tmp/summary.csv"
 printf 'PASS: TSC conversion, author vs paper exclusion interpretation, histogram/summary\n'
 printf '0 0 0\n0 0 0\n' > "$tmp/raw.txt"
 if bash "$ROOT/analyze_ftalat.sh" "$tmp/raw.txt" 2500 "$tmp" >/dev/null 2>&1;then

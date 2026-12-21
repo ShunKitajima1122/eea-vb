@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Read-only preparation for CPU-frequency experiments; no sudo and no workloads.
 set -euo pipefail
-export LC_ALL=C
 CPU='' OUT='' CPUFREQ_ONLY=0
 while (($#)); do
     case "$1" in

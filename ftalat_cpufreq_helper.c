@@ -576,7 +576,7 @@ static void child_exec(int control,pid_t parent,struct passwd *pw,char **command
         if(close(4) && errno!=EBADF)_exit(126);
     } else if(dup2(cycles,4)<0 || fcntl(4,F_SETFD,0)<0)_exit(126);
     close_extra_fds();
-    if(clearenv() || setenv("PATH","/usr/bin:/bin",1) || setenv("LC_ALL","C",1) ||
+    if(clearenv() || setenv("PATH","/usr/bin:/bin",1) ||
        setenv("HOME",pw->pw_dir,1) || setenv("USER",pw->pw_name,1) || setenv("LOGNAME",pw->pw_name,1))_exit(126);
     struct sigaction reset={0};reset.sa_handler=SIG_DFL;sigemptyset(&reset.sa_mask);
     sigaction(SIGINT,&reset,NULL);sigaction(SIGTERM,&reset,NULL);sigaction(SIGHUP,&reset,NULL);sigaction(SIGALRM,&reset,NULL);sigaction(SIGPIPE,&reset,NULL);

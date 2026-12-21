@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -Eeuo pipefail
-export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 CPU='' FROM='' TO='' SAMPLES=100 WAIT_MIN=0 WAIT_MAX=10000 RT=0 WALL=3600 SCOPE=core OUT=''

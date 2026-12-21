@@ -21,7 +21,6 @@
 **事前に決める探索上限** は両実験で共通。CPU2 の `base_frequency` が読めれば自動で採用する。取得できない場合は、次の `fallback_max_khz=''` を対象 CPU に合わせて書き換える。例えば 2.8 GHz を上限にするなら `fallback_max_khz=2800000` とする。値は kHz の整数で、100000 超、10000000 未満。手動値を入力しても `base_frequency` が優先される。両方とも使えない場合は設定変更前に停止する。
 
 ```bash
-export LC_ALL=C
 fallback_max_khz=''
 runner=(python3 -I -B experiment_intel_transitions.py --allow-all-policies)
 if [[ -n $fallback_max_khz ]]; then

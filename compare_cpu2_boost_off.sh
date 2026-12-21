@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Controlled comparison for EPYC 9175F CPU2 only. Run as the experiment user.
 set -Eeuo pipefail
-export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 POLICY=/sys/devices/system/cpu/cpufreq/policy2
 BOOST=$POLICY/boost

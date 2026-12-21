@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # EPYC 9175F / CPU2 pilot: background 1.5 GHz by default; global Boost off.
 set -Eeuo pipefail
-export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ echo "ERROR: $*" >&2;exit 1; }

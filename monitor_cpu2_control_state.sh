@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Diagnostic only: CPU2 register reads; no frequency requests and no module loading.
 set -euo pipefail
-export LC_ALL=C
 seconds=${1:-30}
 [[ $# -le 1 && $seconds =~ ^[0-9]{1,3}$ ]] || { echo 'Usage: bash monitor_cpu2_control_state.sh [5..180 seconds]' >&2;exit 2; }
 seconds=$((10#$seconds))

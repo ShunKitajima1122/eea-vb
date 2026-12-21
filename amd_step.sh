@@ -10,7 +10,6 @@ amd_step_result(){
     fi
 }
 amd_step_begin(){
-    export LC_ALL=C
     amd_step=$1
     case "$1" in
         1) amd_title='preparation'

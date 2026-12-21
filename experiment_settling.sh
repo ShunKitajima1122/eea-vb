@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # v8 companion: all-server settings; no claim of valid latency measurements.
 set -Eeuo pipefail
-export LC_ALL=C
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HELPER=/usr/local/libexec/ftalat-cpufreq-helper
 die(){ printf 'ERROR: %s\n' "$*" >&2;exit 1; }

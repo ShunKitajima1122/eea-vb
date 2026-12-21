@@ -273,9 +273,16 @@ static void calibrate_trace(const unsigned *freq) {
         verify_environment();
         struct fixed check={0};
         uint64_t w0=now_ns(CLOCK_MONOTONIC_RAW),c0=cycles_read(),t0=now_ns(CLOCK_THREAD_CPUTIME_ID);
+        collect_fixed(&check);
+#ifndef FTALAT_INTEL_TRANSITIONS
         double d=fixed_median(&check);
+#endif
         uint64_t dt=now_ns(CLOCK_THREAD_CPUTIME_ID)-t0,dc=cycles_read()-c0;
         uint64_t wall=now_ns(CLOCK_MONOTONIC_RAW)-w0;
+#ifdef FTALAT_INTEL_TRANSITIONS
+        select_fixed(&check,khz,bands[i].limit_ns);
+        double d=fixed_median(&check);
+#endif
         verify_environment();
         double pmu=dt?1000.*dc/dt:0,estimate=d>a?b/(d-a):0;
         double error=fabs(estimate-pmu),limit=pmu_limit_mhz(khz);
@@ -344,6 +351,9 @@ static int trace_requests(unsigned start,unsigned target,const char *control_pat
     }
     if(trace30) {
         calibrate_trace(freq);
+#ifdef FTALAT_INTEL_TRANSITIONS
+        if(fclose(block_report))ftalat_abort("calibration block output failed");
+#endif
         if(close(4))ftalat_abort("cannot release calibration PMU event");
     }
     if(fixed)for(unsigned bank=0;bank<2;bank++) {
@@ -413,8 +423,9 @@ static unsigned sweep_khz(const char *arg) {
 
 int main(int argc,char **argv) {
 #ifdef FTALAT_INTEL_TRANSITIONS
-    if(argc!=10)return 2;
+    if(argc!=11)return 2;
     intel_plan(argv[--argc]);
+    const char *report_path=argv[--argc];
 #endif
     if(argc==9 && (!strcmp(argv[1],"trace-30ms") || !strcmp(argv[1],"trace-30ms-pilot"))) {
         unsigned levels[3]={0}, f[2];
@@ -440,6 +451,7 @@ int main(int argc,char **argv) {
         cpu=2;ftalat_port_init(cpu);pinCPU((int)cpu);
 #ifdef FTALAT_INTEL_TRANSITIONS
         verify_environment();
+        open_block_report(report_path);
 #endif
         return trace_requests(f[0],f[1],NULL,!strcmp(argv[1],"trace-30ms")?TRIALS:2U,0);
     }

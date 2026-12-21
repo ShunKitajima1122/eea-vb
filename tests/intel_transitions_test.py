@@ -20,7 +20,8 @@ static uint64_t ns;
 #define sync_rdtsc1(x) do { (x)=ns*3; } while(0)
 #define sync_rdtsc2(x) sync_rdtsc1(x)
 static int released;
-static unsigned current;
+static unsigned current, samples_seen;
+static const char *cal_fault;
 static uint64_t now_ns(clockid_t clock) {
     if(released && clock!=CLOCK_MONOTONIC_RAW)abort();
     return ns+=100;
@@ -34,13 +35,27 @@ static uint64_t cycles_read(void) {
 static int release_counter(int fd){if(fd!=4 || released)abort();released=1;return 0;}
 static unsigned long loop(void) {
     unsigned long ticks=3240000000UL/current;
-    ns+=ticks/3;
+    /* At 500 MHz even a clean block exceeds the former 320 us limit. */
+    ns+=ticks/3+(current==500000?1500:0);
+    if(!released && cal_fault) {
+        unsigned j=samples_seen++;
+        if(!strcmp(cal_fault,"cap"))ns+=11000;
+        if(!strcmp(cal_fault,"edge") && j<10000) {
+            if(j%100==0 && j>=6000)ns++; /* Half-ns median. */
+            if(j<1000)ns+=5000;          /* Exactly 90 usable blocks. */
+            if(j>=1000 && j%100<10)ticks*=3;
+        }
+        if(!strcmp(cal_fault,"slow") && j<1100)ns+=5000;
+        if(!strcmp(cal_fault,"noisy") && j<1100 && j%100<11)ticks*=3;
+        if(!strcmp(cal_fault,"check") && j>=20000)ns+=5000;
+    }
     return ticks;
 }
 static void active_us(unsigned us){ns+=us*1000ULL;}
 static void active_until(uint64_t deadline){ns=deadline;}
 void ftalat_abort(const char *msg){fprintf(stderr,"%s\n",msg);exit(1);}
 void ftalat_port_init(unsigned c){
+    cal_fault=getenv("TEST_CAL_FAULT");
     fprintf(stderr,"MEASUREMENT uid=1000 euid=1000 cpu=%u scheduler=0 priority=0 fd_frequency=3 fd_cycles=4\n",c);
 }
 void pinCPU(int c){if(c!=2)abort();}
@@ -263,9 +278,44 @@ with tempfile.TemporaryDirectory() as temp:
         with raises(ValueError):run('--levels',scan,'--mode','latency','--pilot',base/'different')
         (policy/'scaling_max_freq').write_text('2804500')
         assert len(invoked)==3
+        legacy = dict(method='intel_trace_v1',start_khz='500000',target_khz='2700000')
+        assert api['plot']['block_ns'](legacy)==320000
         for mode in ('latency','30ms'):
             pilot,main = base/(mode+'pilot'),base/(mode+'main')
             args = ['--mode',mode,'--levels',scan]
+            faults = {'slow':'timeout=11','noisy':'outliers=11','cap':'limit_ns=1000000'}
+            if mode=='30ms':
+                faults['check']='phase=check'
+            for fault,expected in faults.items():
+                failed = base/(mode+fault)
+                with patch.dict(os.environ,TEST_CAL_FAULT=fault),raises(AssertionError) as caught:
+                    run(*args,'--pilot',failed)
+                assert expected in str(caught.exception) and 'invalid latency controls' in str(caught.exception)
+                report, = failed.rglob('calibration-blocks.csv')
+                with report.open() as f:
+                    blocks = list(csv.DictReader(f))
+                assert len(blocks)==(300 if fault=='check' else 100)
+                assert sum(r['reason']!='ok' for r in blocks)==(11 if fault in ('slow','noisy') else 100)
+                if fault=='noisy':
+                    assert blocks[0]['outliers']=='11'
+                if fault=='check':
+                    assert blocks[0]['limit_ns']==blocks[-1]['limit_ns']
+                assert not api['load'](failed/'status.json')['complete']
+                invoked.pop()
+            if mode=='latency':
+                edge = base/'boundary'
+                with patch.dict(os.environ,TEST_CAL_FAULT='edge'),raises(AssertionError) as caught:
+                    # The first endpoint passes before the simulated policy fault below.
+                    with patch.dict(os.environ,TEST_INTEL_FAULT='turbo'):
+                        run(*args,'--pilot',edge)
+                assert 'Turbo, CPU' in str(caught.exception)
+                report, = edge.rglob('calibration-blocks.csv')
+                with report.open() as f:
+                    first = list(csv.DictReader(f))[:100]
+                assert sum(r['reason']=='ok' for r in first)==90
+                assert first[10]['outliers']=='10'
+                assert int(first[0]['limit_ns'])==(3*int(first[10]['elapsed_ns']))//2+1
+                invoked.pop()
             for fault in ('turbo','sibling','target'):
                 with patch.dict(os.environ,TEST_INTEL_FAULT=fault),raises(AssertionError) as caught:
                     run(*args,'--pilot',base/(mode+fault))
@@ -273,6 +323,25 @@ with tempfile.TemporaryDirectory() as temp:
                         'target':'target request changed'}[fault] in str(caught.exception)
                 invoked.pop()
             run(*args,'--pilot',pilot)
+            reports = list(pilot.rglob('calibration-blocks.csv'))
+            assert len(reports)==6
+            for report in reports:
+                with report.open() as f:
+                    blocks = list(csv.DictReader(f))
+                assert len(blocks)==(200 if mode=='latency' else 400)
+                assert all(r['reason']=='ok' for r in blocks)
+                assert all(int(r['limit_ns'])==(3*int(r['elapsed_ns'])+1)//2 for r in blocks)
+                if mode=='30ms':
+                    folder = report.parent
+                    cfg = api['plot']['settings'](folder)
+                    limit = max(int(r['limit_ns']) for r in blocks)
+                    assert int(cfg['block_limit_ns'])==limit
+                    assert limit==(549150 if any(r['khz']=='500000' for r in blocks) else 101400)
+                    config = folder/'settings.txt'
+                    saved = config.read_text()
+                    config.write_text(saved.replace(f'block_limit_ns={limit}', 'block_limit_ns=200000'))
+                    with raises(ValueError):api['plot']['validate_trace'](folder)
+                    config.write_text(saved)
             run(*args,'--run',pilot,main)
             assert api['load'](main/'status.json')['complete']
             if mode=='latency':

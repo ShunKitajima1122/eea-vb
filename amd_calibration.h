@@ -4,16 +4,17 @@
 #define AMD_CALIBRATION_H
 
 #define BLOCK_NS 200000ULL
-#ifdef FTALAT_INTEL_TRANSITIONS
-/* 100 dependent ADD sequences alone can exceed 200 us below 512 MHz. */
-static uint64_t control_block_ns=BLOCK_NS;
-#else
-#define control_block_ns BLOCK_NS
-#endif
 static double tsc_mhz;
 
-struct band { double center, low, high; };
-struct fixed { double means[100]; unsigned count; };
+struct band { double center, low, high; uint64_t limit_ns; };
+struct fixed {
+    double means[100];
+    unsigned count;
+    uint64_t limit_ns;
+#ifdef FTALAT_INTEL_TRANSITIONS
+    struct { uint64_t ns; double mean; unsigned removed; } blocks[100];
+#endif
+};
 
 static int cmp_ulong(const void *a,const void *b) {
     unsigned long x=*(const unsigned long *)a,y=*(const unsigned long *)b;
@@ -26,7 +27,7 @@ static int cmp_double(const void *a,const void *b) {
 
 /* At most one block of deltas lives on the stack. Sort only when trimming
  * could affect the mean. */
-static double trimmed(unsigned long *v) {
+static double trimmed(unsigned long *v,unsigned *removed) {
     unsigned long lo=v[0],hi=v[0],sum=0;
     for(unsigned j=0;j<BLOCK_N;j++) {
         if(!v[j])ftalat_abort("zero TSC delta");
@@ -40,6 +41,7 @@ static double trimmed(unsigned long *v) {
         unsigned long cutoff=v[n/2-1]+v[n/2];
         while(v[n-1]>cutoff)sum-=v[--n];
     }
+    *removed=BLOCK_N-n;
     return n>=90 ? (double)sum/n : 0;
 }
 
@@ -49,21 +51,69 @@ static __attribute__((noinline,noclone)) void record_ticks(unsigned long *v,uint
     *end=now_ns(CLOCK_MONOTONIC_RAW);
 }
 
-static double measure(void) {
-    unsigned long v[BLOCK_N];
-    uint64_t start,end;
-    record_ticks(v,&start,&end);
-    if(end<=start || end-start>control_block_ns)return 0;
-    return trimmed(v);
-}
-
 static int inside(double d,struct band band) {return d>=band.low && d<=band.high;}
 
-static double fixed_median(struct fixed *c) {
+#ifdef FTALAT_INTEL_TRANSITIONS
+#define CONTROL_CAP_NS 1000000ULL
+static FILE *block_report;
+
+static void open_block_report(const char *path) {
+    block_report=fopen(path,"wx");
+    if(!block_report)ftalat_abort("cannot create calibration block report");
+    fputs("phase,khz,block,elapsed_ns,limit_ns,outliers,reason\n",block_report);
+}
+
+/* No output while the independent PMU check is running. */
+static void collect_fixed(struct fixed *c) {
     for(unsigned i=0;i<100;i++) {
-        double d=measure();
+        unsigned long v[BLOCK_N];
+        uint64_t start,end;
+        record_ticks(v,&start,&end);
+        c->blocks[i].ns=end>start?end-start:0;
+        c->blocks[i].mean=trimmed(v,&c->blocks[i].removed);
+    }
+}
+
+/* Reuse each endpoint's original limit for its independent trace check. */
+static void select_fixed(struct fixed *c,unsigned khz,uint64_t prior) {
+    const char *phase=prior?"check":"fit";
+    unsigned long times[100];
+    for(unsigned i=0;i<100;i++)times[i]=c->blocks[i].ns;
+    qsort(times,100,sizeof(*times),cmp_ulong);
+    double median_ns=((double)times[49]+times[50])/2;
+    c->limit_ns=prior?prior:(uint64_t)fmin(CONTROL_CAP_NS,ceil(1.5*median_ns));
+    unsigned bad_clock=0,slow=0,noisy=0;
+    for(unsigned i=0;i<100;i++) {
+        uint64_t ns=c->blocks[i].ns;
+        const char *reason="ok";
+        if(!ns){bad_clock++;reason="clock";}
+        else if(ns>c->limit_ns){slow++;reason="timeout";}
+        else if(!c->blocks[i].mean){noisy++;reason="outliers";}
+        else c->means[c->count++]=c->blocks[i].mean;
+        fprintf(block_report,"%s,%u,%u,%llu,%llu,%u,%s\n",phase,khz,i,
+                (unsigned long long)ns,(unsigned long long)c->limit_ns,c->blocks[i].removed,reason);
+    }
+    fprintf(stderr,"CALIBRATION_BLOCKS phase=%s khz=%u min_ns=%lu median_ns=%.1f p95_ns=%lu max_ns=%lu "
+            "limit_ns=%llu clock=%u timeout=%u outliers=%u usable=%u\n",
+            phase,khz,times[0],median_ns,times[94],times[99],(unsigned long long)c->limit_ns,
+            bad_clock,slow,noisy,c->count);
+    if(fflush(block_report) || ferror(block_report))ftalat_abort("calibration block output failed");
+}
+#else
+static void collect_fixed(struct fixed *c) {
+    for(unsigned i=0;i<100;i++) {
+        unsigned long v[BLOCK_N];
+        uint64_t start,end;
+        unsigned removed;
+        record_ticks(v,&start,&end);
+        if(end<=start || end-start>BLOCK_NS)continue;
+        double d=trimmed(v,&removed);
         if(d)c->means[c->count++]=d;
     }
+}
+#endif
+
+static double fixed_median(struct fixed *c) {
     if(c->count<90)ftalat_abort("invalid latency controls");
     qsort(c->means,c->count,sizeof(double),cmp_double);
     return (c->means[(c->count-1)/2]+c->means[c->count/2])/2;
@@ -88,6 +138,10 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
             khz,mhz,(unsigned long long)dt,(unsigned long long)wall);
     if(!dt || dt<.9*wall || dt>wall || fabs(mhz-khz/1000.)>pmu_limit_mhz(khz))
         ftalat_abort("fixed PMU frequency mismatch");
+    collect_fixed(c);
+#ifdef FTALAT_INTEL_TRANSITIONS
+    select_fixed(c,khz,0);
+#endif
     double d=fixed_median(c);
     verify_environment();
     /* Record the core cycles implied by the requested frequency before any
@@ -100,7 +154,7 @@ static double latency_calibrate(unsigned khz,struct fixed *c) {
 
 static struct band make_band(unsigned khz,double d,double slope,const struct fixed *c) {
     double f=khz/1000.;
-    struct band b={d,d+slope*(1/(f+100)-1/f)/2,d+slope*(1/(f-100)-1/f)/2};
+    struct band b={d,d+slope*(1/(f+100)-1/f)/2,d+slope*(1/(f-100)-1/f)/2,c->limit_ns};
     unsigned hits=0;
     for(unsigned i=0;i<c->count;i++)hits+=inside(c->means[i],b);
     if(hits<80)ftalat_abort("unstable latency controls");
@@ -111,9 +165,6 @@ static struct band make_band(unsigned khz,double d,double slope,const struct fix
 
 
 static double calibrate_pair(unsigned low,unsigned high,struct band *lower,struct band *upper) {
-#ifdef FTALAT_INTEL_TRANSITIONS
-    if(low<800000)control_block_ns=(160000000000ULL+low-1)/low;
-#endif
     struct fixed ctrl[2]={0};
     double dl=latency_calibrate(low,&ctrl[0]);
     double dh=latency_calibrate(high,&ctrl[1]);

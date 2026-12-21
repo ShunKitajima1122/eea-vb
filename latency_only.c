@@ -120,8 +120,8 @@ static unsigned endpoint(const char *arg) {
 
 int main(int argc,char **argv) {
 #ifdef FTALAT_INTEL_TRANSITIONS
-    if(argc!=9 || strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
-    intel_plan(argv[8]);
+    if(argc!=10 || strcmp(argv[4],"intel_cpufreq") || !intel_levels(argv[5],levels))return 2;
+    intel_plan(argv[9]);
 #else
     if(argc!=8 || strcmp(argv[4],"amd-acpi") || !amd_plan(argv[5],argv[7],levels))return 2;
 #endif
@@ -145,11 +145,13 @@ int main(int argc,char **argv) {
         ftalat_abort("expected normal scheduling and delegated CPU2");
 #ifdef FTALAT_INTEL_TRANSITIONS
     verify_environment();
+    open_block_report(argv[8]);
 #endif
     unsigned low=start<target?start:target,high=start<target?target:start;
     struct band l,h;
     calibrate_pair(low,high,&l,&h);
 #ifdef FTALAT_INTEL_TRANSITIONS
+    if(fclose(block_report))ftalat_abort("calibration block output failed");
     if(close(4))ftalat_abort("cannot release calibration PMU event");
 #endif
     static struct result results[MAX_TRIALS];

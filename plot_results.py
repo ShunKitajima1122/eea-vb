@@ -182,8 +182,45 @@ def trace_parameters(s):
     return 20000, 'cycles_per_thread_us'
 
 
+def intel_block_limit(folder, low, high, *, trace):
+    """Replay endpoint limits and rejection decisions from the block report."""
+    with (folder/'calibration-blocks.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    phases = ['fit','check'] if trace else ['fit']
+    if len(rows)!=200*len(phases):
+        raise ValueError('incomplete calibration block report')
+    limits = {}
+    offset = 0
+    for phase in phases:
+        for khz in (low,high):
+            group = rows[offset:offset+100]
+            offset += 100
+            times = [int(r['elapsed_ns']) for r in group]
+            if phase=='fit':
+                limits[khz] = min(1000000,math.ceil(1.5*median(times)))
+            limit = limits[khz]
+            usable = 0
+            for i,(r,ns) in enumerate(zip(group,times)):
+                removed = int(r['outliers'])
+                reason = ('clock' if not ns else 'timeout' if ns>limit else
+                          'outliers' if removed>10 else 'ok')
+                if (r['phase']!=phase or int(r['khz'])!=khz or int(r['block'])!=i or
+                        ns<0 or not 0<=removed<=100 or int(r['limit_ns'])!=limit or r['reason']!=reason):
+                    raise ValueError('inconsistent calibration block report')
+                usable += reason=='ok'
+            if usable<90:
+                raise ValueError('insufficient usable calibration blocks')
+    return max(limits.values())
+
+
 def block_ns(s):
     if s.get('method') == INTEL_TRACE:
+        if 'calibration_rule' in s or 'block_limit_ns' in s:
+            limit = int(s.get('block_limit_ns',0))
+            if s.get('calibration_rule')!='median_1.5_cap_1ms' or not 0<limit<=1000000:
+                raise ValueError('invalid Intel trace block limit')
+            return limit
+        # Archived Intel runs predate measured limits.
         low = min(int(s[k]) for k in ('start_khz','target_khz'))
         return max(200000, (160000000000+low-1)//low)
     return 200000
@@ -238,6 +275,10 @@ def read_trace(folder, *, model_out=None):
     if (trials != expected.get(s['strategy']) or not .1 <= rate <= 10
             or (s['method'] != INTEL_TRACE and (not 800000 <= low < high < 10000000 or low%1000 or high%1000))):
         raise ValueError('invalid request trace settings')
+    if s['method']==INTEL_TRACE and ('calibration_rule' in s or 'block_limit_ns' in s or
+                                      (folder/'calibration-blocks.csv').exists()):
+        if 'block_limit_ns' not in s or block_ns(s)!=intel_block_limit(folder,low,high,trace=True):
+            raise ValueError('trace block limit does not match calibration')
     fit = trace_model(folder, low, high) if s['method'] in CALIBRATED_TRACES else None
     capacity = {TRACE_V2: 1024, TRACE_V3: 4096, INTEL_TRACE: 4096}.get(s['method'], 768)
     blocks = list(iter_trace(folder, trials, duration, capacity, rate, fit=fit, max_ns=block_ns(s)))
@@ -248,7 +289,7 @@ def read_trace(folder, *, model_out=None):
     return blocks
 
 
-# One invalid block (valid blocks are at most 200 us) plus the gaps beside it.
+# Allow one block plus 50 us for the gaps beside it (250 us for a 200 us limit).
 # At 1.5 GHz a block lasts about 94 us, so 100 us rejected any single loss.
 MAX_UNOBSERVED_US = 250
 
@@ -371,7 +412,7 @@ def trace(folder, dest=None):
     if s.get('method') in MATCHED_TRACES:
         for row in blocks:
             row['latency_ticks'] = (row['trimmed_mean_ticks'] if row['outlier_samples'] <= 10
-                                    and row['end_us']-row['begin_us'] <= max_ns/1000 else '')
+                                    and round(row['end_us']*1000)-round(row['begin_us']*1000) <= max_ns else '')
     calibrated = s.get('method') == 'grid_latency_v1'
     if calibrated:
         grid = runpy.run_path(str(Path(__file__).with_name('grid_latency.py')))

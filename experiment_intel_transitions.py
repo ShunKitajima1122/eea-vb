@@ -211,7 +211,8 @@ def guarded(folder, env, child, bounds, output, timeout, monitor=False):
             text = re.sub(r'\b(caller_uid|uid|euid)=[1-9]\d*',r'\1=nonroot',log.read_text(errors='replace'))
             log.write_text(text)
             for line in text.splitlines():
-                if 'Recovery needed' in line or 'ERROR' in line or 'RESTORATION' in line:
+                if ('Recovery needed' in line or 'ERROR' in line or 'RESTORATION' in line
+                        or line.startswith('CALIBRATION_BLOCKS ')):
                     print(line,file=sys.stderr)
         after = snapshot()
         save(folder/'after.json',after)
@@ -262,6 +263,7 @@ def validate_batch(folder, env, mode, a, b, n, pilot):
     tag = f'trials={n} start_khz={a} target_khz={b}'
     require(sum(t.startswith('LATENCY_PMU ') for t in lines)==2,'missing stationary controls')
     if mode=='latency':
+        plot['intel_block_limit'](folder,min(a,b),max(a,b),trace=False)
         require(f'LATENCY_COMPLETE {tag}' in lines,'missing latency completion')
         kept = sum(int(r['accepted']) for r in grid['latency_rows'](folder,n))
         print(f'{folder.parent.name}: accepted {kept}/{n}')
@@ -275,6 +277,7 @@ def validate_batch(folder, env, mode, a, b, n, pilot):
 
 def artifacts(path):
     names = {'settings.txt','measurement-status.txt','latency.csv','probe.csv','trace-calibration.csv',
+             'calibration-blocks.csv',
              'helper.log','before.json','after.json','voltage-raw.csv','voltage-source.json','plan.txt'}
     return {str(p.relative_to(path)):digest(p) for p in path.rglob('*') if p.name in names}
 
@@ -314,7 +317,7 @@ def measure(args, path, env, levels):
     levels_text = ','.join(map(str,levels))
     other = set(env['siblings'])-{2}
     props = dict(method=METHODS[mode],strategy=strategy,cpu_profile=DRIVER,levels_khz=levels_text,
-                 tsc_ticks_per_ns=rate/1000,zero='write_done',scope=env['scope'],
+                 calibration_rule='median_1.5_cap_1ms',tsc_ticks_per_ns=rate/1000,zero='write_done',scope=env['scope'],
                  smt='on' if other else 'off',cpu2_sibling=next(iter(other),-1))
     if latency:
         limit = 1000*min(80,max(40,10+(levels[-1]-levels[0]+99999)//100000))
@@ -333,13 +336,16 @@ def measure(args, path, env, levels):
         settings(folder,**props,start_khz=a,target_khz=b,trials=n,batch=batch)
         print(f'Starting {a} -> {b} kHz, {n} trials',flush=True)
         params = [strategy,a,b,DRIVER,levels_text]
+        report = folder/'calibration-blocks.csv'
         if latency:
-            child = [BUILD/'intel_latency',*params,rate,env['online']]
+            child = [BUILD/'intel_latency',*params,rate,env['online'],report]
             guarded(folder,env,child,(a,b),'latency.csv',240 if pilot else 2130)
         else:
             save(folder/'voltage-source.json',source)
-            child = [BUILD/'intel_trace30',*params,env['online'],rate,folder/'trace-calibration.csv']
+            child = [BUILD/'intel_trace30',*params,env['online'],rate,folder/'trace-calibration.csv',report]
             guarded(folder,env,child,(a,b),'probe.csv',150,monitor=True)
+            limit = plot['intel_block_limit'](folder,min(a,b),max(a,b),trace=True)
+            settings(folder,**props,start_khz=a,target_khz=b,trials=n,batch=batch,block_limit_ns=limit)
         validate_batch(folder,env,mode,a,b,n,pilot)
         (folder/'measurement-status.txt').write_text('state=complete\n')
     subprocess.run(['bash',str(ROOT/'plot_results.sh'),'--offline',str(path)],check=True)
@@ -410,7 +416,7 @@ if __name__=='__main__':
     try:
         main()
     except (ValueError,OSError,KeyError,IndexError,TypeError,AttributeError,csv.Error,subprocess.SubprocessError,KeyboardInterrupt) as exc:
-        print(f'Step FAILED: {exc}\nNext action: stop and check helper.log and before/after settings. '
+        print(f'Step FAILED: {exc}\nNext action: stop and check helper.log, calibration-blocks.csv (if present) and before/after settings. '
               'Resolve any recovery first. Review the scan, pilot and limits before retrying in a new directory.',
               file=sys.stderr)
         sys.exit(1)

@@ -189,6 +189,30 @@ R. Schöne et al., “Energy Efficiency Aspects of the AMD Zen 2 Architecture,�
 - [PMU 併用](analyze_intel_response.py) は直前の有効窓 5 個以上、要求後の有効時間率 90% 以上が必要です。固定対照は全試行の品質合格に加えて、有効な周波数測定値の 95% 以上が要求値の ±5% 以内であることを求めます。
 - [連続 ΔTSC](analyze_intel_tsc.py) は直前 50 標本以上、要求後 500 標本以上、最長の空白または標本時間 10 µs 以下が必要です。校正では 100 MHz 間隔の分離と、各点およびその点を除いて推定した周波数の誤差が 25 MHz 以内かを検査します。
 
+### その他のグラフ作成プログラム
+
+[plot_transition_figures.py](plot_transition_figures.py) は、実験時に自動では作成されない機種間の比較図などを、保存済みの結果から作成します。周波数の要求や測定は行いません。
+
+```bash
+uv run --no-project --with 'numpy>=1.24,<3' --with 'matplotlib>=3.7,<4' \
+    python -I -B plot_transition_figures.py 結果の親ディレクトリ 出力先
+```
+
+入力は EPYC 7373X・9124・9175F と Xeon E-2136・Gold 6326 の遷移遅延（各方向 10,000 試行）、EPYC 9175F と Xeon Gold 6326 の 30 ms 周波数応答（各方向 10 試行）です。使用する結果のディレクトリ名は、プログラム冒頭の `LATENCY_RUNS` 、 `TRACE_9175F` 、 `TRACE_6326` で指定します。出力先の `image/` に次の図を PNG と PDF で、 `data/` に図と表の数値を CSV で保存します。日本語フォント（Yu Gothic、Meiryo、Noto Sans CJK JP、IPAexGothic のいずれか）が必要です。
+
+| 図 | 内容 |
+|---|---|
+| `fig_trial_flow` | 遷移遅延の 1 試行の流れ（模式図） |
+| `fig_overview` | 機種ごとの遅延の中央値と P5～P95 |
+| `fig_amd_hist` | EPYC 7373X・9124 の遅延のヒストグラム |
+| `fig_phase` | 追加待機時間と遅延の関係 |
+| `fig_9175f_latency` | EPYC 9175F の要求周波数差と遅延（直線は 3 方向の中央値への最小二乗法）、段数の影響を除いた遅延のヒストグラム |
+| `fig_9175f_trace` | EPYC 9175F の要求後 30 ms の推定周波数 |
+| `fig_9175f_steps` | EPYC 9175F の段の間隔と、最終段の前後の推定周波数 |
+| `fig_e2136_hist` | Xeon E-2136 の遅延のヒストグラム |
+| `fig_gold6326_hist` | Xeon Gold 6326 の遅延のヒストグラム |
+| `fig_gold6326_trace` | Xeon Gold 6326 の要求直後の推定周波数 |
+
 ### 共通資料
 
 [準備と復元](OPERATIONS-ja.md) · [測定方法と出力](METHODS-ja.md) · [トラブル時の確認](TROUBLESHOOTING-ja.md) · [変更履歴・実機結果](CHANGELOG-ja.md) · [既存の検証記録](VALIDATION.txt) · [GPL-3.0-or-later](LICENSE)
